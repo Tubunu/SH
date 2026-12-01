@@ -255,6 +255,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       ),
       floatingActionButton: fab,
       floatingActionButtonLocation: fabLocation,
+      extendBody: !hideBottomNav,
       bottomNavigationBar: (!hideBottomNav && (_navVisible || fab == null))
           ? bar
           : const SizedBox.shrink(),

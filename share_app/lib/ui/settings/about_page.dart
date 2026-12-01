@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/settings.dart';
@@ -12,8 +11,6 @@ class AboutPage extends ConsumerStatefulWidget {
   const AboutPage({super.key});
 
   static const _version = '4.0';
-  static const _alipayDonateUrl =
-      'https://qr.alipay.com/FKX01024C3AP041QWPDF7A';
 
   @override
   ConsumerState<AboutPage> createState() => _AboutPageState();
@@ -36,38 +33,6 @@ class _AboutPageState extends ConsumerState<AboutPage> {
         ),
       );
     }
-  }
-
-  void _showDonateDialog() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('捐赠支持'),
-        content: const Text(
-          'Share 开发者捐赠链接：\n${AboutPage._alipayDonateUrl}\n\n可点击复制或通过浏览器打开支付宝打赏页。',
-          style: TextStyle(fontSize: 13.5, height: 1.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(const ClipboardData(text: AboutPage._alipayDonateUrl));
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已复制捐赠链接')),
-              );
-            },
-            child: const Text('复制链接'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _openWeb(context, AboutPage._alipayDonateUrl, '捐赠');
-            },
-            child: const Text('打开页面'),
-          ),
-        ],
-      ),
-    );
   }
 
   @override
@@ -177,7 +142,6 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                 ),
               ),
             ),
-            _row(context, Icons.favorite_border, '捐赠开发者', _showDonateDialog),
           ]),
           const SizedBox(height: 10),
           _group([

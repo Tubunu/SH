@@ -28,6 +28,16 @@ class VideoPage extends ConsumerStatefulWidget {
     this.title,
   });
 
+  @visibleForTesting
+  static List<({String label, String url})> extractLabeledQualitiesForTest(
+    Map<String, dynamic> map,
+  ) =>
+      _VideoPageState._extractLabeledQualities(map);
+
+  @visibleForTesting
+  static List<String> extractPlayableUrlsForTest(Map<String, dynamic> map) =>
+      _VideoPageState._extractFromPlaybackMap(map);
+
   @override
   ConsumerState<VideoPage> createState() => _VideoPageState();
 }
@@ -94,6 +104,26 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     }
   }
 
+  static int? _rankForLabel(String text) {
+    final lower = text.toLowerCase();
+    if (lower.contains('1080') || lower.contains('超清')) return 1;
+    if (lower.contains('720') || lower.contains('高清')) return 2;
+    if (lower.contains('480') || lower.contains('5_5') || lower.contains('标清') || lower == 'hd') {
+      return 3;
+    }
+    if (lower.contains('360') || lower.contains('sd') || lower.contains('ld') || lower.contains('流畅')) {
+      return 4;
+    }
+    return null;
+  }
+
+  static String _labelForRank(int rank) => switch (rank) {
+        1 => '超清',
+        2 => '高清',
+        3 => '标清',
+        _ => '流畅',
+      };
+
   static List<({String label, String url})> _extractLabeledQualities(
     Map<String, dynamic> map,
   ) {
@@ -117,6 +147,16 @@ class _VideoPageState extends ConsumerState<VideoPage> {
           scan(item);
         }
       } else if (node is Map) {
+        if (_isSilentOrSplitPlaybackMap(node)) return;
+        final playInfo = node['play_info'];
+        if (playInfo is Map) {
+          final meta = node['meta'] is Map ? node['meta'] as Map : const {};
+          final tag = '${meta['quality_label'] ?? meta['quality_class'] ?? meta['label'] ?? playInfo['quality_label'] ?? ''}';
+          final rank = _rankForLabel(tag);
+          if (rank != null) {
+            record(rank, _labelForRank(rank), playInfo['url']);
+          }
+        }
         record(1, '超清', node['mp4_1080p_mp4'] ?? node['1080p'] ?? node['1080']);
         record(
           2,
@@ -162,6 +202,22 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     };
   }
 
+  static bool _isSilentOrSplitPlaybackMap(Map node) {
+    final playInfo = node['play_info'];
+    final info = playInfo is Map ? playInfo : node;
+    final meta = node['meta'] is Map ? node['meta'] as Map : const {};
+    final mime = '${info['mime'] ?? ''}'.toLowerCase();
+    if (mime.startsWith('audio/')) return true;
+    final protocol = '${info['protocol'] ?? meta['transcode_type'] ?? ''}'.toLowerCase();
+    if (protocol.contains('dash')) return true;
+    final label = '${meta['label'] ?? meta['quality_label'] ?? ''}'.toLowerCase();
+    if (label.contains('dash')) return true;
+    final audioChannels = info['audio_channels'];
+    if (audioChannels is num && audioChannels == 0) return true;
+    if (info['has_audio'] == false) return true;
+    return false;
+  }
+
   static List<String> _extractFromPlaybackMap(Map<String, dynamic> map) {
     final urls = <String>[];
     void scan(dynamic node) {
@@ -172,6 +228,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
           scan(item);
         }
       } else if (node is Map) {
+        if (_isSilentOrSplitPlaybackMap(node)) return;
         for (final preferred in const [
           'mp4_720p_mp4',
           'mp4_hd_mp4',
@@ -261,15 +318,17 @@ class _VideoPageState extends ConsumerState<VideoPage> {
       }
     }
 
+    if (_isPlayableMediaUrl(widget.url)) {
+      _addProtocolVariants(candidates, widget.url);
+    }
+
     if (playback != null) {
       for (final u in _extractFromPlaybackMap(playback)) {
         _addProtocolVariants(candidates, u);
       }
     }
 
-    if (_isPlayableMediaUrl(widget.url)) {
-      _addProtocolVariants(candidates, widget.url);
-    } else if (candidates.isEmpty && widget.url.trim().isNotEmpty) {
+    if (!_isPlayableMediaUrl(widget.url) && candidates.isEmpty && widget.url.trim().isNotEmpty) {
       _addProtocolVariants(candidates, widget.url);
     }
 
@@ -281,6 +340,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         controller = VideoPlayerController.networkUrl(
           Uri.parse(url),
           httpHeaders: _httpHeaders,
+          videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
         );
         await controller.initialize();
         if (!mounted) {
@@ -291,6 +351,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         _controller = controller;
         await prev?.dispose();
         controller.addListener(_onTick);
+        await controller.setVolume(1.0);
         await controller.play();
         if (!mounted) return;
         setState(() {
@@ -318,6 +379,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
             controller = VideoPlayerController.networkUrl(
               Uri.parse(url),
               httpHeaders: _httpHeaders,
+              videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
             );
             await controller.initialize();
             if (!mounted) {
@@ -326,6 +388,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
             }
             _controller = controller;
             controller.addListener(_onTick);
+            await controller.setVolume(1.0);
             await controller.play();
             if (!mounted) return;
             setState(() {
@@ -485,12 +548,14 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         nextCtrl = VideoPlayerController.networkUrl(
           Uri.parse(u),
           httpHeaders: _httpHeaders,
+          videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
         );
         await nextCtrl.initialize();
         if (!mounted) {
           await nextCtrl.dispose();
           return;
         }
+        await nextCtrl.setVolume(1.0);
         await nextCtrl.setPlaybackSpeed(_speed);
         if (resumePos > Duration.zero && resumePos < nextCtrl.value.duration) {
           await nextCtrl.seekTo(resumePos);

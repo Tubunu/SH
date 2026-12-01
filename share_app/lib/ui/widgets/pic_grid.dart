@@ -420,23 +420,9 @@ class _PicGridState extends ConsumerState<PicGrid> {
       cacheWidth: width,
       fit: fit,
       gaplessPlayback: true,
-      loadingBuilder: (context, child, progress) {
-        if (progress == null) return child;
-        return ColoredBox(
-          color: ShareColors.placeholder,
-          child: Center(
-            child: SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.6,
-                value: progress.expectedTotalBytes != null
-                    ? progress.cumulativeBytesLoaded / progress.expectedTotalBytes!
-                    : null,
-              ),
-            ),
-          ),
-        );
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded || frame != null) return child;
+        return ColoredBox(color: ShareColors.placeholder, child: child);
       },
       errorBuilder: (_, _, _) => ColoredBox(
         color: ShareColors.placeholder,

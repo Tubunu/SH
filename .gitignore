@@ -47,3 +47,8 @@ tmp*/
 .idea/
 .vscode/
 *.iml
+
+# Local release signing secrets
+share_app/android/key.properties
+*.jks
+*.keystore

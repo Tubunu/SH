@@ -32,6 +32,7 @@ import 'package:share_app/ui/feed/feed_page.dart';
 import 'package:share_app/ui/feed/status_card.dart';
 import 'package:share_app/ui/login/login_page.dart';
 import 'package:share_app/ui/media/gallery_page.dart';
+import 'package:share_app/ui/media/video_page.dart';
 import 'package:share_app/ui/profile/user_page.dart';
 import 'package:share_app/ui/search/search_page.dart';
 import 'package:share_app/ui/settings/about_page.dart';
@@ -2972,5 +2973,66 @@ void main() {
     final blankField = tester.widget<TextField>(find.byType(TextField));
     expect(blankField.autofocus, isTrue);
     expect(tester.testTextInput.isVisible, isTrue);
+  });
+
+  testWidgets('AboutPage removes 捐赠开发者 entry', (tester) async {
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: AboutPage()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('捐赠开发者'), findsNothing);
+    expect(find.text('版本号'), findsOneWidget);
+  });
+
+  test('VideoPage excludes silent DASH / audio-only tracks and keeps muxed audio+video playback streams', () {
+    final payload = {
+      'playback_list': [
+        {
+          'meta': {'label': 'mp4_1080p_dash', 'quality_class': '1080p', 'transcode_type': 'dash'},
+          'play_info': {
+            'mime': 'video/mp4',
+            'protocol': 'dash',
+            'audio_channels': 0,
+            'url': 'https://f.video.weibocdn.com/dash_silent_1080.mp4',
+          },
+        },
+        {
+          'meta': {'label': 'audio'},
+          'play_info': {
+            'mime': 'audio/mp4',
+            'url': 'https://f.video.weibocdn.com/audio_only.mp4',
+          },
+        },
+        {
+          'meta': {'label': 'mp4_720p', 'quality_class': '720p'},
+          'play_info': {
+            'mime': 'video/mp4',
+            'protocol': 'general',
+            'audio_channels': 2,
+            'url': 'https://f.video.weibocdn.com/muxed_720.mp4',
+          },
+        },
+      ],
+    };
+
+    final qualities = VideoPage.extractLabeledQualitiesForTest(payload);
+    expect(qualities.map((q) => q.url).toList(), ['https://f.video.weibocdn.com/muxed_720.mp4']);
+    expect(qualities.first.label, '高清');
+
+    final fallbacks = VideoPage.extractPlayableUrlsForTest(payload);
+    expect(fallbacks.contains('https://f.video.weibocdn.com/dash_silent_1080.mp4'), isFalse);
+    expect(fallbacks.contains('https://f.video.weibocdn.com/audio_only.mp4'), isFalse);
+    expect(fallbacks.contains('https://f.video.weibocdn.com/muxed_720.mp4'), isTrue);
+  });
+
+  test('RichTextParser memoizes parsed segments cleanly', () {
+    const html = '丝滑测试 #话题# @测试用户 [微笑]';
+    final a = RichTextParser.parse(html);
+    final b = RichTextParser.parse(html);
+    expect(identical(a, b), isTrue);
+    expect(a.isNotEmpty, isTrue);
   });
 }

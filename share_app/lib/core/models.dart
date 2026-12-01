@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'emotions.dart';
@@ -30,6 +31,10 @@ class RichSegment {
 }
 
 class RichTextParser {
+  static const int _maxParseCache = 400;
+  static final LinkedHashMap<String, List<RichSegment>> _parseCache =
+      LinkedHashMap<String, List<RichSegment>>();
+
   static final _token = RegExp(
     r'<img\b[^>]*?\balt="([^"]*)"[^>]*?\bsrc="([^"]*)"[^>]*>'
     r'|<img\b[^>]*?\bsrc="([^"]*)"[^>]*?\balt="([^"]*)"[^>]*>'
@@ -47,6 +52,21 @@ class RichTextParser {
   );
 
   static List<RichSegment> parse(String html) {
+    final cacheKey = '${EmoticonRegistry.instance.version.value}|$html';
+    final cached = _parseCache.remove(cacheKey);
+    if (cached != null) {
+      _parseCache[cacheKey] = cached;
+      return cached;
+    }
+    final segments = _parseUncached(html);
+    if (_parseCache.length >= _maxParseCache) {
+      _parseCache.remove(_parseCache.keys.first);
+    }
+    _parseCache[cacheKey] = segments;
+    return segments;
+  }
+
+  static List<RichSegment> _parseUncached(String html) {
     final segments = <RichSegment>[];
     var cursor = 0;
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
@@ -155,16 +156,15 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       if (_lastKnownOffset <= 0.5 && _items.isNotEmpty) {
         _lastKnownAnchorId = _items.first.id;
         _lastKnownAnchorOffset = 0;
-      } else {
-        final anchor = _captureAnchor();
-        if (anchor != null) {
-          _lastKnownAnchorId = anchor.statusId;
-          _lastKnownAnchorOffset = anchor.anchorOffset;
-        }
       }
       _saveDebounce?.cancel();
       _saveDebounce = Timer(const Duration(milliseconds: 350), () {
         if (mounted && !_disposing && _items.isNotEmpty) {
+          final anchor = _captureAnchor();
+          if (anchor != null) {
+            _lastKnownAnchorId = anchor.statusId;
+            _lastKnownAnchorOffset = anchor.anchorOffset;
+          }
           unawaited(_saveCacheSnapshot());
         }
       });
@@ -1104,8 +1104,9 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     final cardStyle = ref.watch(settingsProvider).cardStyle;
     final list = ListView.separated(
       controller: _controller,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.only(bottom: cardStyle ? 16 : 8),
+      padding: EdgeInsets.only(bottom: cardStyle ? 76 : 68),
       itemCount: _items.length + 1,
       separatorBuilder: (_, index) {
         if (index == _items.length - 1) return const SizedBox.shrink();

@@ -587,7 +587,9 @@ class _StatusCardState extends ConsumerState<StatusCard> {
             child: (coverUrl != null && coverUrl.isNotEmpty)
                 ? Image.network(
                     coverUrl,
+                    cacheWidth: 720,
                     fit: BoxFit.cover,
+                    gaplessPlayback: true,
                     errorBuilder: (_, _, _) => ColoredBox(color: ShareColors.placeholder),
                   )
                 : const ColoredBox(color: Color(0xFF1E1E22)),
@@ -953,7 +955,9 @@ class _Avatar extends StatelessWidget {
             ? const Icon(Icons.person, color: Colors.white, size: 22)
             : Image.network(
                 url,
+                cacheWidth: 120,
                 fit: BoxFit.cover,
+                gaplessPlayback: true,
                 errorBuilder: (_, _, _) =>
                     Icon(Icons.person, color: ShareColors.textHint, size: 22),
               ),
