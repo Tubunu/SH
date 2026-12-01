@@ -45,6 +45,8 @@ class PicGrid extends ConsumerStatefulWidget {
   final List<Pic> pics;
   final PicGridVideo? video;
   final int? videoIndex;
+  final int? totalCount;
+  final bool expandAll;
   final void Function(int index)? onTap;
   final void Function(int index)? onLongPress;
   final double maxWidth;
@@ -54,9 +56,11 @@ class PicGrid extends ConsumerStatefulWidget {
     required this.pics,
     this.video,
     this.videoIndex,
+    this.totalCount,
+    this.expandAll = false,
     this.onTap,
     this.onLongPress,
-    this.maxWidth = 300,
+    this.maxWidth = double.infinity,
   });
 
   @override
@@ -93,7 +97,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
       return GestureDetector(
         onTap: () => setState(() => _revealed = true),
         child: Container(
-          width: widget.maxWidth,
+          width: widget.maxWidth.isFinite ? widget.maxWidth : double.infinity,
           height: (pics.length + (video != null ? 1 : 0)) == 1 ? 120 : 96,
           decoration: BoxDecoration(
             color: ShareColors.repostBg,
@@ -119,8 +123,10 @@ class _PicGridState extends ConsumerState<PicGrid> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final effectiveMaxWidth = constraints.hasBoundedWidth
-            ? math.min(widget.maxWidth, constraints.maxWidth)
-            : widget.maxWidth;
+            ? (widget.maxWidth.isFinite
+                ? math.min(widget.maxWidth, constraints.maxWidth)
+                : constraints.maxWidth)
+            : (widget.maxWidth.isFinite ? widget.maxWidth : 300.0);
         if (effectiveMaxWidth <= 0) return const SizedBox.shrink();
 
         if (entries.length == 1 && entries.first.pic != null) {
@@ -156,8 +162,14 @@ class _PicGridState extends ConsumerState<PicGrid> {
           );
         }
 
-        final displayCount = math.min(entries.length, 9);
-        final overflowCount = entries.length - 9;
+        final displayCount =
+            widget.expandAll ? entries.length : math.min(entries.length, 9);
+        final totalEntries = math.max(
+          entries.length,
+          (widget.totalCount ?? 0) + (video != null ? 1 : 0),
+        );
+        final overflowCount =
+            widget.expandAll ? 0 : math.max(0, totalEntries - 9);
         final isTwoColumn = displayCount == 2 || displayCount == 4;
         final columns = isTwoColumn ? 2 : 3;
         const spacing = 4.5;
@@ -166,45 +178,50 @@ class _PicGridState extends ConsumerState<PicGrid> {
                 .clamp(math.min(effectiveMaxWidth, 160.0), effectiveMaxWidth)
                 .toDouble()
             : effectiveMaxWidth;
-        final itemSize =
-            ((totalWidth - spacing * (columns - 1)) / columns).floorToDouble();
-        final gridWidth = itemSize * columns + spacing * (columns - 1);
+        final cellSize = (totalWidth - spacing * (columns - 1)) / columns;
         final rows = (displayCount / columns).ceil();
 
         return Align(
           alignment: Alignment.centerLeft,
           child: SizedBox(
-            width: gridWidth,
+            width: totalWidth,
             child: Column(
               children: List.generate(rows, (row) {
-                return Padding(
-                  padding: EdgeInsets.only(bottom: row == rows - 1 ? 0 : spacing),
-                  child: Row(
-                    children: List.generate(columns, (col) {
-                      final cellIndex = row * columns + col;
-                      if (cellIndex >= displayCount) {
-                        return SizedBox(width: itemSize, height: itemSize);
-                      }
-                      final entry = entries[cellIndex];
-                      final showOverflow = overflowCount > 0 && cellIndex == 8;
-                      return Padding(
-                        padding:
-                            EdgeInsets.only(right: col == columns - 1 ? 0 : spacing),
+                final children = <Widget>[];
+                for (var col = 0; col < columns; col++) {
+                  if (col > 0) children.add(const SizedBox(width: spacing));
+                  final cellIndex = row * columns + col;
+                  if (cellIndex >= displayCount) {
+                    children.add(
+                      Expanded(
+                        child: SizedBox(height: cellSize),
+                      ),
+                    );
+                    continue;
+                  }
+                  final entry = entries[cellIndex];
+                  final showOverflow = overflowCount > 0 && cellIndex == 8;
+                  children.add(
+                    Expanded(
+                      child: SizedBox(
+                        height: cellSize,
                         child: entry.video != null
                             ? _buildVideoCell(
                                 entry.video!,
-                                size: itemSize,
                                 overflowCount: showOverflow ? overflowCount : 0,
                               )
                             : _buildPicCell(
                                 entry.pic!,
                                 picIndex: entry.picIndex!,
-                                size: itemSize,
                                 overflowCount: showOverflow ? overflowCount : 0,
                               ),
-                      );
-                    }),
-                  ),
+                      ),
+                    ),
+                  );
+                }
+                return Padding(
+                  padding: EdgeInsets.only(bottom: row == rows - 1 ? 0 : spacing),
+                  child: Row(children: children),
                 );
               }),
             ),
@@ -217,7 +234,6 @@ class _PicGridState extends ConsumerState<PicGrid> {
   Widget _buildPicCell(
     Pic pic, {
     required int picIndex,
-    required double size,
     required int overflowCount,
   }) {
     final badge = _badgeLabel(pic);
@@ -229,17 +245,13 @@ class _PicGridState extends ConsumerState<PicGrid> {
           : () => widget.onLongPress!(picIndex),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _image(pic.url, fit: BoxFit.cover, width: 360),
-              if (badge != null && !showOverflow) _badgeOverlay(badge),
-              if (showOverflow) _overflowScrim(overflowCount),
-            ],
-          ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _image(pic.url, fit: BoxFit.cover, width: 360),
+            if (badge != null && !showOverflow) _badgeOverlay(badge),
+            if (showOverflow) _overflowScrim(overflowCount),
+          ],
         ),
       ),
     );
@@ -247,7 +259,6 @@ class _PicGridState extends ConsumerState<PicGrid> {
 
   Widget _buildVideoCell(
     PicGridVideo video, {
-    required double size,
     required int overflowCount,
   }) {
     final showOverflow = overflowCount > 0;
@@ -256,46 +267,42 @@ class _PicGridState extends ConsumerState<PicGrid> {
       onTap: video.onTap,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (cover != null && cover.isNotEmpty)
-                _image(cover, fit: BoxFit.cover, width: 360)
-              else
-                const ColoredBox(color: Color(0xFF1E1E22)),
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.center,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0x66000000)],
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (cover != null && cover.isNotEmpty)
+              _image(cover, fit: BoxFit.cover, width: 360)
+            else
+              const ColoredBox(color: Color(0xFF1E1E22)),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.center,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.transparent, Color(0x66000000)],
+                ),
+              ),
+            ),
+            if (!showOverflow)
+              Center(
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: 22,
                   ),
                 ),
               ),
-              if (!showOverflow)
-                Center(
-                  child: Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 22,
-                    ),
-                  ),
-                ),
-              if (!showOverflow && video.durationSeconds > 0)
-                _badgeOverlay(_formatDuration(video.durationSeconds)),
-              if (showOverflow) _overflowScrim(overflowCount),
-            ],
-          ),
+            if (!showOverflow && video.durationSeconds > 0)
+              _badgeOverlay(_formatDuration(video.durationSeconds)),
+            if (showOverflow) _overflowScrim(overflowCount),
+          ],
         ),
       ),
     );

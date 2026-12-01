@@ -769,6 +769,8 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       final api = WeiboApi.instance;
       final count = ref.read(settingsProvider).feedPageSize;
       final nextPage = _page + 1;
+      final useCursor = _maxId != null && _maxId!.isNotEmpty && _maxId != '0';
+      final reqPage = useCursor ? 1 : nextPage;
       final Paged<Status> page;
       if (_loggedIn && !_usingGuestFeed) {
         page = _group != null
@@ -776,9 +778,9 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
                 gid: _group!.gid,
                 maxId: _maxId,
                 count: count,
-                page: nextPage,
+                page: reqPage,
               )
-            : await api.homeTimeline(maxId: _maxId, count: count, page: nextPage);
+            : await api.homeTimeline(maxId: _maxId, count: count, page: reqPage);
       } else {
         page = await api.hotTimeline(maxId: _maxId, count: count);
       }

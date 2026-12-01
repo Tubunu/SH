@@ -101,11 +101,13 @@ class WeiboApi {
     int count = 20,
     int page = 1,
   }) async {
+    final effectivePage =
+        (maxId != null && maxId.isNotEmpty && maxId != '0') ? 1 : page;
     if (_useDual) {
       final raw = await ShareCore.instance.friendsTimelineDualRaw(
         maxId: maxId,
         count: count,
-        page: page,
+        page: effectivePage,
       );
       return _parseTimeline(raw, sortChronologically: true);
     }
@@ -139,6 +141,8 @@ class WeiboApi {
     int page = 1,
   }) async {
     final isHot = gid == 'hot' || gid == '102803';
+    final effectivePage =
+        (maxId != null && maxId.isNotEmpty && maxId != '0') ? 1 : page;
     if (_useDual) {
       if (isHot) {
         return hotTimeline(maxId: maxId, count: count);
@@ -148,7 +152,7 @@ class WeiboApi {
         listId: listId,
         maxId: maxId,
         count: count,
-        page: page,
+        page: effectivePage,
       );
       return _parseTimeline(raw, sortChronologically: true);
     }
@@ -218,24 +222,41 @@ class WeiboApi {
     return users;
   }
 
-  /// 主页内搜索某人的微博 —— `/ajax/profile/searchblog?uid=&page=&q=`。
+  /// 主页内搜索某人的微博 —— 优先原版 Share `/2/searchall`，回退 `/ajax/profile/searchblog`。
   Future<Paged<Status>> searchProfile(String uid, String q, {int page = 1}) async {
     final raw = await rust.searchProfile(uid: uid, q: q, page: page);
+    return parseSearchProfilePayload(raw, page: page);
+  }
+
+  /// 解析主页内搜索响应（兼容 `/2/searchall` 与 Web `ajax/profile/searchblog`）。
+  Paged<Status> parseSearchProfilePayload(String raw, {int page = 1}) {
     final json = decodeObject(raw);
     final data = json['data'];
-    final list = (data is Map ? (data['list'] ?? data['statuses']) : data) as List? ?? const [];
-    final items = <Status>[];
-    for (final e in list) {
-      if (e is Map<String, dynamic>) {
-        final mblog = e['mblog'];
-        items.add(Status.fromJson(mblog is Map<String, dynamic> ? mblog : e));
-      }
-    }
-    final sinceId = data is Map ? data['since_id']?.toString() : null;
+    final list = (json['statuses'] as List?) ??
+        (json['cards'] as List?) ??
+        (data is Map ? (data['list'] ?? data['statuses'] ?? data['cards']) as List? : null) ??
+        (data is List ? data : null) ??
+        const [];
+    final items = _extractStatusesFromList(list);
+    final cardInfo = json['cardlistInfo'];
+    final sinceId = (cardInfo is Map ? cardInfo['since_id'] : null)?.toString() ??
+        json['since_id']?.toString() ??
+        (data is Map ? data['since_id']?.toString() : null);
+    final total = jsonInt(
+      (cardInfo is Map ? cardInfo['total'] : null) ??
+          (data is Map ? data['total'] : null) ??
+          json['total_number'],
+    );
+    final explicitHasMore = json['hasmore'] == true;
+    final hasMore = items.isNotEmpty &&
+        (explicitHasMore ||
+            (sinceId != null && sinceId.isNotEmpty && sinceId != '0') ||
+            (total > 0 && page * 20 < total) ||
+            items.length >= 10);
     return Paged(
       items: items,
       maxId: '$page',
-      hasMore: items.length >= 10 && sinceId != null && sinceId != '0',
+      hasMore: hasMore,
     );
   }
 
@@ -299,21 +320,62 @@ class WeiboApi {
     );
   }
 
-  static bool _isPromotedJson(Map<String, dynamic> target) {
+  static Set<String> _collectAdIds(Map<String, dynamic> root) {
+    final ids = <String>{};
+    for (final key in const ['advertises', 'ad']) {
+      final arr = root[key];
+      if (arr is! List) continue;
+      for (final entry in arr) {
+        if (entry is Map) {
+          final id = '${entry['idstr'] ?? entry['id'] ?? entry['mid'] ?? ''}'.trim();
+          if (id.isNotEmpty && id != '0') ids.add(id);
+        } else {
+          final id = '$entry'.trim();
+          if (id.isNotEmpty && id != '0') ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  static bool _isPromotedJson(
+    Map<String, dynamic> target, {
+    Set<String> adIds = const {},
+  }) {
     if (target['is_ad'] == true) return true;
-    if (target['promotion'] is Map) return true;
-    if (target['mblogtype'] == 1) return true;
+    final id = '${target['idstr'] ?? target['id'] ?? ''}'.trim();
+    if (id.isNotEmpty && adIds.contains(id)) return true;
+    final promo = target['promotion'];
+    if (promo is Map) {
+      if (promo['is_ad'] == true || promo['type'] == 'ad') return true;
+      final adtype = '${promo['adtype'] ?? ''}'.trim();
+      if (adtype.isNotEmpty && adtype != '0' && adtype != 'false') return true;
+    }
+    const adLabels = ['广告', '推荐', '关注了', '大家', '最近', '同城', '兴趣推荐', '热推'];
+    final typename = '${target['mblogtypename'] ?? ''}'.trim();
+    if (typename.isNotEmpty && adLabels.any(typename.contains)) return true;
+    final titleObj = target['title'];
+    final titleText = titleObj is Map ? '${titleObj['text'] ?? ''}'.trim() : '';
+    if (titleText.isNotEmpty && adLabels.any(titleText.contains)) return true;
     return false;
   }
 
-  List<Status> _extractStatusesFromList(List<dynamic> list, {bool dropAds = false}) {
+  List<Status> _extractStatusesFromList(
+    List<dynamic> list, {
+    bool dropAds = false,
+    Set<String> adIds = const {},
+  }) {
     final nonAds = <Status>[];
     final all = <Status>[];
     for (final e in list) {
       if (e is! Map<String, dynamic>) continue;
       final cardGroup = e['card_group'];
       if (cardGroup is List) {
-        final nestedItems = _extractStatusesFromList(cardGroup, dropAds: dropAds);
+        final nestedItems = _extractStatusesFromList(
+          cardGroup,
+          dropAds: dropAds,
+          adIds: adIds,
+        );
         nonAds.addAll(nestedItems);
         all.addAll(nestedItems);
         continue;
@@ -328,7 +390,7 @@ class WeiboApi {
       final s = Status.fromJson(target);
       if (s.id.isEmpty) continue;
       all.add(s);
-      if (!dropAds || !_isPromotedJson(target)) {
+      if (!dropAds || !_isPromotedJson(target, adIds: adIds)) {
         nonAds.add(s);
       }
     }
@@ -343,6 +405,17 @@ class WeiboApi {
     });
   }
 
+  Paged<Status> parseTimelinePayload(
+    String raw, {
+    bool hasMore = true,
+    bool sortChronologically = false,
+  }) =>
+      _parseTimeline(
+        raw,
+        hasMore: hasMore,
+        sortChronologically: sortChronologically,
+      );
+
   Paged<Status> _parseTimeline(
     String raw, {
     bool hasMore = true,
@@ -354,7 +427,12 @@ class WeiboApi {
         (data is Map ? (data['list'] as List?) : null) ??
         (json['cards'] as List?) ??
         const [];
-    final items = _extractStatusesFromList(list, dropAds: sortChronologically);
+    final adIds = _collectAdIds(json);
+    final items = _extractStatusesFromList(
+      list,
+      dropAds: sortChronologically,
+      adIds: adIds,
+    );
     if (sortChronologically && items.length > 1) {
       sortStatusesChronologically(items);
     }

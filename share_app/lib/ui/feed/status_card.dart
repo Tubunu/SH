@@ -394,15 +394,21 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     }
   }
 
-  Widget _body(BuildContext context, double contentWidth, AppSettings settings) {
-    final gridWidth = contentWidth.clamp(120.0, 420.0);
+  Widget _body(BuildContext context, double fallbackWidth, AppSettings settings) {
     final fs = settings.fontSize;
     final showExpandHint = !widget.fullText && status.isLongText;
     final effectiveRetweeted = status.resolvedRetweeted;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final contentWidth = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : fallbackWidth;
+        final gridWidth = math.max(120.0, contentWidth);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
         WeiboRichText(
           html: status.textHtml,
           fontSize: fs,
@@ -490,6 +496,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           _hotCommentPreviewBox(context, status.hotComment!, fs, settings),
         ],
       ],
+    );
+      },
     );
   }
 
@@ -654,6 +662,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
             onTap: videoTapHandler,
           ),
           videoIndex: target.videoMixIndex,
+          totalCount: target.totalPicCount,
+          expandAll: widget.fullText,
           maxWidth: maxWidth,
           onTap: imageTapHandler,
           onLongPress: (i) => ShareActions.showPicLongPressMenu(
@@ -672,6 +682,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
         SizedBox(height: topSpacing),
         PicGrid(
           pics: target.pics,
+          totalCount: target.totalPicCount,
+          expandAll: widget.fullText,
           maxWidth: maxWidth,
           onTap: imageTapHandler,
           onLongPress: (i) => ShareActions.showPicLongPressMenu(

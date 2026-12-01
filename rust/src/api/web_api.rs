@@ -299,10 +299,7 @@ pub async fn status_likers(id: String, page: u32, count: u32) -> Result<String, 
 
 /// 主页内搜索微博。
 pub async fn search_profile(uid: String, q: String, page: u32) -> Result<String, String> {
-    let core = core()?;
-    api::search_profile(&core.client, &uid, &q, page)
-        .await
-        .map_err(|e| e.to_string())
+    crate::api::share_api::search_profile_dual(uid, q, page, 30).await
 }
 
 /// 新增粉丝列表。

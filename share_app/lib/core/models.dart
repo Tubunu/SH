@@ -437,6 +437,7 @@ class Status {
   final User? user;
   final Status? retweeted;
   final List<Pic> pics;
+  final int picNum;
   final int reposts;
   final int comments;
   final int attitudes;
@@ -465,6 +466,7 @@ class Status {
     this.user,
     this.retweeted,
     this.pics = const [],
+    this.picNum = 0,
     this.reposts = 0,
     this.comments = 0,
     this.attitudes = 0,
@@ -654,6 +656,12 @@ class Status {
         ? jsonInt(rawVisible['type'])
         : jsonInt(rawVisible);
     final textRawStr = jsonStr(json['text_raw']);
+    final rawPicNum = jsonInt(json['pic_num']);
+    final picIdsLen =
+        json['pic_ids'] is List ? (json['pic_ids'] as List).length : 0;
+    var effectivePicNum = pics.length;
+    if (rawPicNum > effectivePicNum) effectivePicNum = rawPicNum;
+    if (picIdsLen > effectivePicNum) effectivePicNum = picIdsLen;
 
     return Status(
       id: '${json['idstr'] ?? json['id'] ?? ''}',
@@ -667,6 +675,7 @@ class Status {
       user: userMap != null ? User.fromJson(userMap) : null,
       retweeted: retweeted,
       pics: pics,
+      picNum: effectivePicNum,
       reposts: jsonInt(json['reposts_count']),
       comments: jsonInt(json['comments_count']),
       attitudes: jsonInt(json['attitudes_count']),
@@ -717,6 +726,8 @@ class Status {
       videoMixIndex: original.videoMixIndex ?? outerMixIndex,
     );
   }
+
+  int get totalPicCount => pics.length > picNum ? pics.length : picNum;
 
   bool get hasPlayableVideo =>
       (videoUrl != null && videoUrl!.isNotEmpty) ||
@@ -784,6 +795,7 @@ class Status {
       user: user,
       retweeted: retweeted ?? this.retweeted,
       pics: pics,
+      picNum: picNum,
       reposts: reposts ?? this.reposts,
       comments: comments ?? this.comments,
       attitudes: attitudes ?? this.attitudes,
@@ -814,6 +826,7 @@ class Status {
         if (user != null) 'user': user!.toJson(),
         if (retweeted != null) 'retweeted_status': retweeted!.toJson(),
         if (pics.isNotEmpty) 'pics': pics.map((p) => p.toJson()).toList(),
+        if (totalPicCount > pics.length) 'pic_num': totalPicCount,
         'reposts_count': reposts,
         'comments_count': comments,
         'attitudes_count': attitudes,
@@ -1195,24 +1208,30 @@ int parseWeiboTimeMs(String raw) {
   return parsedIso?.millisecondsSinceEpoch ?? 0;
 }
 
-/// Parses `Sun Nov 01 00:17:50 +0800 2026` and renders Share-style relative time.
-String formatWeiboTime(String raw) {
+/// Parses `Sun Nov 01 00:17:50 +0800 2026` and renders exact Share-style time
+/// (`刚刚` / `N分钟前` / `今天 HH:mm` / `昨天 HH:mm` / `MM月dd日 HH:mm` / `yyyy-MM-dd HH:mm`).
+String formatWeiboTime(String raw, {DateTime? now}) {
   final ms = parseWeiboTimeMs(raw);
   if (ms <= 0) return raw;
   final local = DateTime.fromMillisecondsSinceEpoch(ms);
-  final now = DateTime.now();
-  final diff = now.difference(local);
+  final current = now ?? DateTime.now();
+  final diff = current.difference(local);
 
-  if (diff.inMinutes < 1) return '刚刚';
-  if (diff.inMinutes < 60) return '${diff.inMinutes}分钟前';
-  if (diff.inHours < 24 && now.day == local.day) return '${diff.inHours}小时前';
-
-  final today = DateTime(now.year, now.month, now.day);
+  final today = DateTime(current.year, current.month, current.day);
   final that = DateTime(local.year, local.month, local.day);
   final dayDiff = today.difference(that).inDays;
-  if (dayDiff == 1) return '昨天 ${_two(local.hour)}:${_two(local.minute)}';
-  if (local.year == now.year) return '${_two(local.month)}-${_two(local.day)}';
-  return '${local.year}-${_two(local.month)}-${_two(local.day)}';
+
+  final hhmm = '${_two(local.hour)}:${_two(local.minute)}';
+  if (dayDiff == 0 && !diff.isNegative) {
+    if (diff.inHours >= 1) return '今天 $hhmm';
+    if (diff.inMinutes > 1) return '${diff.inMinutes}分钟前';
+    return '刚刚';
+  }
+  if (dayDiff == 1) return '昨天 $hhmm';
+  if (local.year == current.year) {
+    return '${_two(local.month)}月${_two(local.day)}日 $hhmm';
+  }
+  return '${local.year}-${_two(local.month)}-${_two(local.day)} $hhmm';
 }
 
 String _two(int v) => v.toString().padLeft(2, '0');

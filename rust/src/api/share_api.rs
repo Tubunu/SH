@@ -1075,6 +1075,14 @@ pub async fn friends_timeline_dual(
     }
 
     if val_opt.as_ref().is_none_or(statuses_empty) {
+        let req_page = if max_id
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s != "0")
+        {
+            1
+        } else {
+            page.max(1)
+        };
         let web_res = if !is_all_follow {
             let lid = lid_opt.unwrap();
             engine
@@ -1084,7 +1092,7 @@ pub async fn friends_timeline_dual(
                         ("list_id", lid.to_string()),
                         ("refresh", "4".to_string()),
                         ("count", count.to_string()),
-                        ("page", page.max(1).to_string()),
+                        ("page", req_page.to_string()),
                         ("max_id", max_id.clone().unwrap_or_default()),
                     ],
                 )
@@ -1096,7 +1104,7 @@ pub async fn friends_timeline_dual(
                     &[
                         ("refresh", "4".to_string()),
                         ("count", count.to_string()),
-                        ("page", page.max(1).to_string()),
+                        ("page", req_page.to_string()),
                         ("max_id", max_id.clone().unwrap_or_default()),
                     ],
                 )
@@ -2208,6 +2216,84 @@ pub async fn groups_dual() -> Result<String, String> {
     }
     let val = engine.web_ajax_get("ajax/feed/allGroups", &[]).await?;
     serde_json::to_string(&val).map_err(|e| e.to_string())
+}
+
+/// 主页内搜索某人的微博 —— 优先走原版 Share `/2/searchall` (`containerid=100303type=401&q=...&t=0`, `container_ext=profile_uid:...`)，
+/// 失败或无结果时回退至 Web `ajax/profile/searchblog`。
+pub async fn search_profile_dual(
+    uid: String,
+    q: String,
+    page: u32,
+    count: u32,
+) -> Result<String, String> {
+    let engine = core()?;
+    let _ = engine.api_cn.ensure_guest_or_user().await;
+    let mut empty_ok: Option<Value> = None;
+    let mut mob_err: Option<String> = None;
+
+    match engine.api_cn.search_profile(&uid, &q, page, count).await {
+        Ok(val) => {
+            let mut mblogs = extract_mblogs_from_cardlist(&val);
+            if mblogs.is_empty() {
+                if let Some(arr) = val.get("statuses").and_then(|v| v.as_array()) {
+                    mblogs = arr.clone();
+                }
+            }
+            if !mblogs.is_empty() {
+                let cardlist_info = val.get("cardlistInfo").cloned().unwrap_or(Value::Null);
+                let since_id = cardlist_info
+                    .get("since_id")
+                    .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())));
+                let mut out = json!({
+                    "statuses": mblogs,
+                    "cardlistInfo": cardlist_info,
+                    "hasmore": true,
+                });
+                if let Some(sid) = since_id.filter(|s| !s.is_empty() && s != "0") {
+                    out["since_id"] = json!(sid);
+                }
+                apply_blacklist_to_response(engine, &mut out);
+                return serde_json::to_string(&out).map_err(|e| e.to_string());
+            }
+            empty_ok = Some(json!({ "statuses": [], "hasmore": false }));
+        }
+        Err(e) => mob_err = Some(e.to_string()),
+    }
+
+    match engine
+        .web_ajax_get_or_visitor(
+            "ajax/profile/searchblog",
+            &[
+                ("uid", uid),
+                ("page", page.max(1).to_string()),
+                ("q", q),
+            ],
+        )
+        .await
+    {
+        Ok(mut val) => {
+            let has_items = !statuses_empty(&val)
+                || val
+                    .pointer("/data/list")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+                || val
+                    .pointer("/data/statuses")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty());
+            if has_items || empty_ok.is_none() {
+                apply_blacklist_to_response(engine, &mut val);
+                return serde_json::to_string(&val).map_err(|e| e.to_string());
+            }
+        }
+        Err(e) => {
+            if empty_ok.is_none() {
+                return Err(mob_err.unwrap_or(e));
+            }
+        }
+    }
+
+    serde_json::to_string(&empty_ok.unwrap()).map_err(|e| e.to_string())
 }
 
 pub async fn search_statuses_dual(keyword: String, page: u32, count: u32) -> Result<String, String> {
@@ -3483,21 +3569,133 @@ fn status_numeric_id(item: &Value) -> u64 {
     0
 }
 
+fn parse_json_id(val: &Value) -> u64 {
+    if let Some(n) = val.as_u64() {
+        return n;
+    }
+    if let Some(s) = val.as_str() {
+        if let Ok(n) = s.trim().parse::<u64>() {
+            return n;
+        }
+    }
+    0
+}
+
+fn collect_ad_ids(val: &Value) -> std::collections::HashSet<u64> {
+    let mut ids = std::collections::HashSet::new();
+    for key in ["advertises", "ad"] {
+        let Some(arr) = val.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for entry in arr {
+            let direct = parse_json_id(entry);
+            if direct > 0 {
+                ids.insert(direct);
+                continue;
+            }
+            if let Some(obj_id) = entry
+                .get("idstr")
+                .or_else(|| entry.get("id"))
+                .or_else(|| entry.get("mid"))
+                .map(parse_json_id)
+                .filter(|&id| id > 0)
+            {
+                ids.insert(obj_id);
+            }
+        }
+    }
+    ids
+}
+
+fn is_ad_promotion_object(p: &Value) -> bool {
+    let Some(obj) = p.as_object() else {
+        return false;
+    };
+    if obj.get("is_ad").and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    if obj.get("type").and_then(|v| v.as_str()) == Some("ad") {
+        return true;
+    }
+    if let Some(adtype) = obj.get("adtype") {
+        let non_empty = match adtype {
+            Value::String(s) => {
+                let t = s.trim();
+                !t.is_empty() && t != "0"
+            }
+            Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
+            Value::Bool(b) => *b,
+            _ => false,
+        };
+        if non_empty {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_ad_label(item: &Value) -> bool {
+    const AD_LABELS: &[&str] = &[
+        "广告",
+        "推荐",
+        "关注了",
+        "大家",
+        "最近",
+        "同城",
+        "兴趣推荐",
+        "热推",
+    ];
+    let typename = item
+        .get("mblogtypename")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim();
+    if !typename.is_empty() && AD_LABELS.iter().any(|lbl| typename.contains(lbl)) {
+        return true;
+    }
+    let title_text = item
+        .pointer("/title/text")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim();
+    if !title_text.is_empty() && AD_LABELS.iter().any(|lbl| title_text.contains(lbl)) {
+        return true;
+    }
+    false
+}
+
+fn is_promoted_status_with_ids(item: &Value, ad_ids: &std::collections::HashSet<u64>) -> bool {
+    if item.get("is_ad").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return true;
+    }
+    let sid = status_numeric_id(item);
+    if sid > 0 && ad_ids.contains(&sid) {
+        return true;
+    }
+    if item.get("promotion").is_some_and(is_ad_promotion_object) {
+        return true;
+    }
+    has_ad_label(item)
+}
+
+#[allow(dead_code)]
 fn is_promoted_status(item: &Value) -> bool {
-    item.get("is_ad").and_then(|v| v.as_bool()).unwrap_or(false)
-        || item.get("promotion").is_some_and(|p| p.is_object())
-        || item.get("mblogtype").and_then(|v| v.as_i64()) == Some(1)
+    is_promoted_status_with_ids(item, &std::collections::HashSet::new())
 }
 
 fn clean_and_sort_chronological_statuses(val: &mut Value) {
+    let ad_ids = collect_ad_ids(val);
     let Some(arr) = val.get_mut("statuses").and_then(|v| v.as_array_mut()) else {
         return;
     };
     if arr.is_empty() {
         return;
     }
-    if arr.iter().any(|item| !is_promoted_status(item)) {
-        arr.retain(|item| !is_promoted_status(item));
+    if arr
+        .iter()
+        .any(|item| !is_promoted_status_with_ids(item, &ad_ids))
+    {
+        arr.retain(|item| !is_promoted_status_with_ids(item, &ad_ids));
     }
     // Reverse-chronological sort by snowflake status ID while computing min_id - 1 if needed.
     arr.sort_by(|a, b| status_numeric_id(b).cmp(&status_numeric_id(a)));
@@ -3733,10 +3931,15 @@ mod tests {
     #[test]
     fn test_clean_and_sort_chronological_statuses_filters_ads_and_sorts_newest_first() {
         let mut val = serde_json::json!({
+            "advertises": [9997, { "id": "9996" }],
             "statuses": [
                 { "id": 1002, "text": "older" },
                 { "id": 9999, "is_ad": true, "text": "ad_flag" },
-                { "id": 9998, "mblogtype": 1, "text": "ad_mblogtype" },
+                { "id": 9998, "promotion": { "adtype": "feed" }, "text": "ad_promo_type" },
+                { "id": 9997, "text": "ad_by_advertises" },
+                { "id": 9996, "text": "ad_by_advertises_obj" },
+                { "id": 9995, "mblogtypename": "广告", "text": "ad_typename" },
+                { "id": 2500, "mblogtype": 1, "promotion": {}, "text": "normal_mblogtype_1" },
                 { "id": "3005", "text": "newest" },
                 { "id": 2001, "text": "middle" }
             ],
@@ -3744,10 +3947,11 @@ mod tests {
         });
         clean_and_sort_chronological_statuses(&mut val);
         let arr = val["statuses"].as_array().unwrap();
-        assert_eq!(arr.len(), 3);
+        assert_eq!(arr.len(), 4);
         assert_eq!(arr[0]["text"], "newest");
-        assert_eq!(arr[1]["text"], "middle");
-        assert_eq!(arr[2]["text"], "older");
+        assert_eq!(arr[1]["text"], "normal_mblogtype_1");
+        assert_eq!(arr[2]["text"], "middle");
+        assert_eq!(arr[3]["text"], "older");
         assert_eq!(val["max_id"].as_str(), Some("1001"));
     }
 

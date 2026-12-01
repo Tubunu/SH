@@ -2479,4 +2479,239 @@ void main() {
     );
     expect(tester.getSize(quotePicGrid).width, greaterThan(300));
   });
+
+  test('formatWeiboTime matches Share exact Today/Yesterday/MM月dd日 HH:mm formats', () {
+    final now = DateTime(2026, 12, 1, 18, 39);
+    // Use local timezone DateTime and format Weibo string manually or test ISO/RFC
+    String rfc(DateTime dt) {
+      const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      const mons = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      String t(int v) => v.toString().padLeft(2, '0');
+      return '${days[dt.weekday - 1]} ${mons[dt.month - 1]} ${t(dt.day)} ${t(dt.hour)}:${t(dt.minute)}:${t(dt.second)} +0800 ${dt.year}';
+    }
+
+    // Build expected strings from parsed local time so test stays timezone-agnostic.
+    String expectedHhmm(String raw) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(parseWeiboTimeMs(raw));
+      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    }
+
+    final sameDay = DateTime(now.year, now.month, now.day, 9, 21);
+    final rawSameDay = sameDay.toIso8601String();
+    expect(formatWeiboTime(rawSameDay, now: now), '今天 09:21');
+
+    final minsAgo = DateTime(now.year, now.month, now.day, 18, 25);
+    expect(formatWeiboTime(minsAgo.toIso8601String(), now: now), '14分钟前');
+
+    final justNow = DateTime(now.year, now.month, now.day, 18, 38, 40);
+    expect(formatWeiboTime(justNow.toIso8601String(), now: now), '刚刚');
+
+    final yesterday = DateTime(now.year, now.month, now.day - 1, 22, 31);
+    expect(formatWeiboTime(yesterday.toIso8601String(), now: now), '昨天 22:31');
+
+    final sameYear = DateTime(now.year, 11, 29, 22, 6);
+    expect(formatWeiboTime(sameYear.toIso8601String(), now: now), '11月29日 22:06');
+
+    final lastYear = DateTime(2025, 11, 29, 22, 6);
+    expect(formatWeiboTime(lastYear.toIso8601String(), now: now), '2025-11-29 22:06');
+
+    final rfcRaw = rfc(DateTime(2026, 12, 1, 9, 21, 0));
+    final rfcLocalNow = DateTime.fromMillisecondsSinceEpoch(parseWeiboTimeMs(rfcRaw))
+        .add(const Duration(hours: 9, minutes: 18));
+    expect(
+      formatWeiboTime(rfcRaw, now: rfcLocalNow),
+      '今天 ${expectedHhmm(rfcRaw)}',
+    );
+  });
+
+  test('WeiboApi timeline parser keeps mblogtype=1 & non-ad promotion posts while dropping real ads', () {
+    final raw = jsonEncode({
+      'advertises': ['90001'],
+      'statuses': [
+        {
+          'idstr': '50003',
+          'created_at': 'Tue Dec 01 09:21:00 +0800 2026',
+          'text': '大魔王FCP',
+          'user': {'idstr': '1', 'screen_name': '大魔王FCP'},
+        },
+        {
+          'idstr': '50002',
+          'mblogtype': 1,
+          'promotion': <String, dynamic>{},
+          'created_at': 'Tue Dec 01 09:20:00 +0800 2026',
+          'text': '给豚子看的圣诞战衣',
+          'user': {'idstr': '2', 'screen_name': '一尾阿梓Azusa'},
+        },
+        {
+          'idstr': '90001',
+          'created_at': 'Tue Dec 01 09:25:00 +0800 2026',
+          'text': 'advertises_ad',
+          'user': {'idstr': '9', 'screen_name': 'AdAccount'},
+        },
+        {
+          'idstr': '90002',
+          'is_ad': true,
+          'created_at': 'Tue Dec 01 09:25:00 +0800 2026',
+          'text': 'is_ad_post',
+          'user': {'idstr': '9', 'screen_name': 'AdAccount2'},
+        },
+        {
+          'idstr': '90003',
+          'promotion': {'adtype': 'feed'},
+          'created_at': 'Tue Dec 01 09:25:00 +0800 2026',
+          'text': 'promo_adtype',
+          'user': {'idstr': '9', 'screen_name': 'AdAccount3'},
+        },
+        {
+          'idstr': '90004',
+          'mblogtypename': '广告',
+          'created_at': 'Tue Dec 01 09:25:00 +0800 2026',
+          'text': 'typename_ad',
+          'user': {'idstr': '9', 'screen_name': 'AdAccount4'},
+        },
+      ],
+    });
+
+    final paged = WeiboApi.instance.parseTimelinePayload(
+      raw,
+      sortChronologically: true,
+    );
+    expect(paged.items.map((s) => s.id).toList(), ['50003', '50002']);
+  });
+
+  test('WeiboApi searchProfile parser supports mobile /2/searchall cards and web ajax payloads', () {
+    final mobileRaw = jsonEncode({
+      'cardlistInfo': {'since_id': '12345', 'total': 42},
+      'statuses': [
+        {
+          'idstr': '7001',
+          'text': '关键词命中微博一',
+          'user': {'idstr': '111', 'screen_name': 'Tester'},
+        },
+      ],
+    });
+    final mobilePaged = WeiboApi.instance.parseSearchProfilePayload(mobileRaw, page: 1);
+    expect(mobilePaged.items.length, 1);
+    expect(mobilePaged.items.first.id, '7001');
+    expect(mobilePaged.hasMore, isTrue);
+
+    final cardsRaw = jsonEncode({
+      'cards': [
+        {
+          'card_type': 11,
+          'card_group': [
+            {
+              'card_type': 9,
+              'mblog': {
+                'idstr': '7002',
+                'text': 'cards 嵌套命中',
+                'user': {'idstr': '111', 'screen_name': 'Tester'},
+              },
+            },
+          ],
+        },
+      ],
+    });
+    final cardsPaged = WeiboApi.instance.parseSearchProfilePayload(cardsRaw, page: 1);
+    expect(cardsPaged.items.map((s) => s.id).toList(), ['7002']);
+
+    final webRaw = jsonEncode({
+      'ok': 1,
+      'data': {
+        'list': [
+          {
+            'idstr': '7003',
+            'text': 'web fallback 命中',
+            'user': {'idstr': '111', 'screen_name': 'Tester'},
+          },
+        ],
+        'since_id': '0',
+      },
+    });
+    final webPaged = WeiboApi.instance.parseSearchProfilePayload(webRaw, page: 1);
+    expect(webPaged.items.map((s) => s.id).toList(), ['7003']);
+    expect(webPaged.hasMore, isFalse);
+  });
+
+  testWidgets('Multi-photo 9-grid spans full card width, shows +N on timeline via pic_num, and expands all images in detail view',
+      (tester) async {
+    final ninePicJson = {
+      'idstr': '88001',
+      'mblogid': 'P88001',
+      'created_at': 'Sun Nov 29 22:06:00 +0800 2026',
+      'text': '第一次在国际婚纱时装周走秀',
+      'pic_num': 14,
+      'user': {'idstr': '200', 'screen_name': '谢安然'},
+      'pics': [
+        for (var i = 0; i < 9; i++)
+          {'url': 'https://wx3.sinaimg.cn/orj360/pic_$i.jpg'},
+      ],
+    };
+    final timelineStatus = Status.fromJson(ninePicJson);
+    expect(timelineStatus.pics.length, 9);
+    expect(timelineStatus.totalPicCount, 14);
+
+    // 1. Timeline StatusCard (`fullText: false`): fills width edge-to-edge AND displays `+5` badge.
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                child: SingleChildScrollView(
+                  child: StatusCard(
+                    status: timelineStatus,
+                    showActions: false,
+                    fullText: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final timelineGridSize = tester.getSize(find.byType(PicGrid));
+    expect(timelineGridSize.width, greaterThan(340));
+    expect(find.text('+5'), findsOneWidget);
+
+    // 2. Detail StatusCard (`fullText: true`) with all 14 photos: shows ALL 14 tiles (5 rows) and NO `+5`.
+    final detailStatus = Status.fromJson({
+      ...ninePicJson,
+      'pics': [
+        for (var i = 0; i < 14; i++)
+          {'url': 'https://wx3.sinaimg.cn/orj360/pic_$i.jpg'},
+      ],
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                child: SingleChildScrollView(
+                  child: StatusCard(
+                    status: detailStatus,
+                    showActions: false,
+                    fullText: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final detailGridSize = tester.getSize(find.byType(PicGrid));
+    expect(detailGridSize.width, greaterThan(340));
+    expect(detailGridSize.height, greaterThan(timelineGridSize.height + 150));
+    expect(find.text('+5'), findsNothing);
+    expect(find.byType(Image), findsNWidgets(14));
+  });
 }

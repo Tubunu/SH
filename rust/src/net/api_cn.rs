@@ -891,8 +891,8 @@ impl ApiCnClient {
         count: u32,
         page: u32,
     ) -> Result<Value, ApiCnError> {
-        self.get_2("statuses/friends/timeline", page_params(since_id, max_id, count, page))
-            .await
+        let p = timeline_params(since_id, max_id, count, page);
+        self.get_2("statuses/friends/timeline", p).await
     }
 
     pub async fn friends_timeline_alt(
@@ -902,7 +902,7 @@ impl ApiCnClient {
         count: u32,
         page: u32,
     ) -> Result<Value, ApiCnError> {
-        let mut p = page_params(since_id, max_id, count, page);
+        let mut p = timeline_params(since_id, max_id, count, page);
         p.insert("trim_level".to_string(), "0".to_string());
         self.get_2("statuses/friends_timeline", p).await
     }
@@ -915,7 +915,7 @@ impl ApiCnClient {
         count: u32,
         page: u32,
     ) -> Result<Value, ApiCnError> {
-        let mut p = page_params(since_id, max_id, count, page);
+        let mut p = timeline_params(since_id, max_id, count, page);
         p.insert("list_id".to_string(), list_id.to_string());
         self.get_2("groups/timeline", p).await
     }
@@ -1437,6 +1437,23 @@ impl ApiCnClient {
         self.get_2("searchall", p).await
     }
 
+    /// Original Share (`O0OO0OO`) profile keyword search via `/2/searchall`.
+    pub async fn search_profile(
+        &self,
+        uid: &str,
+        q: &str,
+        page: u32,
+        count: u32,
+    ) -> Result<Value, ApiCnError> {
+        let mut p = page_params(None, None, count, page);
+        p.insert(
+            "containerid".to_string(),
+            format!("100303type=401&q={q}&t=0"),
+        );
+        p.insert("container_ext".to_string(), format!("profile_uid:{uid}"));
+        self.get_2("searchall", p).await
+    }
+
     pub async fn cardlist(&self, containerid: &str, page: u32, since_id: Option<&str>) -> Result<Value, ApiCnError> {
         let mut p = BTreeMap::new();
         p.insert("containerid".to_string(), containerid.to_string());
@@ -1654,6 +1671,39 @@ fn page_params(
     if let Some(mx) = max_id.filter(|v| !v.is_empty() && *v != "0") {
         m.insert("max_id".to_string(), mx.to_string());
     }
+    m
+}
+
+/// Share `C6870rf` timeline query params: always sends `since_id`/`max_id` (default `"0"`),
+/// keeps `page="1"` whenever cursor `max_id` is non-zero so server won't double-skip pages,
+/// and disables page-level recommendation injection (`trim_page_recom="1"`).
+fn timeline_params(
+    since_id: Option<&str>,
+    max_id: Option<&str>,
+    count: u32,
+    page: u32,
+) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    let max_cursor = max_id.filter(|v| !v.is_empty() && *v != "0");
+    let effective_page = if max_cursor.is_some() { 1 } else { page.max(1) };
+    m.insert("count".to_string(), count.clamp(1, 100).to_string());
+    m.insert("page".to_string(), effective_page.to_string());
+    m.insert(
+        "since_id".to_string(),
+        since_id
+            .filter(|v| !v.is_empty())
+            .unwrap_or("0")
+            .to_string(),
+    );
+    m.insert(
+        "max_id".to_string(),
+        max_cursor.unwrap_or("0").to_string(),
+    );
+    m.insert("base_app".to_string(), "0".to_string());
+    m.insert("trim_user".to_string(), "0".to_string());
+    m.insert("feature".to_string(), "0".to_string());
+    m.insert("trim_page_recom".to_string(), "1".to_string());
+    m.insert("ignore_inturrpted_error".to_string(), "true".to_string());
     m
 }
 
