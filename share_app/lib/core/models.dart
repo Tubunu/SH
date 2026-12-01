@@ -337,7 +337,26 @@ class Pic {
     return u.contains('.gif');
   }
 
+  bool get isLivePhoto => videoUrl != null && videoUrl!.trim().isNotEmpty;
+
   bool get isLongImage => width > 0 && height > 0 && (height / width) >= 2.2;
+
+  static String? _extractLiveVideoUrl(Map<dynamic, dynamic> raw, String stillUrl) {
+    final type = jsonStr(raw['type']).toLowerCase();
+    final isGifUrl = stillUrl.toLowerCase().contains('.gif');
+    if (type == 'gif' || (type != 'livephoto' && isGifUrl)) return null;
+    if (type.isNotEmpty && type != 'pic' && type != 'livephoto') return null;
+    final rawVideo = raw['video'] ?? raw['video_url'] ?? raw['live_photo_url'];
+    var url = '';
+    if (rawVideo is String) {
+      url = rawVideo.trim();
+    } else if (rawVideo is Map) {
+      url = jsonStr(rawVideo['url'] ?? rawVideo['mp4']).trim();
+    }
+    if (url.isEmpty) return null;
+    if (url.startsWith('//')) url = 'https:$url';
+    return url;
+  }
 
   static Pic? _fromPicInfoEntry(String id, dynamic rawInfo) {
     if (rawInfo is! Map) return null;
@@ -352,6 +371,7 @@ class Pic {
       large: jsonNullableStr(origUrl),
       width: jsonInt(large['width']),
       height: jsonInt(large['height']),
+      videoUrl: _extractLiveVideoUrl(rawInfo, urlStr),
       pid: id.isNotEmpty ? id : extractPid(urlStr),
     );
   }
@@ -381,6 +401,7 @@ class Pic {
           large: largeUrl.isNotEmpty ? largeUrl : null,
           width: jsonInt(singlePic['width'] ?? (geo is Map ? geo['width'] : null)),
           height: jsonInt(singlePic['height'] ?? (geo is Map ? geo['height'] : null)),
+          videoUrl: _extractLiveVideoUrl(singlePic, resolvedUrl),
           pid: jsonNullableStr(singlePic['pid']) ??
               extractPid(largeUrl.isNotEmpty ? largeUrl : thumbUrl),
         ));
@@ -405,7 +426,7 @@ class Pic {
           height: jsonInt(p['height'] ??
               (geo is Map ? geo['height'] : null) ??
               (largeGeo is Map ? largeGeo['height'] : null)),
-          videoUrl: jsonNullableStr(p['video_url']),
+          videoUrl: _extractLiveVideoUrl(p, largeUrl ?? u),
           pid: jsonNullableStr(p['pid']) ?? extractPid(largeUrl ?? u),
         ));
       }
@@ -525,7 +546,7 @@ class Status {
             height: jsonInt(p['height'] ??
                 (geo is Map ? geo['height'] : null) ??
                 (largeGeo is Map ? largeGeo['height'] : null)),
-            videoUrl: jsonNullableStr(p['video_url']),
+            videoUrl: Pic._extractLiveVideoUrl(p, largeUrl ?? u),
             pid: jsonNullableStr(p['pid']) ?? Pic.extractPid(largeUrl ?? u),
           ));
         }
@@ -556,7 +577,7 @@ class Status {
         if (entry == null) continue;
         final type = jsonStr(entry['type']).toLowerCase();
         final data = jsonMap(entry['data']);
-        if (type == 'pic' && data != null) {
+        if ((type == 'pic' || type == 'livephoto') && data != null) {
           final pid = jsonStr(data['pic_id'] ?? entry['id']);
           final pic = Pic._fromPicInfoEntry(pid, data);
           if (pic != null) mixPics.add(pic);

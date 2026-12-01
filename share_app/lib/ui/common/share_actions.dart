@@ -105,6 +105,45 @@ class ShareActions {
     }
   }
 
+  /// Downloads and saves a Live Photo / short MP4 clip into the system gallery.
+  static Future<bool> saveVideo(
+    BuildContext context,
+    String url, {
+    String? name,
+  }) async {
+    final granted = await Gal.hasAccess() || await Gal.requestAccess();
+    if (!granted) {
+      if (context.mounted) _toast(context, '没有相册权限，无法保存实况视频');
+      return false;
+    }
+    final bytes = await _download(url);
+    if (bytes == null) {
+      if (context.mounted) _toast(context, '实况视频下载失败，请稍后再试');
+      return false;
+    }
+    final dir = await getTemporaryDirectory();
+    final safeName = name ?? 'share_live_${DateTime.now().millisecondsSinceEpoch}';
+    final tempFile = File('${dir.path}/$safeName.mp4');
+    try {
+      await tempFile.writeAsBytes(bytes);
+      await Gal.putVideo(tempFile.path, album: 'Share');
+      if (context.mounted) _toast(context, '实况视频已保存到相册');
+      return true;
+    } on GalException catch (e) {
+      if (context.mounted) _toast(context, '保存失败：${e.type.message}');
+      return false;
+    } catch (_) {
+      if (context.mounted) _toast(context, '实况视频保存失败');
+      return false;
+    } finally {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
   /// Saves every picture of a status, honouring 保存图片时默认保存原图.
   static Future<void> saveImages(
     BuildContext context,
@@ -172,6 +211,19 @@ class ShareActions {
                 );
               },
             ),
+            if (current.isLivePhoto)
+              ListTile(
+                leading: const Icon(Icons.motion_photos_on_rounded, size: 20),
+                title: const Text('保存实况视频到手机'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  saveVideo(
+                    context,
+                    current.videoUrl!,
+                    name: deduplicateName ? deterministicImageName(current.videoUrl!) : null,
+                  );
+                },
+              ),
             if (pics.length > 1)
               ListTile(
                 leading: const Icon(Icons.collections_bookmark_outlined, size: 20),

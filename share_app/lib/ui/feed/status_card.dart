@@ -92,7 +92,14 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   // 头像同理：没接就自己跳主页。
   VoidCallback get onAvatarTap =>
       widget.onAvatarTap ?? () => openUserProfile(context, status.user);
-  void Function(int index)? get onImageTap => widget.onImageTap;
+  // 图片同理：没接就自己跳大图页，避免搜索/话题卡片等漏传时无法查看大图。
+  void Function(int index) get onImageTap =>
+      widget.onImageTap ??
+      (index) => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => GalleryPage(pics: status.pics, initialIndex: index),
+            ),
+          );
   VoidCallback? get onVideoTap => widget.onVideoTap;
   VoidCallback? get onDeleted => widget.onDeleted;
   bool get showActions => widget.showActions;

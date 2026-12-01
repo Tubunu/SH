@@ -472,6 +472,12 @@ class _CardListPageState extends State<CardListPage> {
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(builder: (_) => StatusDetailPage(status: st)),
                           ),
+                          onImageTap: (idx) => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => GalleryPage(pics: st.pics, initialIndex: idx),
+                            ),
+                          ),
+                          onVideoTap: () => ShareActions.openStatusVideo(context, st),
                         ),
                     ],
                   ),

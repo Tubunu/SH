@@ -330,12 +330,14 @@ class _PicGridState extends ConsumerState<PicGrid> {
   }
 
   static String? _badgeLabel(Pic pic) {
+    if (pic.isLivePhoto) return 'Live';
     if (pic.isGif) return 'GIF';
     if (pic.isLongImage) return '长图';
     return null;
   }
 
   Widget _badgeOverlay(String label) {
+    final isLive = label == 'Live';
     return Positioned(
       right: 4,
       bottom: 4,
@@ -345,14 +347,27 @@ class _PicGridState extends ConsumerState<PicGrid> {
           color: Colors.black.withValues(alpha: 0.62),
           borderRadius: BorderRadius.circular(3),
         ),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 9.5,
-            fontWeight: FontWeight.w600,
-            height: 1.15,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isLive) ...[
+              const Icon(
+                Icons.motion_photos_on_rounded,
+                color: Colors.white,
+                size: 10,
+              ),
+              const SizedBox(width: 2.5),
+            ],
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w600,
+                height: 1.15,
+              ),
+            ),
+          ],
         ),
       ),
     );

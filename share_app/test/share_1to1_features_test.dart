@@ -2714,4 +2714,116 @@ void main() {
     expect(find.text('+5'), findsNothing);
     expect(find.byType(Image), findsNWidgets(14));
   });
+
+  test('Pic parses Weibo Live Photo video URLs across pic_infos, pics, and mix_media_info without mislabeling GIFs', () {
+    final s = Status.fromJson({
+      'idstr': '99100',
+      'text': '实况测试',
+      'pic_ids': ['live1', 'gif1'],
+      'pic_infos': {
+        'live1': {
+          'type': 'livephoto',
+          'video': '//us.sinaimg.cn/live_clip_1.mov',
+          'large': {'url': 'https://wx3.sinaimg.cn/large/live1.jpg', 'width': 1080, 'height': 1440},
+        },
+        'gif1': {
+          'type': 'gif',
+          'video': 'https://g.us.sinaimg.cn/gif_mp4.mp4',
+          'large': {'url': 'https://wx3.sinaimg.cn/large/gif1.gif', 'width': 480, 'height': 480},
+        },
+      },
+    });
+    expect(s.pics.length, 2);
+    expect(s.pics[0].isLivePhoto, isTrue);
+    expect(s.pics[0].videoUrl, 'https://us.sinaimg.cn/live_clip_1.mov');
+    expect(s.pics[1].isGif, isTrue);
+    expect(s.pics[1].isLivePhoto, isFalse);
+
+    final webStatus = Status.fromJson({
+      'idstr': '99101',
+      'text': 'web livephoto',
+      'pics': [
+        {
+          'type': 'livephoto',
+          'url': 'https://wx2.sinaimg.cn/orj360/web_live.jpg',
+          'video': 'https://video.weibo.com/live.mp4',
+          'large': {'url': 'https://wx2.sinaimg.cn/large/web_live.jpg'},
+        },
+      ],
+    });
+    expect(webStatus.pics.length, 1);
+    expect(webStatus.pics.first.isLivePhoto, isTrue);
+    expect(webStatus.pics.first.videoUrl, 'https://video.weibo.com/live.mp4');
+
+    final mixStatus = Status.fromJson({
+      'idstr': '99102',
+      'text': 'mix livephoto',
+      'mix_media_info': {
+        'items': [
+          {
+            'type': 'livephoto',
+            'id': 'mixlive1',
+            'data': {
+              'pic_id': 'mixlive1',
+              'type': 'livephoto',
+              'video': 'https://us.sinaimg.cn/mix_live.mov',
+              'large': {'url': 'https://wx1.sinaimg.cn/large/mixlive1.jpg', 'width': 900, 'height': 1200},
+            },
+          },
+        ],
+      },
+    });
+    expect(mixStatus.pics.length, 1);
+    expect(mixStatus.pics.first.isLivePhoto, isTrue);
+    expect(mixStatus.pics.first.videoUrl, 'https://us.sinaimg.cn/mix_live.mov');
+  });
+
+  testWidgets('StatusCard opens GalleryPage on image tap even when caller omits onImageTap and renders Live Photo badge + player chrome',
+      (tester) async {
+    final liveStatus = Status(
+      id: '99200',
+      mblogid: 'M99200',
+      createdAt: '',
+      textHtml: '带实况图和普通图的搜索微博',
+      textRaw: '带实况图和普通图的搜索微博',
+      source: 'Share',
+      user: const User(id: 'u1', name: '博主', avatar: ''),
+      pics: const [
+        Pic(
+          url: 'https://wx3.sinaimg.cn/orj360/live_a.jpg',
+          large: 'https://wx3.sinaimg.cn/large/live_a.jpg',
+          videoUrl: 'https://us.sinaimg.cn/live_a.mov',
+          width: 1080,
+          height: 1440,
+        ),
+        Pic(
+          url: 'https://wx3.sinaimg.cn/orj360/still_b.jpg',
+          large: 'https://wx3.sinaimg.cn/large/still_b.jpg',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: StatusCard(
+              status: liveStatus,
+              showActions: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Live'), findsOneWidget);
+
+    await tester.tap(find.byType(Image).first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GalleryPage), findsOneWidget);
+    expect(find.text('1/2'), findsOneWidget);
+    expect(find.textContaining('Live'), findsWidgets);
+  });
 }

@@ -7,8 +7,10 @@ import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
+import '../common/share_actions.dart';
 import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
+import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
 
 /// 搜索 —— `SearchActivity` + `HotSearchActivity`:
@@ -723,6 +725,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => StatusDetailPage(status: status)),
           ),
+          onImageTap: (i) => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => GalleryPage(pics: status.pics, initialIndex: i),
+            ),
+          ),
+          onVideoTap: () => ShareActions.openStatusVideo(context, status),
           onComment: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => StatusDetailPage(status: status)),
           ),

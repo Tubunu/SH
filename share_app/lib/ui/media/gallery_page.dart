@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../core/models.dart';
 import '../../core/settings.dart';
@@ -109,9 +110,12 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                   _isZoomed = false;
                 }),
                 itemBuilder: (context, index) {
+                  final pic = widget.pics[index];
                   final imgUrl = _urlForIndex(index);
                   return _ZoomableGalleryImage(
                     imageUrl: imgUrl,
+                    liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
+                    isActive: index == _index,
                     onTap: allowClickBack ? () => Navigator.of(context).maybePop() : null,
                     onLongPress: () => _showImageMenu(index),
                     onZoomChanged: (zoomed) {
@@ -180,12 +184,16 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
 
 class _ZoomableGalleryImage extends StatefulWidget {
   final String imageUrl;
+  final String? liveVideoUrl;
+  final bool isActive;
   final VoidCallback? onTap;
   final VoidCallback onLongPress;
   final ValueChanged<bool> onZoomChanged;
 
   const _ZoomableGalleryImage({
     required this.imageUrl,
+    this.liveVideoUrl,
+    this.isActive = true,
     required this.onTap,
     required this.onLongPress,
     required this.onZoomChanged,
@@ -198,11 +206,22 @@ class _ZoomableGalleryImage extends StatefulWidget {
 class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     with SingleTickerProviderStateMixin {
   static const double _doubleTapScale = 2.5;
+  static const Map<String, String> _httpHeaders = {
+    'Referer': 'https://weibo.com/',
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36',
+  };
 
   final TransformationController _transformController = TransformationController();
   late final AnimationController _animController;
   Animation<Matrix4>? _animation;
   Offset _doubleTapPosition = Offset.zero;
+
+  VideoPlayerController? _videoController;
+  bool _videoReady = false;
+  bool _userPaused = false;
+  bool _muted = false;
+  int _initEpoch = 0;
 
   @override
   void initState() {
@@ -216,13 +235,130 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
           _transformController.value = anim.value;
         }
       });
+    if (widget.liveVideoUrl != null) {
+      _initLiveVideo(widget.liveVideoUrl!);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _ZoomableGalleryImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.liveVideoUrl != oldWidget.liveVideoUrl) {
+      _disposeVideo();
+      if (widget.liveVideoUrl != null) {
+        _initLiveVideo(widget.liveVideoUrl!);
+      }
+      return;
+    }
+    if (widget.isActive != oldWidget.isActive) {
+      _syncPlaybackForActiveState();
+    }
   }
 
   @override
   void dispose() {
+    _initEpoch++;
+    _disposeVideo();
     _animController.dispose();
     _transformController.dispose();
     super.dispose();
+  }
+
+  void _disposeVideo() {
+    final c = _videoController;
+    _videoController = null;
+    _videoReady = false;
+    if (c != null) {
+      try {
+        c.dispose();
+      } catch (_) {}
+    }
+  }
+
+  List<String> _liveCandidates(String raw) {
+    final out = <String>[];
+    var u = raw.trim();
+    if (u.startsWith('//')) u = 'https:$u';
+    if (u.isEmpty) return out;
+    out.add(u);
+    if (u.startsWith('http://')) {
+      out.add('https://${u.substring(7)}');
+    } else if (u.startsWith('https://')) {
+      out.add('http://${u.substring(8)}');
+    }
+    return out;
+  }
+
+  Future<void> _initLiveVideo(String rawUrl) async {
+    final epoch = ++_initEpoch;
+    for (final candidate in _liveCandidates(rawUrl)) {
+      if (!mounted || epoch != _initEpoch) return;
+      VideoPlayerController? controller;
+      try {
+        controller = VideoPlayerController.networkUrl(
+          Uri.parse(candidate),
+          httpHeaders: _httpHeaders,
+        );
+        await controller.initialize();
+        if (!mounted || epoch != _initEpoch) {
+          await controller.dispose();
+          return;
+        }
+        await controller.setLooping(true);
+        await controller.setVolume(_muted ? 0.0 : 1.0);
+        if (widget.isActive && !_userPaused) {
+          await controller.play();
+        }
+        setState(() {
+          _videoController = controller;
+          _videoReady = true;
+        });
+        return;
+      } catch (_) {
+        try {
+          await controller?.dispose();
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _syncPlaybackForActiveState() {
+    final c = _videoController;
+    if (c == null || !_videoReady) return;
+    try {
+      if (widget.isActive && !_userPaused) {
+        c.play();
+      } else {
+        c.pause();
+        if (!widget.isActive) {
+          c.seekTo(Duration.zero);
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _toggleLivePlay() {
+    final c = _videoController;
+    if (c == null || !_videoReady) return;
+    setState(() {
+      _userPaused = !_userPaused;
+    });
+    try {
+      if (_userPaused) {
+        c.pause();
+      } else {
+        c.play();
+      }
+    } catch (_) {}
+  }
+
+  void _toggleLiveMute() {
+    final c = _videoController;
+    setState(() => _muted = !_muted);
+    if (c == null || !_videoReady) return;
+    try {
+      c.setVolume(_muted ? 0.0 : 1.0);
+    } catch (_) {}
   }
 
   bool get _isZoomed => _transformController.value.getMaxScaleOnAxis() > 1.05;
@@ -266,52 +402,141 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final viewportSize = constraints.biggest;
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          onDoubleTapDown: (details) => _doubleTapPosition = details.localPosition,
-          onDoubleTap: () => _handleDoubleTap(viewportSize),
-          child: InteractiveViewer(
-            transformationController: _transformController,
-            minScale: 1,
-            maxScale: 4,
-            onInteractionUpdate: (_) => widget.onZoomChanged(_isZoomed),
-            onInteractionEnd: (_) => widget.onZoomChanged(_isZoomed),
-            child: SizedBox(
-              width: viewportSize.width,
-              height: viewportSize.height,
-              child: Center(
-                child: Image.network(
-                  widget.imageUrl,
-                  fit: BoxFit.contain,
-                  loadingBuilder: (context, child, progress) {
-                    if (progress == null) return child;
-                    return const Center(
-                      child: SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white70,
+    final isLive = widget.liveVideoUrl != null;
+    final videoController = _videoController;
+    final showVideo = isLive &&
+        _videoReady &&
+        videoController != null &&
+        videoController.value.isInitialized;
+    final videoSize = showVideo ? videoController.value.size : Size.zero;
+
+    return Stack(
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final viewportSize = constraints.biggest;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
+              onDoubleTapDown: (details) =>
+                  _doubleTapPosition = details.localPosition,
+              onDoubleTap: () => _handleDoubleTap(viewportSize),
+              child: InteractiveViewer(
+                transformationController: _transformController,
+                minScale: 1,
+                maxScale: 4,
+                onInteractionUpdate: (_) => widget.onZoomChanged(_isZoomed),
+                onInteractionEnd: (_) => widget.onZoomChanged(_isZoomed),
+                child: SizedBox(
+                  width: viewportSize.width,
+                  height: viewportSize.height,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.network(
+                        widget.imageUrl,
+                        fit: BoxFit.contain,
+                        loadingBuilder: (context, child, progress) {
+                          if (progress == null) return child;
+                          return const Center(
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          );
+                        },
+                        errorBuilder: (_, _, _) => const Icon(
+                          Icons.broken_image_outlined,
+                          color: Colors.white38,
+                          size: 40,
                         ),
                       ),
-                    );
-                  },
-                  errorBuilder: (_, _, _) => const Icon(
-                    Icons.broken_image_outlined,
-                    color: Colors.white38,
-                    size: 40,
+                      if (showVideo &&
+                          videoSize.width > 0 &&
+                          videoSize.height > 0)
+                        FittedBox(
+                          fit: BoxFit.contain,
+                          child: SizedBox(
+                            width: videoSize.width,
+                            height: videoSize.height,
+                            child: VideoPlayer(videoController),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
+            );
+          },
+        ),
+        if (isLive)
+          Positioned(
+            left: 16,
+            bottom: MediaQuery.paddingOf(context).bottom + 24,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _videoReady ? _toggleLivePlay : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          !_videoReady
+                              ? Icons.motion_photos_on_rounded
+                              : (_userPaused
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.pause_rounded),
+                          color: Colors.white,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _videoReady
+                              ? (_userPaused ? 'Live 已暂停' : 'Live')
+                              : 'Live 加载中',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_videoReady) ...[
+                    const SizedBox(width: 8),
+                    Container(width: 1, height: 12, color: Colors.white24),
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _toggleLiveMute,
+                      child: Icon(
+                        _muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-        );
-      },
+      ],
     );
   }
 }
