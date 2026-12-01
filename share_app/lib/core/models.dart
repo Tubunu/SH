@@ -36,13 +36,24 @@ class RichTextParser {
       LinkedHashMap<String, List<RichSegment>>();
 
   static final _token = RegExp(
-    r'<img\b[^>]*?\balt="([^"]*)"[^>]*?\bsrc="([^"]*)"[^>]*>'
-    r'|<img\b[^>]*?\bsrc="([^"]*)"[^>]*?\balt="([^"]*)"[^>]*>'
-    r'|<a\b[^>]*?href="([^"]*)"[^>]*>(.*?)</a>'
-    r'|<br\s*/?>',
+    r'<img\b([^>]*)>'
+    r'|<a\b([^>]*)>(.*?)</a>'
+    r'|(<br\s*/?>)'
+    r'|(</?(?:span|i|em|b|strong|font)\b[^>]*>)',
     dotAll: true,
     caseSensitive: false,
   );
+
+  static String? _extractAttr(String attrs, String name) {
+    final re = RegExp(
+      '\\b${RegExp.escape(name)}\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))',
+      caseSensitive: false,
+    );
+    final m = re.firstMatch(attrs);
+    if (m == null) return null;
+    final raw = m.group(1) ?? m.group(2) ?? m.group(3) ?? '';
+    return _decodeEntities(raw);
+  }
 
   static final _plainToken = RegExp(
     r'(\[[^\]\r\n]{1,16}\])'
@@ -119,9 +130,11 @@ class RichTextParser {
       }
       cursor = match.end;
 
-      if (match.group(2) != null || match.group(3) != null) {
-        final url = match.group(2) ?? match.group(3) ?? '';
-        final alt = _decodeEntities(match.group(1) ?? match.group(4) ?? '');
+      if (match.group(1) != null) {
+        final attrs = match.group(1)!;
+        final url = _extractAttr(attrs, 'src') ?? '';
+        final alt = _decodeEntities(_extractAttr(attrs, 'alt') ?? '');
+        if (alt.isEmpty && url.isEmpty) continue;
         final localAsset = kShareEmoticonAssets[alt] ??
             (alt.isNotEmpty ? kShareEmoticonAssets['[$alt]'] : null);
         segments.add(RichSegment(
@@ -130,17 +143,19 @@ class RichTextParser {
           imageUrl: url,
           assetPath: localAsset,
         ));
-      } else if (match.group(6) != null) {
-        final body = _decodeEntities(_stripTags(match.group(6)!));
+      } else if (match.group(3) != null) {
+        final attrs = match.group(2) ?? '';
+        final href = _extractAttr(attrs, 'href');
+        final body = _decodeEntities(_stripTags(match.group(3)!));
         final kind = body.startsWith('#')
             ? RichKind.topic
             : body.startsWith('@')
                 ? RichKind.mention
                 : RichKind.link;
         if (body.isNotEmpty) {
-          segments.add(RichSegment(kind, body, href: match.group(5)));
+          segments.add(RichSegment(kind, body, href: href));
         }
-      } else {
+      } else if (match.group(4) != null) {
         segments.add(const RichSegment(RichKind.text, '\n'));
       }
     }

@@ -3150,4 +3150,20 @@ void main() {
       expect(img.gaplessPlayback, isTrue);
     }
   });
+
+  test('RichTextParser parses unquoted href attributes in web repost chains cleanly', () {
+    const html =
+        '家长要是疯起来真是没边儿了//<a href=/n/我是上上上上 usercard="name=@我是上上上上">@我是上上上上</a>:娃的小伙伴群'
+        '//<a href=/n/黑风岭的牛魔王 usercard="name=@黑风岭的牛魔王">@黑风岭的牛魔王</a>:哈哈';
+    final segs = RichTextParser.parse(html);
+    final mentions = segs.where((s) => s.kind == RichKind.mention).toList();
+    expect(mentions.length, 2);
+    expect(mentions[0].text, '@我是上上上上');
+    expect(mentions[0].href, '/n/我是上上上上');
+    expect(mentions[1].text, '@黑风岭的牛魔王');
+    expect(mentions[1].href, '/n/黑风岭的牛魔王');
+    final plain = RichTextParser.toPlain(html);
+    expect(plain, isNot(contains('<a')));
+    expect(plain, isNot(contains('usercard')));
+  });
 }
