@@ -95,11 +95,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   // 图片同理：没接就自己跳大图页，避免搜索/话题卡片等漏传时无法查看大图。
   void Function(int index) get onImageTap =>
       widget.onImageTap ??
-      (index) => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => GalleryPage(pics: status.pics, initialIndex: index),
-            ),
-          );
+      (index) => GalleryPage.open(context, pics: status.pics, initialIndex: index);
   VoidCallback? get onVideoTap => widget.onVideoTap;
   VoidCallback? get onDeleted => widget.onDeleted;
   bool get showActions => widget.showActions;
@@ -731,11 +727,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
         (canOpen ? () => _openRetweetDetail(context, original) : null);
     final innerWidth = math.max(120.0, width - 22.0);
     void openOrigImage(int index) {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => GalleryPage(pics: original.pics, initialIndex: index),
-        ),
-      );
+      GalleryPage.open(context, pics: original.pics, initialIndex: index);
     }
 
     return Material(

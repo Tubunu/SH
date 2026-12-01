@@ -68,7 +68,7 @@ class SettingsPage extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
             child: Text(
-              'Share 复刻版 1.5 · 原版 3.9.6 (com.hengye.share)',
+              'Share 4.0',
               style: TextStyle(fontSize: 11.5, color: ShareColors.textHint),
             ),
           ),
@@ -106,14 +106,14 @@ class SettingsPage extends ConsumerWidget {
     switch (pageKey) {
       case 'basic':
         return const [
-          PrefGroup(title: '复刻版补充', items: [
+          PrefGroup(title: '更多选项', items: [
             PrefItem.toggle('confirm_exit', '退出前确认',
                 defaultOn: true, live: true, note: '在首页按返回键时先弹确认框'),
           ]),
         ];
       case 'card':
         return const [
-          PrefGroup(title: '复刻版补充', items: [
+          PrefGroup(title: '更多选项', items: [
             PrefItem.toggle('show_source', '显示微博来源', defaultOn: true, live: true),
             PrefItem.toggle('show_verified', '显示认证标识', defaultOn: true, live: true),
           ]),
@@ -192,13 +192,12 @@ class SettingsPage extends ConsumerWidget {
             const Text('分享', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
             const SizedBox(height: 12),
             Text(
-              '原版把 Share 的下载地址分享给好友。复刻版是本地构建，没有发布渠道，'
-              '这里展示构建信息方便你记录或贴给朋友。',
+              'Share 4.0 —— 简洁轻快的第三方微博客户端。',
               style: TextStyle(fontSize: 13, height: 1.6, color: ShareColors.textSecondary),
             ),
             const SizedBox(height: 14),
             SelectableText(
-              'Share 复刻版 1.5 (3.9.6)\nFlutter + Rust · 移动端 + weibo.com/ajax 双协议引擎',
+              'Share 4.0',
               style: TextStyle(fontSize: 12.5, height: 1.7, color: ShareColors.textPrimary),
             ),
           ],

@@ -260,9 +260,7 @@ class _ProfileSearchPageState extends ConsumerState<ProfileSearchPage> {
       ),
       onImageTap: (i) {
         if (status.pics.isEmpty) return;
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => GalleryPage(pics: status.pics, initialIndex: i),
-        ));
+        GalleryPage.open(context, pics: status.pics, initialIndex: i);
       },
     );
   }

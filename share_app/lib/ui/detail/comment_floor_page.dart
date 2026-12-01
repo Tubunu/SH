@@ -709,10 +709,10 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
       children: [
         for (int i = 0; i < pics.length; i++)
           GestureDetector(
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => GalleryPage(pics: pics, initialIndex: i),
-              ),
+            onTap: () => GalleryPage.open(
+              context,
+              pics: pics,
+              initialIndex: i,
             ),
             onLongPress: () => ShareActions.showPicLongPressMenu(
               context,

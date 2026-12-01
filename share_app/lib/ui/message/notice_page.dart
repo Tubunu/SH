@@ -292,9 +292,7 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
   }
 
   void _openGallery(Status status, int index) {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => GalleryPage(pics: status.pics, initialIndex: index)),
-    );
+    GalleryPage.open(context, pics: status.pics, initialIndex: index);
   }
 
   void _openVideo(Status status) {

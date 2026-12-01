@@ -354,10 +354,10 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
               showActions: false,
               fullText: true,
               onAvatarTap: () => _openUser(_status.user),
-              onImageTap: (i) => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => GalleryPage(pics: _status.pics, initialIndex: i),
-                ),
+              onImageTap: (i) => GalleryPage.open(
+                context,
+                pics: _status.pics,
+                initialIndex: i,
               ),
               onVideoTap: () => ShareActions.openStatusVideo(context, _status),
             ),
@@ -783,13 +783,10 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                     children: [
                       for (int i = 0; i < comment.pics.length; i++)
                         GestureDetector(
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => GalleryPage(
-                                pics: comment.pics,
-                                initialIndex: i,
-                              ),
-                            ),
+                          onTap: () => GalleryPage.open(
+                            context,
+                            pics: comment.pics,
+                            initialIndex: i,
                           ),
                           onLongPress: () => ShareActions.showPicLongPressMenu(
                             context,

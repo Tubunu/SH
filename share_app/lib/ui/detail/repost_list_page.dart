@@ -230,10 +230,10 @@ class _RepostTabListState extends ConsumerState<RepostTabList> {
                   ),
                 );
               },
-              onImageTap: (i) => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => GalleryPage(pics: item.pics, initialIndex: i),
-                ),
+              onImageTap: (i) => GalleryPage.open(
+                context,
+                pics: item.pics,
+                initialIndex: i,
               ),
               onVideoTap: () => ShareActions.openStatusVideo(context, item),
             );

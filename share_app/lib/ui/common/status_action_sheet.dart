@@ -136,11 +136,7 @@ Future<void> showStatusActionSheet(
                   if (status.pics.length > 1) ...[
                     row(Icons.photo_library_outlined, '浏览并保存单张原图', () {
                       Navigator.pop(ctx);
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => GalleryPage(pics: status.pics),
-                        ),
-                      );
+                      GalleryPage.open(context, pics: status.pics);
                     }),
                     row(
                       Icons.collections_bookmark_outlined,

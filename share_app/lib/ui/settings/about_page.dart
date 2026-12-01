@@ -11,8 +11,7 @@ import '../common/in_app_web_page.dart';
 class AboutPage extends ConsumerStatefulWidget {
   const AboutPage({super.key});
 
-  static const _version = '3.9.6';
-  static const _buildCode = 'Build 925 · Flutter + Rust';
+  static const _version = '4.0';
   static const _alipayDonateUrl =
       'https://qr.alipay.com/FKX01024C3AP041QWPDF7A';
 
@@ -43,9 +42,9 @@ class _AboutPageState extends ConsumerState<AboutPage> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('捐赠支持原版与开源致谢'),
+        title: const Text('捐赠支持'),
         content: const Text(
-          '原版 Share 开发者捐赠链接：\n${AboutPage._alipayDonateUrl}\n\n可点击复制或通过浏览器打开原版支付宝打赏页。',
+          'Share 开发者捐赠链接：\n${AboutPage._alipayDonateUrl}\n\n可点击复制或通过浏览器打开支付宝打赏页。',
           style: TextStyle(fontSize: 13.5, height: 1.5),
         ),
         actions: [
@@ -84,27 +83,36 @@ class _AboutPageState extends ConsumerState<AboutPage> {
             padding: const EdgeInsets.fromLTRB(16, 28, 16, 24),
             child: Column(
               children: [
-                Container(
-                  width: 68,
-                  height: 68,
-                  decoration: BoxDecoration(
-                    color: ShareColors.themeColor,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Center(
-                    child: Text(
-                      'S',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 38,
-                        fontWeight: FontWeight.w700,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Image.asset(
+                    'assets/share_logo.png',
+                    width: 68,
+                    height: 68,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: ShareColors.themeColor,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Center(
+                        child: Text(
+                          'S',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 38,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Share',
+                  'Share 4.0',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w700,
@@ -113,7 +121,7 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'v${AboutPage._version} · ${AboutPage._buildCode}',
+                  'v${AboutPage._version}',
                   style: TextStyle(fontSize: 12, color: ShareColors.textSecondary),
                 ),
                 if (unlocked) ...[
@@ -155,10 +163,9 @@ class _AboutPageState extends ConsumerState<AboutPage> {
               () => showDialog<void>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: const Text('Share 版本演进'),
+                  title: const Text('Share 版本信息'),
                   content: const Text(
-                    '• v3.9.6 (Build 925): 原版最终稳定版\n'
-                    '• Flutter + Rust 双协议重构版：完整还原 21+1 套主题、177 离线表情、SQLite 9 表、libwbutil + RSA-1024 移动接口与 Web Ajax 自动切换。',
+                    '• Share 4.0：简洁轻快的第三方微博客户端，支持主题切换、离线表情与多账号管理。',
                     style: TextStyle(fontSize: 13, height: 1.6),
                   ),
                   actions: [
@@ -189,25 +196,17 @@ class _AboutPageState extends ConsumerState<AboutPage> {
             _row(context, Icons.code, '开源许可', () {
               showLicensePage(
                 context: context,
-                applicationName: 'Share',
+                applicationName: 'Share 4.0',
                 applicationVersion: 'v${AboutPage._version}',
-                applicationLegalese: 'Flutter + Rust 1:1 跨平台重构 (Android / iOS)',
+                applicationLegalese: 'Share 4.0 (Android / iOS)',
               );
             }),
-          ]),
-          const SizedBox(height: 10),
-          _group([
-            _row(context, Icons.cloud_outlined, '协议栈', null,
-                trailing: 'api.weibo.cn/2 + weibo.com/ajax'),
-            _row(context, Icons.storage_outlined, '本地引擎', null,
-                trailing: 'Rust SQLite 9 表 + WeSync Codec'),
           ]),
           const SizedBox(height: 10),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 30),
             child: Text(
-              '本应用基于原版 Share v3.9.6 1:1 跨平台复刻（支持 Android 与 iOS），'
-              '所有密码学签名与账号会话仅在本机运行，不经过任何第三方服务器。',
+              'Share 4.0（支持 Android 与 iOS），所有密码学签名与账号会话仅在本机运行，不经过任何第三方服务器。',
               style: TextStyle(fontSize: 11.5, height: 1.6, color: ShareColors.textHint),
             ),
           ),

@@ -168,8 +168,10 @@ class _HotStatusPageState extends ConsumerState<HotStatusPage> {
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => StatusDetailPage(status: st)),
             ),
-            onImageTap: (idx) => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => GalleryPage(pics: st.pics, initialIndex: idx)),
+            onImageTap: (idx) => GalleryPage.open(
+              context,
+              pics: st.pics,
+              initialIndex: idx,
             ),
             onVideoTap: () => ShareActions.openStatusVideo(context, st),
           );
@@ -472,10 +474,10 @@ class _CardListPageState extends State<CardListPage> {
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(builder: (_) => StatusDetailPage(status: st)),
                           ),
-                          onImageTap: (idx) => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => GalleryPage(pics: st.pics, initialIndex: idx),
-                            ),
+                          onImageTap: (idx) => GalleryPage.open(
+                            context,
+                            pics: st.pics,
+                            initialIndex: idx,
                           ),
                           onVideoTap: () => ShareActions.openStatusVideo(context, st),
                         ),

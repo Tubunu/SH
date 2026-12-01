@@ -35,6 +35,7 @@ import 'package:share_app/ui/media/gallery_page.dart';
 import 'package:share_app/ui/profile/user_page.dart';
 import 'package:share_app/ui/search/search_page.dart';
 import 'package:share_app/ui/settings/about_page.dart';
+import 'package:share_app/ui/settings/settings_page.dart';
 import 'package:share_app/ui/shell/main_shell.dart';
 import 'package:share_app/ui/shell/share_drawer.dart';
 import 'package:share_app/ui/theme/theme_page.dart';
@@ -2825,5 +2826,116 @@ void main() {
     expect(find.byType(GalleryPage), findsOneWidget);
     expect(find.text('1/2'), findsOneWidget);
     expect(find.textContaining('Live'), findsWidgets);
+  });
+
+  testWidgets('GalleryPage zooms out from tapped thumbnail rect and shrinks back to active thumbnail rect on close',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const status = Status(
+      id: '99300',
+      mblogid: 'M99300',
+      createdAt: '',
+      textHtml: '缩放转场测试',
+      textRaw: '缩放转场测试',
+      source: 'Share',
+      user: User(id: 'u1', name: 'Tester', avatar: ''),
+      pics: [
+        Pic(
+          url: 'https://wx3.sinaimg.cn/orj360/zoom_0.jpg',
+          large: 'https://wx3.sinaimg.cn/large/zoom_0.jpg',
+          width: 800,
+          height: 800,
+        ),
+        Pic(
+          url: 'https://wx3.sinaimg.cn/orj360/zoom_1.jpg',
+          large: 'https://wx3.sinaimg.cn/large/zoom_1.jpg',
+          width: 800,
+          height: 800,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: StatusCard(
+              status: status,
+              showActions: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final thumb0Rect = tester.getRect(find.byType(Image).at(0));
+    final thumb1Rect = tester.getRect(find.byType(Image).at(1));
+    expect(thumb1Rect.left, greaterThan(thumb0Rect.right));
+
+    // Tap first thumbnail -> mid-open transition renders proxy between thumb0Rect and full center.
+    await tester.tap(find.byType(Image).at(0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+
+    final proxyClipFinder = find.byKey(const ValueKey('gallery_zoom_proxy'));
+    expect(proxyClipFinder, findsOneWidget);
+    final midOpenRect = tester.getRect(proxyClipFinder);
+    expect(midOpenRect.width, greaterThan(thumb0Rect.width));
+    expect(midOpenRect.left, lessThan(thumb0Rect.left + 1));
+
+    await tester.pumpAndSettle();
+    expect(find.byType(GalleryPage), findsOneWidget);
+    expect(find.text('1/2'), findsOneWidget);
+
+    // Swipe to image #2, then close -> reverse animation shrinks toward thumb1Rect.
+    await tester.drag(find.byType(PageView), const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 115));
+
+    expect(proxyClipFinder, findsOneWidget);
+    final midCloseRect = tester.getRect(proxyClipFinder);
+    expect(midCloseRect.left, greaterThan(thumb0Rect.left));
+    expect(midCloseRect.width, lessThan(MediaQuery.sizeOf(tester.element(find.byType(Scaffold).first)).width));
+
+    await tester.pumpAndSettle();
+    expect(find.byType(GalleryPage), findsNothing);
+  });
+
+  testWidgets('SettingsPage and AboutPage display clean Share 4.0 copy without 复刻/1:1/3.9.6 labels',
+      (tester) async {
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: SettingsPage()),
+      ),
+    );
+    await tester.pump();
+    await tester.scrollUntilVisible(find.text('Share 4.0'), 300);
+
+    expect(find.text('Share 4.0'), findsOneWidget);
+    expect(find.textContaining('复刻'), findsNothing);
+    expect(find.textContaining('1:1'), findsNothing);
+    expect(find.textContaining('3.9.6'), findsNothing);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: AboutPage()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Share 4.0'), findsOneWidget);
+    expect(find.textContaining('复刻'), findsNothing);
+    expect(find.textContaining('1:1'), findsNothing);
+    expect(find.textContaining('3.9.6'), findsNothing);
+    expect(find.textContaining('重构'), findsNothing);
   });
 }

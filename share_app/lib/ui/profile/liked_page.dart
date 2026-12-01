@@ -184,9 +184,7 @@ class _LikedPageState extends ConsumerState<LikedPage> {
             onDeleted: () => setState(() => _items.removeWhere((e) => e.id == status.id)),
             onImageTap: (i) {
               if (status.pics.isEmpty) return;
-              Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => GalleryPage(pics: status.pics, initialIndex: i),
-              ));
+              GalleryPage.open(context, pics: status.pics, initialIndex: i);
             },
           );
         },

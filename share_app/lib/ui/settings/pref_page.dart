@@ -111,7 +111,7 @@ class PrefPageView extends ConsumerWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                   child: Text(
-                    '共 ${items.length} 项配置（严格对应原版 Share 3.9.6 PreferenceScreen 键值）。',
+                    'Share 4.0 · 共 ${items.length} 项配置',
                     style: TextStyle(fontSize: 11.5, height: 1.6, color: ShareColors.textHint),
                   ),
                 ),
@@ -771,7 +771,7 @@ Future<String?> showPublishTailPicker(BuildContext context, String currentRaw) a
                 style: TextStyle(fontSize: 14.5, color: ShareColors.textPrimary),
               ),
               subtitle: Text(
-                '输入任意显示名称，如 Share 3.9.6 / Weibo.intl',
+                '输入任意显示名称，如 Share 4.0 / Weibo.intl',
                 style: TextStyle(fontSize: 11.5, color: ShareColors.textSecondary),
               ),
               trailing: isCustom
@@ -807,7 +807,7 @@ Future<String?> showPublishTailPicker(BuildContext context, String currentRaw) a
         controller: ctrl,
         autofocus: true,
         decoration: const InputDecoration(
-          hintText: '留空恢复默认，如「Share 3.9.6」',
+          hintText: '留空恢复默认，如「Share 4.0」',
           border: OutlineInputBorder(),
         ),
       ),
@@ -842,7 +842,7 @@ String _routeHint(String route) => switch (route) {
         '通知铃声与振动开关由系统设置 -> 通知管理控制。',
       'privacy_common' =>
         '在线状态、粉丝列表隐藏等账号侧隐私项可前往微博网页端隐私页管理。',
-      'rate' => '感谢支持 Share！',
-      'check_update' => '当前为 Share v3.9.6 1:1 跨平台 Flutter + Rust 构建版本。',
+      'rate' => '感谢支持 Share 4.0！',
+      'check_update' => '当前已是 Share 4.0 最新版本。',
       _ => '配置已在本地持久化保存。',
     };

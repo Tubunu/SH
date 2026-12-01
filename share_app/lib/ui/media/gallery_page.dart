@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
@@ -7,13 +9,84 @@ import '../../core/settings.dart';
 import '../common/share_actions.dart';
 import '../common/swipe_back_wrapper.dart';
 
-/// Full-screen image viewer: swipe horizontally, pinch to zoom, drag down to
-/// dismiss — the same gesture set as the original `GalleryActivity`.
+/// Records screen-coordinate rect resolvers for recently tapped thumbnails
+/// (`PicGrid`), so `GalleryPage.open` can zoom out from—and shrink back to—the
+/// exact thumbnail position even after swiping between photos.
+class GallerySourceRects {
+  GallerySourceRects._();
+
+  static List<Pic>? _pics;
+  static Rect? Function(int index)? _resolver;
+
+  static void register(List<Pic> pics, Rect? Function(int index) resolver) {
+    _pics = pics;
+    _resolver = resolver;
+  }
+
+  static Rect? Function(int index)? resolverFor(List<Pic> pics) {
+    final active = _resolver;
+    final registered = _pics;
+    if (active == null || registered == null) return null;
+    if (!identical(registered, pics)) {
+      if (registered.length != pics.length) return null;
+      for (var i = 0; i < pics.length; i++) {
+        if (registered[i].url != pics[i].url) return null;
+      }
+    }
+    return active;
+  }
+}
+
+/// Full-screen image viewer: blooms from the tapped thumbnail position and
+/// shrinks back to the active thumbnail on close, with swipe, pinch-to-zoom,
+/// double-tap zoom, Live Photo playback, and vertical drag-to-dismiss.
 class GalleryPage extends ConsumerStatefulWidget {
   final List<Pic> pics;
   final int initialIndex;
+  final ValueNotifier<int>? activeIndexNotifier;
+  final ValueNotifier<Offset>? dismissOffsetNotifier;
 
-  const GalleryPage({super.key, required this.pics, this.initialIndex = 0});
+  const GalleryPage({
+    super.key,
+    required this.pics,
+    this.initialIndex = 0,
+    this.activeIndexNotifier,
+    this.dismissOffsetNotifier,
+  });
+
+  static Route<T> route<T>({
+    required List<Pic> pics,
+    int initialIndex = 0,
+    Rect? Function(int index)? rectResolver,
+  }) {
+    final safeIndex = pics.isEmpty
+        ? 0
+        : initialIndex.clamp(0, pics.length - 1);
+    final activeIndex = ValueNotifier<int>(safeIndex);
+    final dismissOffset = ValueNotifier<Offset>(Offset.zero);
+    return _GalleryZoomPageRoute<T>(
+      pics: pics,
+      initialIndex: safeIndex,
+      rectResolver: rectResolver ?? GallerySourceRects.resolverFor(pics),
+      activeIndexNotifier: activeIndex,
+      dismissOffsetNotifier: dismissOffset,
+    );
+  }
+
+  static Future<T?> open<T>(
+    BuildContext context, {
+    required List<Pic> pics,
+    int initialIndex = 0,
+    Rect? Function(int index)? rectResolver,
+  }) {
+    return Navigator.of(context).push<T>(
+      route<T>(
+        pics: pics,
+        initialIndex: initialIndex,
+        rectResolver: rectResolver,
+      ),
+    );
+  }
 
   @override
   ConsumerState<GalleryPage> createState() => _GalleryPageState();
@@ -37,7 +110,10 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
   @override
   void initState() {
     super.initState();
-    _index = widget.initialIndex;
+    _index = widget.pics.isEmpty
+        ? 0
+        : widget.initialIndex.clamp(0, widget.pics.length - 1);
+    widget.activeIndexNotifier?.value = _index;
     _controller = PageController(initialPage: _index);
   }
 
@@ -84,13 +160,19 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
         body: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onVerticalDragUpdate: canDragDismiss
-              ? (details) => setState(() => _dragOffset += details.delta.dy)
+              ? (details) {
+                  final next = _dragOffset + details.delta.dy;
+                  widget.dismissOffsetNotifier?.value = Offset(0, next);
+                  setState(() => _dragOffset = next);
+                }
               : null,
           onVerticalDragEnd: canDragDismiss
               ? (_) {
                   if (_dragOffset.abs() > 120) {
+                    widget.dismissOffsetNotifier?.value = Offset(0, _dragOffset);
                     Navigator.of(context).maybePop();
                   } else {
+                    widget.dismissOffsetNotifier?.value = Offset.zero;
                     setState(() => _dragOffset = 0);
                   }
                 }
@@ -108,6 +190,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                 onPageChanged: (i) => setState(() {
                   _index = i;
                   _isZoomed = false;
+                  widget.activeIndexNotifier?.value = i;
                 }),
                 itemBuilder: (context, index) {
                   final pic = widget.pics[index];
@@ -178,6 +261,169 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _GalleryZoomPageRoute<T> extends PageRoute<T> {
+  _GalleryZoomPageRoute({
+    required this.pics,
+    required this.initialIndex,
+    required this.rectResolver,
+    required this.activeIndexNotifier,
+    required this.dismissOffsetNotifier,
+  });
+
+  final List<Pic> pics;
+  final int initialIndex;
+  final Rect? Function(int index)? rectResolver;
+  final ValueNotifier<int> activeIndexNotifier;
+  final ValueNotifier<Offset> dismissOffsetNotifier;
+
+  @override
+  bool get opaque => false;
+
+  @override
+  bool get barrierDismissible => false;
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 260);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 230);
+
+  @override
+  void dispose() {
+    activeIndexNotifier.dispose();
+    dismissOffsetNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    return GalleryPage(
+      pics: pics,
+      initialIndex: initialIndex,
+      activeIndexNotifier: activeIndexNotifier,
+      dismissOffsetNotifier: dismissOffsetNotifier,
+    );
+  }
+
+  Rect _containDestRect(Pic pic, Size viewport) {
+    final ar = pic.aspectRatio.clamp(0.25, 4.0);
+    final screenAr = viewport.width / math.max(1.0, viewport.height);
+    final double w;
+    final double h;
+    if (ar > screenAr) {
+      w = viewport.width;
+      h = w / ar;
+    } else {
+      h = viewport.height;
+      w = h * ar;
+    }
+    return Rect.fromCenter(
+      center: Offset(viewport.width / 2, viewport.height / 2),
+      width: w,
+      height: h,
+    );
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, builtChild) {
+        if (animation.status == AnimationStatus.completed) {
+          return builtChild!;
+        }
+        final t = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        ).value.clamp(0.0, 1.0);
+        final size = MediaQuery.sizeOf(context);
+        final idx = pics.isEmpty
+            ? 0
+            : activeIndexNotifier.value.clamp(0, pics.length - 1);
+        var thumbRect = rectResolver?.call(idx);
+        if (thumbRect != null &&
+            (thumbRect.isEmpty ||
+                !thumbRect.overlaps(Offset.zero & size))) {
+          thumbRect = null;
+        }
+
+        if (thumbRect == null || pics.isEmpty) {
+          final scale = 0.86 + 0.14 * t;
+          return Opacity(
+            opacity: t,
+            child: Transform.scale(scale: scale, child: builtChild),
+          );
+        }
+
+        final pic = pics[idx];
+        final destRect = _containDestRect(pic, size)
+            .shift(dismissOffsetNotifier.value);
+        final currentRect = Rect.lerp(thumbRect, destRect, t)!;
+        final dragFade = (1 - dismissOffsetNotifier.value.dy.abs() / 400)
+            .clamp(0.2, 1.0);
+
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: (t * dragFade).clamp(0.0, 1.0)),
+                ),
+              ),
+            ),
+            Opacity(opacity: 0.0, child: builtChild),
+            Positioned.fromRect(
+              key: const ValueKey('gallery_zoom_proxy'),
+              rect: currentRect,
+              child: IgnorePointer(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(5.0 * (1.0 - t)),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.network(
+                        pic.url,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                      if (pic.large != null && pic.large != pic.url)
+                        Image.network(
+                          pic.large!,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

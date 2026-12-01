@@ -1205,11 +1205,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
   void _openGallery(Status status, int index) {
     if (status.pics.isEmpty) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => GalleryPage(pics: status.pics, initialIndex: index),
-      ),
-    );
+    GalleryPage.open(context, pics: status.pics, initialIndex: index);
   }
 
   void _openVideo(Status status) {

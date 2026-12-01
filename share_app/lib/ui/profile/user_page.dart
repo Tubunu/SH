@@ -341,11 +341,7 @@ class _UserPageState extends ConsumerState<UserPage> {
         onComment: () => _openDetail(status),
         onRepost: () => _openDetail(status),
         onImageTap: (index) {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => GalleryPage(pics: status.pics, initialIndex: index),
-            ),
-          );
+          GalleryPage.open(context, pics: status.pics, initialIndex: index);
         },
         onVideoTap: () => ShareActions.openStatusVideo(context, status),
       ));

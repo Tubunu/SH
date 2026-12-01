@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
+import '../media/gallery_page.dart';
 
 /// 混排九宫格中的视频格子信息。
 class PicGridVideo {
@@ -69,6 +70,27 @@ class PicGrid extends ConsumerStatefulWidget {
 
 class _PicGridState extends ConsumerState<PicGrid> {
   bool _revealed = false;
+  final Map<int, GlobalKey> _picKeys = {};
+
+  GlobalKey _keyForPic(int index) =>
+      _picKeys.putIfAbsent(index, GlobalKey.new);
+
+  Rect? _rectForPic(int index) {
+    GlobalKey? key = _picKeys[index];
+    if (key?.currentContext == null && !widget.expandAll && index >= 8) {
+      key = _picKeys[8];
+    }
+    final ctx = key?.currentContext;
+    if (ctx == null) return null;
+    final ro = ctx.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
+    return ro.localToGlobal(Offset.zero) & ro.size;
+  }
+
+  void _handlePicTap(int index) {
+    GallerySourceRects.register(widget.pics, _rectForPic);
+    widget.onTap?.call(index);
+  }
 
   List<_GridEntry> _buildEntries() {
     final pics = widget.pics;
@@ -140,10 +162,14 @@ class _PicGridState extends ConsumerState<PicGrid> {
             child: SizedBox(
               width: singleWidth,
               child: GestureDetector(
-                onTap: () => widget.onTap?.call(0),
+                key: _keyForPic(0),
+                onTap: () => _handlePicTap(0),
                 onLongPress: widget.onLongPress == null
                     ? null
-                    : () => widget.onLongPress!(0),
+                    : () {
+                        GallerySourceRects.register(widget.pics, _rectForPic);
+                        widget.onLongPress!(0);
+                      },
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
                   child: AspectRatio(
@@ -239,10 +265,14 @@ class _PicGridState extends ConsumerState<PicGrid> {
     final badge = _badgeLabel(pic);
     final showOverflow = overflowCount > 0;
     return GestureDetector(
-      onTap: () => widget.onTap?.call(picIndex),
+      key: _keyForPic(picIndex),
+      onTap: () => _handlePicTap(picIndex),
       onLongPress: widget.onLongPress == null
           ? null
-          : () => widget.onLongPress!(picIndex),
+          : () {
+              GallerySourceRects.register(widget.pics, _rectForPic);
+              widget.onLongPress!(picIndex);
+            },
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
         child: Stack(

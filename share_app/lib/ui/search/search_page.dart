@@ -725,10 +725,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => StatusDetailPage(status: status)),
           ),
-          onImageTap: (i) => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => GalleryPage(pics: status.pics, initialIndex: i),
-            ),
+          onImageTap: (i) => GalleryPage.open(
+            context,
+            pics: status.pics,
+            initialIndex: i,
           ),
           onVideoTap: () => ShareActions.openStatusVideo(context, status),
           onComment: () => Navigator.of(context).push(

@@ -152,7 +152,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
             _row(Icons.switch_account_outlined, '账号管理', '',
                 onTap: () => _open(const AccountsPage())),
             _row(Icons.settings_outlined, '设置', '', onTap: () => _open(const SettingsPage())),
-            _row(Icons.info_outline, '关于 Share', 'v3.9.6 · 1.5',
+            _row(Icons.info_outline, '关于 Share', 'Share 4.0',
                 onTap: () => _open(const AboutPage())),
           ]),
           SizedBox(height: 20),

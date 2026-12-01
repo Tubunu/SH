@@ -247,11 +247,7 @@ class _StopicDetailPageState extends ConsumerState<StopicDetailPage> {
         onComment: () => _openDetail(status),
         onRepost: () => _openDetail(status),
         onImageTap: (i) {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => GalleryPage(pics: status.pics, initialIndex: i),
-            ),
-          );
+          GalleryPage.open(context, pics: status.pics, initialIndex: i);
         },
         onVideoTap: () => ShareActions.openStatusVideo(context, status),
       ));
