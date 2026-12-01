@@ -52,6 +52,15 @@ class PicGrid extends ConsumerStatefulWidget {
   final void Function(int index)? onLongPress;
   final double maxWidth;
 
+  /// Normalizes a Weibo CDN picture URL to the cached thumbnail width variant.
+  static String thumbUrl(String url, {int width = 360}) {
+    return url
+        .replaceFirst('/orj1080/', '/wap$width/')
+        .replaceFirst('/orj960/', '/wap$width/')
+        .replaceFirst('/large/', '/wap$width/')
+        .replaceFirst('/bmiddle/', '/wap$width/');
+  }
+
   const PicGrid({
     super.key,
     required this.pics,
@@ -403,20 +412,10 @@ class _PicGridState extends ConsumerState<PicGrid> {
     );
   }
 
-  /// Weibo serves the same asset at several sizes; the API hands us the
-  /// `orj960` variant, which is far too heavy for a 3-column grid.
-  static String _thumb(String url, {int width = 360}) {
-    return url
-        .replaceFirst('/orj1080/', '/wap$width/')
-        .replaceFirst('/orj960/', '/wap$width/')
-        .replaceFirst('/large/', '/wap$width/')
-        .replaceFirst('/bmiddle/', '/wap$width/');
-  }
-
   Widget _image(String url, {BoxFit fit = BoxFit.cover, int width = 360}) {
     final filter = ShareColors.activeImageFilter;
     final img = Image.network(
-      _thumb(url, width: width),
+      PicGrid.thumbUrl(url, width: width),
       cacheWidth: width,
       fit: fit,
       gaplessPlayback: true,

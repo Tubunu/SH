@@ -3077,4 +3077,77 @@ void main() {
     expect(okNoSub, isFalse);
     expect(notifier.state.error, contains('SUB='));
   });
+
+  test('SessionNotifier.normalizeCookieInput handles headers, JSON exports, curl, and bare SUB', () {
+    final fromJson = SessionNotifier.normalizeCookieInput(
+      '[{"name":"sub","value":"_2A25TestSubToken"},{"name":"XSRF-TOKEN","value":"xsrf123"}]',
+    );
+    expect(fromJson, contains('SUB=_2A25TestSubToken'));
+    expect(fromJson, contains('XSRF-TOKEN=xsrf123'));
+
+    final fromHeaders = SessionNotifier.normalizeCookieInput(
+      'Host: weibo.com\nUser-Agent: Chrome\ncookie: sub=_2A25HeaderToken; subp=abc123; expires=Thu, 01 Jan 2099 00:00:00 GMT',
+    );
+    expect(fromHeaders, contains('SUB=_2A25HeaderToken'));
+    expect(fromHeaders, contains('SUBP=abc123'));
+    expect(fromHeaders, isNot(contains('expires=')));
+
+    final fromCurl = SessionNotifier.normalizeCookieInput(
+      "curl 'https://weibo.com' -H 'cookie: SUB=_2A25CurlToken; SCF=xyz'",
+    );
+    expect(fromCurl, 'SUB=_2A25CurlToken; SCF=xyz');
+
+    final fromBare = SessionNotifier.normalizeCookieInput('_2A25BareTokenWithEnoughLengthForSubCookie');
+    expect(fromBare, 'SUB=_2A25BareTokenWithEnoughLengthForSubCookie');
+  });
+
+  test('DmConversation.parseList parses WebIM contacts.json and mobile chat/list payloads', () {
+    final contactsPayload = jsonEncode({
+      'contacts': [
+        {
+          'user': {
+            'idstr': '2001001',
+            'screen_name': '好友A',
+            'avatar_large': 'https://tvax1.sinaimg.cn/a.jpg',
+          },
+          'message': {
+            'text': '你好，网页私信测试',
+            'created_at': 1700000000000,
+          },
+          'unread_count': 2,
+        },
+      ],
+    });
+    final list = DmConversation.parseList(contactsPayload);
+    expect(list.length, 1);
+    expect(list.first.uid, '2001001');
+    expect(list.first.name, '好友A');
+    expect(list.first.preview, '你好，网页私信测试');
+    expect(list.first.unread, 2);
+  });
+
+  testWidgets('GalleryPage keeps cached thumbnail layer without blocking spinner flash while large image loads',
+      (tester) async {
+    const pic = Pic(
+      url: 'https://wx1.sinaimg.cn/orj360/flash_test.jpg',
+      large: 'https://wx1.sinaimg.cn/large/flash_test.jpg',
+      width: 800,
+      height: 600,
+    );
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: GalleryPage(pics: [pic]),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    final imgs = tester.widgetList<Image>(find.byType(Image)).toList();
+    expect(imgs.length, greaterThanOrEqualTo(2));
+    for (final img in imgs) {
+      expect(img.gaplessPlayback, isTrue);
+    }
+  });
 }

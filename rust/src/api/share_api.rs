@@ -867,17 +867,6 @@ pub async fn import_cookie_account(
         cleaned = engine.refresh_weibo_xsrf_with_cookie(&cleaned).await;
     }
 
-    let mut req = engine
-        .web_http
-        .get("https://weibo.com/ajax/profile/info")
-        .header("Cookie", &cleaned)
-        .header("Referer", "https://weibo.com/")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("User-Agent", WEB_BROWSER_UA);
-    if let Some(xsrf) = extract_cookie_pair(&cleaned, "XSRF-TOKEN") {
-        req = req.header("X-XSRF-TOKEN", xsrf);
-    }
-
     let mut verified_by_api = false;
     let mut fetched_uid = String::new();
     let mut screen_name = String::new();
@@ -886,62 +875,27 @@ pub async fn import_cookie_account(
     let mut gender = String::new();
     let mut sign = String::new();
 
-    if let Ok(resp) = req.send().await {
+    // 1. Mobile Web session check (m.weibo.cn/api/config)
+    if let Ok(resp) = engine
+        .web_http
+        .get("https://m.weibo.cn/api/config")
+        .header("Cookie", &cleaned)
+        .header("Referer", "https://m.weibo.cn/")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("MWeibo-Pwa", "1")
+        .send()
+        .await
+    {
         cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
-        if let Ok(val) = resp.json::<Value>().await {
-            if let Some(u) = val.pointer("/data/user") {
-                fetched_uid = u
-                    .get("idstr")
-                    .or_else(|| u.get("id"))
-                    .map(json_id_to_string)
-                    .unwrap_or_default();
-                if !fetched_uid.is_empty() {
-                    verified_by_api = true;
-                }
-                if let Some(n) = u.get("screen_name").and_then(|v| v.as_str()) {
-                    screen_name = n.to_string();
-                }
-                avatar = u
-                    .get("avatar_hd")
-                    .or_else(|| u.get("avatar_large"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                cover = u
-                    .get("cover_image_phone")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                gender = u
-                    .get("gender")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                sign = u
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-            }
-        }
-    }
-
-    if fetched_uid.is_empty() {
-        // Attempt extracting UID from Web mymblog endpoint when profile/info lacks user payload.
-        if let Ok(resp) = engine
-            .web_http
-            .get("https://weibo.com/ajax/statuses/mymblog?uid=0&page=1")
-            .header("Cookie", &cleaned)
-            .header("Referer", "https://weibo.com/")
-            .header("User-Agent", WEB_BROWSER_UA)
-            .send()
-            .await
-        {
-            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
-            if let Ok(v) = resp.json::<Value>().await {
+        if let Ok(v) = resp.json::<Value>().await {
+            let logged_in = v
+                .pointer("/data/login")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if logged_in {
                 if let Some(id_val) = v.pointer("/data/uid") {
                     fetched_uid = json_id_to_string(id_val);
-                    if !fetched_uid.is_empty() {
+                    if !fetched_uid.is_empty() && fetched_uid != "0" {
                         verified_by_api = true;
                     }
                 }
@@ -949,29 +903,60 @@ pub async fn import_cookie_account(
         }
     }
 
+    // 2. Desktop weibo.com HTML ($CONFIG / embedded user) check
     if fetched_uid.is_empty() {
-        // Fallback: verify via m.weibo.cn/api/config for mobile-web cookies.
         if let Ok(resp) = engine
             .web_http
-            .get("https://m.weibo.cn/api/config")
+            .get("https://weibo.com/")
             .header("Cookie", &cleaned)
-            .header("Referer", "https://m.weibo.cn/")
-            .header("X-Requested-With", "XMLHttpRequest")
-            .header("MWeibo-Pwa", "1")
+            .header("Referer", "https://weibo.com/")
+            .header("User-Agent", WEB_BROWSER_UA)
             .send()
             .await
         {
             cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
-            if let Ok(v) = resp.json::<Value>().await {
-                let logged_in = v
-                    .pointer("/data/login")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false);
-                if logged_in {
-                    if let Some(id_val) = v.pointer("/data/uid") {
-                        fetched_uid = json_id_to_string(id_val);
-                        if !fetched_uid.is_empty() {
-                            verified_by_api = true;
+            let final_url = resp.url().to_string();
+            if !final_url.contains("passport.weibo.com/visitor") {
+                if let Ok(html) = resp.text().await {
+                    let (u, n, a) = crate::web::api::extract_user_from_weibo_html(&html);
+                    if !u.is_empty() {
+                        fetched_uid = u;
+                        verified_by_api = true;
+                        if screen_name.is_empty() {
+                            screen_name = n;
+                        }
+                        if avatar.is_empty() {
+                            avatar = a;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback mobile HTML (weibo.cn/) for SUB cookies scoped to sina/weibo.cn
+    if fetched_uid.is_empty() {
+        if let Ok(resp) = engine
+            .web_http
+            .get("https://weibo.cn/")
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://weibo.cn/")
+            .send()
+            .await
+        {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
+            let final_url = resp.url().to_string();
+            if !final_url.contains("passport.") && !final_url.contains("visitor") {
+                if let Ok(html) = resp.text().await {
+                    let (u, n, a) = crate::web::api::extract_user_from_weibo_html(&html);
+                    if !u.is_empty() {
+                        fetched_uid = u;
+                        verified_by_api = true;
+                        if screen_name.is_empty() {
+                            screen_name = n;
+                        }
+                        if avatar.is_empty() {
+                            avatar = a;
                         }
                     }
                 }
@@ -982,6 +967,87 @@ pub async fn import_cookie_account(
     if fetched_uid.is_empty() {
         if let Some(hint) = uid_hint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             fetched_uid = hint.to_string();
+        }
+    }
+
+    // Once UID is known, populate profile fields via weibo.com/ajax/profile/info?uid={uid}.
+    if !fetched_uid.is_empty()
+        && (screen_name.is_empty() || avatar.is_empty() || cover.is_empty() || gender.is_empty())
+    {
+        let mut req = engine
+            .web_http
+            .get("https://weibo.com/ajax/profile/info")
+            .query(&[("uid", fetched_uid.as_str())])
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://weibo.com/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("User-Agent", WEB_BROWSER_UA);
+        if let Some(xsrf) = extract_cookie_pair(&cleaned, "XSRF-TOKEN") {
+            req = req.header("X-XSRF-TOKEN", xsrf);
+        }
+        if let Ok(resp) = req.send().await {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(u) = val.pointer("/data/user") {
+                    if let Some(n) = u.get("screen_name").and_then(|v| v.as_str()) {
+                        if !n.is_empty() {
+                            screen_name = n.to_string();
+                            verified_by_api = true;
+                        }
+                    }
+                    if avatar.is_empty() {
+                        avatar = u
+                            .get("avatar_hd")
+                            .or_else(|| u.get("avatar_large"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                    }
+                    if cover.is_empty() {
+                        cover = u
+                            .get("cover_image_phone")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                    }
+                    if gender.is_empty() {
+                        gender = u
+                            .get("gender")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                    }
+                    if sign.is_empty() {
+                        sign = u
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    if !fetched_uid.is_empty() {
+        // Also validate against friendstimeline if HTML extraction was inconclusive without hint.
+        if !verified_by_api {
+            if let Ok(resp) = engine
+                .web_http
+                .get("https://weibo.com/ajax/feed/friendstimeline?refresh=4&count=1")
+                .header("Cookie", &cleaned)
+                .header("Referer", "https://weibo.com/")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("User-Agent", WEB_BROWSER_UA)
+                .send()
+                .await
+            {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if val.get("statuses").and_then(|v| v.as_array()).is_some() {
+                        verified_by_api = true;
+                    }
+                }
+            }
         }
     }
     if screen_name.is_empty() {
@@ -1672,16 +1738,46 @@ pub async fn dm_conversations_dual(count: u32, cursor: Option<String>) -> Result
         }
     }
     if engine.clean_active_web_cookie().is_some() {
-        let val = engine
-            .web_request(
-                "GET",
-                "https://api.weibo.com/webim/2/direct_messages/conversation.json",
-                &[("count", count.to_string()), ("convert_emoji", "1".to_string())],
-                None,
-                "https://api.weibo.com/chat",
+        let mut last_err: Option<String> = None;
+        for (endpoint, query) in [
+            (
+                "https://api.weibo.com/webim/2/direct_messages/contacts.json",
+                vec![
+                    ("count", count.to_string()),
+                    ("add_virtual_user", "3,4".to_string()),
+                    ("is_include_group", "1".to_string()),
+                    ("my_group", "1".to_string()),
+                    ("source", WEBIM_SOURCE.to_string()),
+                ],
+            ),
+            (
+                "https://api.weibo.com/webim/2/direct_messages/user_list.json",
+                vec![
+                    ("count", count.to_string()),
+                    ("source", WEBIM_SOURCE.to_string()),
+                ],
+            ),
+        ] {
+            match engine
+                .web_request("GET", endpoint, &query, None, "https://api.weibo.com/chat")
+                .await
+            {
+                Ok(val) => return serde_json::to_string(&val).map_err(|e| e.to_string()),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if let Ok(mv) = engine
+            .m_weibo_get(
+                "api/chat/list",
+                &[("count", count.to_string()), ("page", "1".to_string())],
             )
-            .await?;
-        return serde_json::to_string(&val).map_err(|e| e.to_string());
+            .await
+        {
+            return serde_json::to_string(&mv).map_err(|e| e.to_string());
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
     }
     Err(mob_err.unwrap_or_else(|| "当前账号无私信权限，请在账号管理页通过网页授权补充网页凭证后重试".to_string()))
 }
@@ -1831,11 +1927,12 @@ pub async fn dm_history_dual(
         let mut q = vec![
             ("convert_emoji", "1".to_string()),
             ("count", count.to_string()),
-            ("uid", uid),
+            ("uid", uid.clone()),
             ("is_include_group", "1".to_string()),
+            ("source", WEBIM_SOURCE.to_string()),
         ];
-        if let Some(m) = max_id.filter(|s| !s.is_empty()) {
-            q.push(("max_id", m));
+        if let Some(m) = max_id.as_deref().filter(|s| !s.is_empty()) {
+            q.push(("max_id", m.to_string()));
         }
         match engine
             .web_request(
@@ -1848,8 +1945,31 @@ pub async fn dm_history_dual(
             .await
         {
             Ok(val) => return serde_json::to_string(&val).map_err(|e| e.to_string()),
-            Err(e) if mob_empty.is_none() => mob_err = mob_err.or(Some(e)),
-            Err(_) => {}
+            Err(e) => {
+                let mut cq = vec![
+                    ("uid", uid),
+                    ("count", count.to_string()),
+                    ("convert_emoji", "1".to_string()),
+                    ("source", WEBIM_SOURCE.to_string()),
+                ];
+                if let Some(m) = max_id.as_deref().filter(|s| !s.is_empty()) {
+                    cq.push(("max_id", m.to_string()));
+                }
+                match engine
+                    .web_request(
+                        "GET",
+                        "https://api.weibo.com/webim/2/direct_messages/conversation.json",
+                        &cq,
+                        None,
+                        "https://api.weibo.com/chat",
+                    )
+                    .await
+                {
+                    Ok(cv) => return serde_json::to_string(&cv).map_err(|e| e.to_string()),
+                    Err(_) if mob_empty.is_none() => mob_err = mob_err.or(Some(e)),
+                    Err(_) => {}
+                }
+            }
         }
     }
     if let Some(v) = mob_empty {
@@ -4072,9 +4192,14 @@ fn absorb_set_cookie_into_string(existing: &str, headers: &reqwest::header::Head
                 || a.starts_with("expires=thu, 1 jan 1970")
         });
         if expired {
-            if k != "SUB" {
+            if !k.eq_ignore_ascii_case("SUB") {
                 jar.remove(k);
             }
+        } else if k.eq_ignore_ascii_case("SUB")
+            && jar.get("SUB").is_some_and(|existing| !existing.is_empty())
+        {
+            // Never let visitor/redirect Set-Cookie replace an already imported/authenticated SUB.
+            continue;
         } else {
             jar.insert(k.to_string(), v.to_string());
         }
@@ -4322,10 +4447,28 @@ mod tests {
             "set-cookie",
             "SUB=deleted; expires=Thu, 01 Jan 1970 00:00:00 GMT".parse().unwrap(),
         );
+        headers.append(
+            "set-cookie",
+            "SUB=visitor_sub_should_not_overwrite; Path=/".parse().unwrap(),
+        );
         let merged = absorb_set_cookie_into_string("SUB=real_sub; XSRF-TOKEN=old", &headers);
         assert!(merged.contains("SUB=real_sub"));
+        assert!(!merged.contains("visitor_sub_should_not_overwrite"));
         assert!(merged.contains("XSRF-TOKEN=fresh_token_123"));
         assert!(!merged.contains("XSRF-TOKEN=old"));
+    }
+
+    #[test]
+    fn test_extract_user_from_weibo_html_handles_config_and_mobile() {
+        let html_cfg = r#"<html><script>window.$CONFIG = {"uid":"1642591402","user":{"idstr":"1642591402","screen_name":"测试账号","avatar_large":"https://tvax1.sinaimg.cn/a.jpg"}};</script></html>"#;
+        let (uid, nick, avatar) = crate::web::api::extract_user_from_weibo_html(html_cfg);
+        assert_eq!(uid, "1642591402");
+        assert_eq!(nick, "测试账号");
+        assert_eq!(avatar, "https://tvax1.sinaimg.cn/a.jpg");
+
+        let visitor_html = r#"<script>location='https://passport.weibo.com/visitor/visitor';</script>"#;
+        let (v_uid, _, _) = crate::web::api::extract_user_from_weibo_html(visitor_html);
+        assert!(v_uid.is_empty());
     }
 
     #[test]

@@ -8,6 +8,7 @@ import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../common/share_actions.dart';
 import '../common/swipe_back_wrapper.dart';
+import '../widgets/pic_grid.dart';
 
 /// Records screen-coordinate rect resolvers for recently tapped thumbnails
 /// (`PicGrid`), so `GalleryPage.open` can zoom out from—and shrink back to—the
@@ -195,8 +196,11 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                 itemBuilder: (context, index) {
                   final pic = widget.pics[index];
                   final imgUrl = _urlForIndex(index);
+                  final thumbUrl = PicGrid.thumbUrl(pic.url);
                   return _ZoomableGalleryImage(
                     imageUrl: imgUrl,
+                    thumbUrl: thumbUrl,
+                    fallbackUrl: pic.url,
                     liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
                     isActive: index == _index,
                     onTap: allowClickBack ? () => Navigator.of(context).maybePop() : null,
@@ -279,6 +283,13 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   final Rect? Function(int index)? rectResolver;
   final ValueNotifier<int> activeIndexNotifier;
   final ValueNotifier<Offset> dismissOffsetNotifier;
+  final Map<int, double> _resolvedRatios = {};
+
+  static const Map<String, String> _httpHeaders = {
+    'Referer': 'https://weibo.com/',
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36',
+  };
 
   @override
   bool get opaque => false;
@@ -322,8 +333,35 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
     );
   }
 
-  Rect _containDestRect(Pic pic, Size viewport) {
-    final ar = pic.aspectRatio.clamp(0.25, 4.0);
+  void _ensureAspectRatioResolved(int idx, Pic pic) {
+    if (_resolvedRatios.containsKey(idx) || (pic.width > 0 && pic.height > 0)) return;
+    _resolvedRatios[idx] = pic.aspectRatio;
+    final provider = NetworkImage(
+      PicGrid.thumbUrl(pic.url),
+      headers: _httpHeaders,
+    );
+    final stream = provider.resolve(const ImageConfiguration());
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (info, _) {
+        final w = info.image.width.toDouble();
+        final h = info.image.height.toDouble();
+        if (w > 0 && h > 0) {
+          _resolvedRatios[idx] = w / h;
+        }
+        stream.removeListener(listener);
+      },
+      onError: (_, _) => stream.removeListener(listener),
+    );
+    stream.addListener(listener);
+  }
+
+  Rect _containDestRect(int idx, Pic pic, Size viewport) {
+    _ensureAspectRatioResolved(idx, pic);
+    final rawAr = (pic.width > 0 && pic.height > 0)
+        ? pic.aspectRatio
+        : (_resolvedRatios[idx] ?? pic.aspectRatio);
+    final ar = rawAr.clamp(0.25, 4.0);
     final screenAr = viewport.width / math.max(1.0, viewport.height);
     final double w;
     final double h;
@@ -380,11 +418,12 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
         }
 
         final pic = pics[idx];
-        final destRect = _containDestRect(pic, size)
+        final destRect = _containDestRect(idx, pic, size)
             .shift(dismissOffsetNotifier.value);
         final currentRect = Rect.lerp(thumbRect, destRect, t)!;
         final dragFade = (1 - dismissOffsetNotifier.value.dy.abs() / 400)
             .clamp(0.2, 1.0);
+        final cachedThumbUrl = PicGrid.thumbUrl(pic.url);
 
         return Stack(
           children: [
@@ -406,14 +445,27 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
                     fit: StackFit.expand,
                     children: [
                       Image.network(
-                        pic.url,
+                        cachedThumbUrl,
+                        cacheWidth: 360,
+                        headers: _httpHeaders,
                         fit: BoxFit.cover,
+                        gaplessPlayback: true,
                         errorBuilder: (_, _, _) => const SizedBox.shrink(),
                       ),
+                      if (cachedThumbUrl != pic.url)
+                        Image.network(
+                          pic.url,
+                          headers: _httpHeaders,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
                       if (pic.large != null && pic.large != pic.url)
                         Image.network(
                           pic.large!,
+                          headers: _httpHeaders,
                           fit: BoxFit.cover,
+                          gaplessPlayback: true,
                           errorBuilder: (_, _, _) => const SizedBox.shrink(),
                         ),
                     ],
@@ -430,6 +482,8 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
 
 class _ZoomableGalleryImage extends StatefulWidget {
   final String imageUrl;
+  final String thumbUrl;
+  final String fallbackUrl;
   final String? liveVideoUrl;
   final bool isActive;
   final VoidCallback? onTap;
@@ -438,6 +492,8 @@ class _ZoomableGalleryImage extends StatefulWidget {
 
   const _ZoomableGalleryImage({
     required this.imageUrl,
+    required this.thumbUrl,
+    required this.fallbackUrl,
     this.liveVideoUrl,
     this.isActive = true,
     required this.onTap,
@@ -680,27 +736,44 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
+                      if (widget.thumbUrl.isNotEmpty &&
+                          widget.thumbUrl != widget.imageUrl)
+                        Image.network(
+                          widget.thumbUrl,
+                          cacheWidth: 360,
+                          headers: _httpHeaders,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                      if (widget.fallbackUrl.isNotEmpty &&
+                          widget.fallbackUrl != widget.imageUrl &&
+                          widget.fallbackUrl != widget.thumbUrl)
+                        Image.network(
+                          widget.fallbackUrl,
+                          headers: _httpHeaders,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
                       Image.network(
                         widget.imageUrl,
+                        headers: _httpHeaders,
                         fit: BoxFit.contain,
-                        loadingBuilder: (context, child, progress) {
-                          if (progress == null) return child;
-                          return const Center(
-                            child: SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white70,
-                              ),
-                            ),
-                          );
+                        gaplessPlayback: true,
+                        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                          if (wasSynchronouslyLoaded || frame != null) {
+                            return child;
+                          }
+                          return const SizedBox.shrink();
                         },
-                        errorBuilder: (_, _, _) => const Icon(
-                          Icons.broken_image_outlined,
-                          color: Colors.white38,
-                          size: 40,
-                        ),
+                        errorBuilder: (_, _, _) => widget.thumbUrl.isNotEmpty
+                            ? const SizedBox.shrink()
+                            : const Icon(
+                                Icons.broken_image_outlined,
+                                color: Colors.white38,
+                                size: 40,
+                              ),
                       ),
                       if (showVideo &&
                           videoSize.width > 0 &&

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../src/rust/api/share_api.dart' show CoreInitResult;
@@ -335,35 +337,38 @@ class SessionNotifier extends StateNotifier<SessionState> {
     'secure',
   };
 
-  void _collectCleanCookies(String raw, Map<String, String> out) {
-    final cleaned = raw.replaceAll(RegExp(r'^Cookie:\s*', caseSensitive: false), '');
-    for (final line in cleaned.split('\n')) {
-      for (final seg in line.split(';')) {
-        final t = seg.trim();
-        final eq = t.indexOf('=');
-        if (eq <= 0) continue;
-        final k = t.substring(0, eq).trim();
-        final v = t.substring(eq + 1).trim();
-        if (k.isEmpty || v.isEmpty || _cookieAttrNames.contains(k.toLowerCase())) {
-          continue;
-        }
-        out[k] = v;
-      }
-    }
-  }
+  static const _canonicalCookieNames = {
+    'sub': 'SUB',
+    'subp': 'SUBP',
+    'scf': 'SCF',
+    'alf': 'ALF',
+    'ssologinstate': 'SSOLoginState',
+    'xsrf-token': 'XSRF-TOKEN',
+    'weibocn_from': 'WEIBOCN_FROM',
+    'mlogin': 'MLOGIN',
+    '_t_wm': '_T_WM',
+    'wbpsess': 'WBPSESS',
+    'sinaglobal': 'SINAGLOBAL',
+    'ulv': 'ULV',
+    'uor': 'UOR',
+  };
 
-  String? _extractCookieHeader(dynamic cookieObj) {
+  /// Parses raw cookies copied from browser DevTools, Cookie-Editor JSON exports,
+  /// `curl` commands, HTTP header blocks, or bare `SUB` tokens into a canonical header.
+  static String? normalizeCookieInput(String raw) => _extractCookieHeaderStatic(raw);
+
+  static String? _extractCookieHeaderStatic(dynamic cookieObj) {
     final jar = <String, String>{};
     if (cookieObj is String && cookieObj.isNotEmpty) {
-      _collectCleanCookies(cookieObj, jar);
+      _collectCleanCookiesStatic(cookieObj, jar);
     } else if (cookieObj is Map) {
       final inner = cookieObj['cookie'] is Map ? cookieObj['cookie'] as Map : cookieObj;
       final keys = inner.keys.map((k) => '$k').toList()
-        ..sort((a, b) => _cookieDomainPriority(a).compareTo(_cookieDomainPriority(b)));
+        ..sort((a, b) => _cookieDomainPriorityStatic(a).compareTo(_cookieDomainPriorityStatic(b)));
       for (final key in keys) {
         final val = inner[key];
         if (val is String && val.isNotEmpty) {
-          _collectCleanCookies(val, jar);
+          _collectCleanCookiesStatic(val, jar);
         }
       }
     }
@@ -371,12 +376,100 @@ class SessionNotifier extends StateNotifier<SessionState> {
     return jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
-  int _cookieDomainPriority(String domain) => switch (domain) {
+  static void _collectCleanCookiesStatic(String raw, Map<String, String> out) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+
+    // 1. Browser extension JSON exports: [{"name":"SUB","value":"..."}] or {"SUB":"..."}
+    if ((trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+        (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final name = '${item['name'] ?? item['Name'] ?? ''}'.trim();
+              final value = '${item['value'] ?? item['Value'] ?? ''}'.trim();
+              if (name.isNotEmpty && value.isNotEmpty) {
+                final canonical = _canonicalCookieNames[name.toLowerCase()] ?? name;
+                out[canonical] = value;
+              }
+            }
+          }
+          if (out.isNotEmpty) return;
+        } else if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final k = '${entry.key}'.trim();
+            final v = '${entry.value}'.trim();
+            if (k.isNotEmpty && v.isNotEmpty && entry.value is! Map && entry.value is! List) {
+              final canonical = _canonicalCookieNames[k.toLowerCase()] ?? k;
+              out[canonical] = v;
+            }
+          }
+          if (out.isNotEmpty) return;
+        }
+      } catch (_) {}
+    }
+
+    // 2. cURL command paste: extract `-H 'cookie: ...'` or `-b '...'`
+    var effective = trimmed;
+    final curlMatch = RegExp(
+      r'''(?:-H\s+['"]cookie:\s*|-b\s+['"]|--cookie\s+['"])([^'"]+)['"]''',
+      caseSensitive: false,
+    ).firstMatch(effective);
+    if (curlMatch != null && curlMatch.group(1) != null) {
+      effective = curlMatch.group(1)!.trim();
+    }
+
+    // 3. Multi-line HTTP headers / Cookie strings
+    for (var line in effective.split(RegExp(r'[\r\n]+'))) {
+      line = line.trim();
+      if (line.isEmpty) continue;
+      final headerMatch = RegExp(r'^([A-Za-z0-9\-_]+)\s*:\s*(.*)$').firstMatch(line);
+      if (headerMatch != null) {
+        final hdrName = headerMatch.group(1)!.toLowerCase();
+        if (hdrName == 'cookie' || hdrName == 'set-cookie') {
+          line = headerMatch.group(2)!.trim();
+        } else {
+          // Skip unrelated pasted HTTP headers such as User-Agent:, Referer:, Accept:, etc.
+          continue;
+        }
+      }
+      for (final seg in line.split(';')) {
+        final t = seg.trim();
+        final eq = t.indexOf('=');
+        if (eq <= 0) continue;
+        final k = t.substring(0, eq).trim();
+        var v = t.substring(eq + 1).trim();
+        if ((v.startsWith('"') && v.endsWith('"') && v.length >= 2) ||
+            (v.startsWith("'") && v.endsWith("'") && v.length >= 2)) {
+          v = v.substring(1, v.length - 1);
+        }
+        if (k.isEmpty || v.isEmpty || _cookieAttrNames.contains(k.toLowerCase())) {
+          continue;
+        }
+        final canonical = _canonicalCookieNames[k.toLowerCase()] ?? k;
+        out[canonical] = v;
+      }
+    }
+
+    // 4. Bare SUB token copied directly without `SUB=`
+    if (out.isEmpty &&
+        !effective.contains('=') &&
+        !effective.contains(RegExp(r'\s')) &&
+        effective.length >= 20) {
+      out['SUB'] = effective;
+    }
+  }
+
+  static int _cookieDomainPriorityStatic(String domain) => switch (domain) {
         '.weibo.com' || 'weibo.com' => 3,
         '.weibo.cn' || 'weibo.cn' => 2,
         '.sina.com.cn' => 1,
         _ => 0,
       };
+
+  String? _extractCookieHeader(dynamic cookieObj) => _extractCookieHeaderStatic(cookieObj);
 
   String _humanize(Object error) {
     final text = error.toString();

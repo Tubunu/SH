@@ -95,7 +95,14 @@ impl CookieJar {
                     || attr.starts_with("expires=thu, 1 jan 1970")
             });
             if expired {
-                self.map.remove(k);
+                if !k.eq_ignore_ascii_case("SUB") {
+                    self.map.remove(k);
+                }
+            } else if k.eq_ignore_ascii_case("SUB")
+                && self.map.get("SUB").is_some_and(|existing| !existing.is_empty())
+            {
+                // Preserve an authenticated/imported SUB against visitor/redirect overwrites.
+                continue;
             } else {
                 self.map.insert(k.to_string(), v.to_string());
             }

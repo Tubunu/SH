@@ -43,11 +43,13 @@ class DmConversation {
     if (json['errmsg'] is String &&
         (json['errmsg'] as String).isNotEmpty &&
         json['conversations'] == null &&
+        json['contacts'] == null &&
         json['user_list'] == null) {
       throw FormatException('${json['errmsg']}');
     }
     if (json['result'] == false &&
         json['conversations'] == null &&
+        json['contacts'] == null &&
         json['user_list'] == null) {
       throw FormatException(
         _str(json, const ['error_msg', 'errmsg', 'msg']).isNotEmpty
@@ -57,7 +59,15 @@ class DmConversation {
     }
     final list = _firstList(
       json,
-      const ['conversations', 'user_list', 'direct_messages', 'list', 'data'],
+      const [
+        'conversations',
+        'contacts',
+        'user_list',
+        'direct_messages',
+        'msgs',
+        'list',
+        'data',
+      ],
     );
     if (list == null) {
       throw FormatException('私信列表返回了意外的结构：${_preview(raw)}');
@@ -74,7 +84,9 @@ class DmConversation {
           ? item['last_message'] as Map<String, dynamic>
           : (item['direct_message'] is Map<String, dynamic>
               ? item['direct_message'] as Map<String, dynamic>
-              : item);
+              : (item['message'] is Map<String, dynamic>
+                  ? item['message'] as Map<String, dynamic>
+                  : item));
       final itemType =
           _str(item, const ['type', 'session_type', 'chat_type']).toLowerCase();
       final userType =
@@ -126,13 +138,13 @@ class DmConversation {
               'avatar',
             ])
           : _str(item, const ['round_avatar_large', 'avatar_large', 'avatar']);
-      final timeMs = _timeMs(last, const ['created_at', 'updated_at', 'time']);
+      final timeMs = _timeMs(last, const ['created_at', 'updated_at', 'mod_time', 'time']);
       out.add(DmConversation(
         uid: uid,
         name: name,
         avatar: avatar,
         preview: _str(last, const ['text', 'content', 'last_message']),
-        timeMs: timeMs > 0 ? timeMs : _timeMs(item, const ['created_at', 'updated_at', 'time']),
+        timeMs: timeMs > 0 ? timeMs : _timeMs(item, const ['created_at', 'updated_at', 'mod_time', 'time']),
         unread: _int(item, const ['unread_count', 'unread', 'new_message_count']),
         conversationId: _str(item, const ['id', 'idstr', 'conversation_id']),
         isGroup: isGroup,

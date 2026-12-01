@@ -31,9 +31,143 @@ pub async fn refresh_xsrf(client: &WebClient) -> WebResult<()> {
     let response = client
         .get_raw(WEIBO_BASE, WEIBO_BASE)
         .await?;
-    // Body is irrelevant, the cookie jar already absorbed Set-Cookie.
     let _ = response;
     Ok(())
+}
+
+/// Extracts `(uid, screen_name, avatar)` from authenticated `weibo.com`, `m.weibo.cn`, or
+/// `weibo.cn` HTML payloads (`window.$CONFIG`, `$CONFIG['uid']`, or profile links).
+pub(crate) fn extract_user_from_weibo_html(html: &str) -> (String, String, String) {
+    if html.is_empty()
+        || html.contains("passport.weibo.com/visitor")
+        || html.contains("visitor/visitor")
+    {
+        return (String::new(), String::new(), String::new());
+    }
+
+    // 1. JSON block: window.$CONFIG = {...}
+    if let Some(cfg_pos) = html.find("$CONFIG") {
+        let slice = &html[cfg_pos..];
+        if let Some(eq_pos) = slice.find('=') {
+            let after_eq = slice[eq_pos + 1..].trim_start();
+            if after_eq.starts_with('{') {
+                if let Some(end_brace) = find_matching_json_object_end(after_eq) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&after_eq[..=end_brace]) {
+                        let uid = val
+                            .get("uid")
+                            .or_else(|| val.pointer("/user/idstr"))
+                            .or_else(|| val.pointer("/user/id"))
+                            .map(json_val_to_id)
+                            .unwrap_or_default();
+                        let nick = val
+                            .pointer("/user/screen_name")
+                            .or_else(|| val.get("nick"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let avatar = val
+                            .pointer("/user/avatar_hd")
+                            .or_else(|| val.pointer("/user/avatar_large"))
+                            .or_else(|| val.pointer("/user/profile_image_url"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        if is_valid_numeric_uid(&uid) {
+                            return (uid, nick, avatar);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Quoted keys inside inline config scripts ($CONFIG['uid']='...' or "uid":"..." or uid: '...')
+    for pat in [
+        "\"uid\":\"",
+        "\"uid\": \"",
+        "\"uid\":",
+        "$CONFIG['uid']='",
+        "$CONFIG['uid'] = '",
+        "$CONFIG[\"uid\"]=\"",
+        "uid: '",
+        "uid:'",
+    ] {
+        if let Some(uid) = extract_digits_after_pattern(html, pat) {
+            if is_valid_numeric_uid(&uid) {
+                return (uid, String::new(), String::new());
+            }
+        }
+    }
+
+    // 3. Mobile basic site weibo.cn links like href="/1234567890/profile" or href="/u/1234567890"
+    for pat in ["href=\"/u/", "href=\"/", "uid="] {
+        if let Some(pos) = html.find(pat) {
+            let rest = &html[pos + pat.len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if is_valid_numeric_uid(&digits) {
+                return (digits, String::new(), String::new());
+            }
+        }
+    }
+
+    (String::new(), String::new(), String::new())
+}
+
+fn is_valid_numeric_uid(s: &str) -> bool {
+    let t = s.trim();
+    t.len() >= 5 && t != "0" && t.chars().all(|c| c.is_ascii_digit())
+}
+
+fn json_val_to_id(v: &Value) -> String {
+    v.as_str()
+        .map(str::to_string)
+        .or_else(|| v.as_i64().map(|n| n.to_string()))
+        .or_else(|| v.as_u64().map(|n| n.to_string()))
+        .unwrap_or_default()
+}
+
+fn extract_digits_after_pattern(haystack: &str, pattern: &str) -> Option<String> {
+    let mut start = 0;
+    while let Some(idx) = haystack[start..].find(pattern) {
+        let mut cur = &haystack[start + idx + pattern.len()..];
+        cur = cur.trim_start_matches(|c: char| c == ' ' || c == '"' || c == '\'');
+        let digits: String = cur.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if is_valid_numeric_uid(&digits) {
+            return Some(digits);
+        }
+        start += idx + pattern.len();
+    }
+    None
+}
+
+fn find_matching_json_object_end(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, ch) in s.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Creates an anonymous ("visitor") session so the app can browse public
@@ -104,8 +238,8 @@ fn js_random() -> String {
 }
 
 /// Resolves the account behind the current cookie jar.
-/// Checks `m.weibo.cn/api/config` first and falls back to `weibo.com/ajax/profile/info`
-/// so both mobile-web and desktop `weibo.com` cookies verify cleanly.
+/// Checks `m.weibo.cn/api/config`, `weibo.com/` (`$CONFIG`), and `weibo.cn/` so both
+/// mobile-web and desktop `weibo.com` cookies resolve UID + profile cleanly.
 pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
     let mut uid = String::new();
     let mut screen_name = String::new();
@@ -119,73 +253,69 @@ pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
         if login {
             uid = config
                 .pointer("/data/uid")
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_string)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                        .or_else(|| v.as_u64().map(|n| n.to_string()))
-                        .unwrap_or_default()
-                })
+                .map(json_val_to_id)
                 .unwrap_or_default();
         }
     }
 
     if uid.is_empty() {
-        if client.cookie_value("XSRF-TOKEN").is_none() {
-            let _ = refresh_xsrf(client).await;
-        }
-        if let Ok(info) = client
-            .get(&format!("{WEIBO_BASE}/ajax/profile/info"), WEIBO_BASE)
-            .await
-        {
-            if let Some(user) = info.pointer("/data/user") {
-                uid = user
-                    .get("idstr")
-                    .or_else(|| user.get("id"))
-                    .map(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .or_else(|| v.as_i64().map(|n| n.to_string()))
-                            .or_else(|| v.as_u64().map(|n| n.to_string()))
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-                screen_name = user
-                    .get("screen_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                avatar = user
-                    .get("avatar_hd")
-                    .or_else(|| user.get("avatar_large"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
+        if let Ok(html) = client.get_raw(WEIBO_BASE, WEIBO_BASE).await {
+            let (u, n, a) = extract_user_from_weibo_html(&html);
+            if !u.is_empty() {
+                uid = u;
+                if screen_name.is_empty() {
+                    screen_name = n;
+                }
+                if avatar.is_empty() {
+                    avatar = a;
+                }
             }
         }
     }
 
     if uid.is_empty() {
-        if let Ok(my) = client
-            .get(
-                &format!("{WEIBO_BASE}/ajax/statuses/mymblog?uid=0&page=1"),
-                WEIBO_BASE,
-            )
-            .await
-        {
-            if let Some(id_val) = my.pointer("/data/uid") {
-                uid = id_val
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| id_val.as_i64().map(|n| n.to_string()))
-                    .or_else(|| id_val.as_u64().map(|n| n.to_string()))
-                    .unwrap_or_default();
+        if let Ok(html) = client.get_raw("https://weibo.cn/", "https://weibo.cn/").await {
+            let (u, n, a) = extract_user_from_weibo_html(&html);
+            if !u.is_empty() {
+                uid = u;
+                if screen_name.is_empty() {
+                    screen_name = n;
+                }
+                if avatar.is_empty() {
+                    avatar = a;
+                }
             }
         }
     }
 
     if uid.is_empty() {
         return Err(WebError::unauthenticated());
+    }
+
+    if screen_name.is_empty() || avatar.is_empty() {
+        if let Ok(info) = client
+            .get(&format!("{WEIBO_BASE}/ajax/profile/info?uid={uid}"), WEIBO_BASE)
+            .await
+        {
+            if let Some(user) = info.pointer("/data/user") {
+                if screen_name.is_empty() {
+                    screen_name = user
+                        .get("screen_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+                if avatar.is_empty() {
+                    avatar = user
+                        .get("avatar_hd")
+                        .or_else(|| user.get("avatar_large"))
+                        .or_else(|| user.get("profile_image_url"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+            }
+        }
     }
 
     let mut account = Account {
@@ -501,11 +631,25 @@ pub async fn unread_hint(client: &WebClient) -> WebResult<String> {
 // ---------------------------------------------------------------------------
 
 pub async fn dm_conversations(client: &WebClient, count: u32) -> WebResult<String> {
-    let url = format!(
-        "{API_BASE}/webim/2/direct_messages/conversation.json?count={count}&convert_emoji=1"
-    );
-    let value = client.get(&url, &format!("{API_BASE}/chat")).await?;
-    Ok(value.to_string())
+    let mut last_err: Option<WebError> = None;
+    for url in [
+        format!(
+            "{API_BASE}/webim/2/direct_messages/contacts.json?count={count}&add_virtual_user=3,4&is_include_group=1&my_group=1&source=209678993"
+        ),
+        format!(
+            "{API_BASE}/webim/2/direct_messages/user_list.json?count={count}&source=209678993"
+        ),
+    ] {
+        match client.get(&url, &format!("{API_BASE}/chat")).await {
+            Ok(v) => return Ok(v.to_string()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let m_url = format!("{M_BASE}/api/chat/list?count={count}&page=1");
+    match client.get(&m_url, M_BASE).await {
+        Ok(v) => Ok(v.to_string()),
+        Err(e) => Err(last_err.unwrap_or(e)),
+    }
 }
 
 pub async fn dm_history(
