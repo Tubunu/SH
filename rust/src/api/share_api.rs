@@ -363,8 +363,52 @@ impl CoreEngine {
         cleaned.contains("SUB=").then_some(cleaned)
     }
 
+    fn persist_active_web_cookie(&self, updated_cookie: &str) {
+        if updated_cookie.is_empty() || !updated_cookie.contains("SUB=") {
+            return;
+        }
+        let Ok(Some(mut user)) = self.active_user() else {
+            return;
+        };
+        if user.cookie.as_deref() == Some(updated_cookie) {
+            return;
+        }
+        user.cookie = Some(updated_cookie.to_string());
+        if UserDao::new(&self.db).insert_or_replace(&user).is_ok() {
+            let _ = self.restore_session_into_client();
+        }
+    }
+
+    async fn refresh_weibo_xsrf_with_cookie(&self, cookie: &str) -> String {
+        let mut current = cookie.to_string();
+        for url in [
+            "https://weibo.com/ajax/statuses/config",
+            "https://weibo.com/",
+        ] {
+            if let Ok(resp) = self
+                .web_http
+                .get(url)
+                .header("Cookie", &current)
+                .header("Referer", "https://weibo.com/")
+                .header("User-Agent", WEB_BROWSER_UA)
+                .send()
+                .await
+            {
+                let next = absorb_set_cookie_into_string(&current, resp.headers());
+                if next != current {
+                    current = next;
+                }
+                if extract_cookie_pair(&current, "XSRF-TOKEN").is_some() {
+                    break;
+                }
+            }
+        }
+        current
+    }
+
     /// Executes an authenticated `GET` or `POST` against `weibo.com` or `api.weibo.com` using
-    /// the sanitized `USER.COOKIE`. Rejects immediately if no `SUB=` cookie is present.
+    /// the sanitized `USER.COOKIE`. Rejects immediately if no `SUB=` cookie is present, and
+    /// refreshes `XSRF-TOKEN` automatically if missing or expired.
     async fn web_request(
         &self,
         method: &str,
@@ -373,7 +417,7 @@ impl CoreEngine {
         form: Option<&[(&str, String)]>,
         referer: &str,
     ) -> Result<Value, String> {
-        let cookie = self
+        let mut cookie = self
             .clean_active_web_cookie()
             .ok_or_else(|| "当前账号仅完成移动端授权，暂无网页版 SUB Cookie".to_string())?;
 
@@ -383,47 +427,125 @@ impl CoreEngine {
             let trimmed = path_or_url.trim_start_matches('/');
             format!("https://weibo.com/{trimmed}")
         };
+        let is_weibo_com = url.contains("://weibo.com/");
 
-        let mut req = match method {
-            "POST" => self.web_http.post(&url),
-            _ => self.web_http.get(&url),
-        }
-        .query(query)
-        .header("Cookie", &cookie)
-        .header("Referer", referer)
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("User-Agent", WEB_BROWSER_UA);
-
-        if let Some(xsrf) = extract_cookie_pair(&cookie, "XSRF-TOKEN") {
-            req = req.header("X-XSRF-TOKEN", xsrf);
-        }
-        if let Some(f) = form {
-            req = req.form(f);
+        if is_weibo_com && extract_cookie_pair(&cookie, "XSRF-TOKEN").is_none() {
+            let refreshed = self.refresh_weibo_xsrf_with_cookie(&cookie).await;
+            if refreshed != cookie {
+                cookie = refreshed;
+                self.persist_active_web_cookie(&cookie);
+            }
         }
 
-        let resp = req.send().await.map_err(|e| format!("Web request failed: {e}"))?;
+        for attempt in 0..=1 {
+            let mut req = match method {
+                "POST" => self.web_http.post(&url),
+                _ => self.web_http.get(&url),
+            }
+            .query(query)
+            .header("Cookie", &cookie)
+            .header("Referer", referer)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("User-Agent", WEB_BROWSER_UA);
+
+            if let Some(xsrf) = extract_cookie_pair(&cookie, "XSRF-TOKEN") {
+                req = req.header("X-XSRF-TOKEN", xsrf);
+            }
+            if let Some(f) = form {
+                req = req.form(f);
+            }
+
+            let resp = req.send().await.map_err(|e| format!("Web request failed: {e}"))?;
+            let absorbed = absorb_set_cookie_into_string(&cookie, resp.headers());
+            if absorbed != cookie {
+                cookie = absorbed;
+                self.persist_active_web_cookie(&cookie);
+            }
+            let status = resp.status().as_u16();
+            let text = resp.text().await.map_err(|e| e.to_string())?;
+
+            let needs_retry = attempt == 0
+                && is_weibo_com
+                && (status == 401
+                    || status == 403
+                    || status == 418
+                    || text.trim_start().starts_with('<'));
+            if needs_retry {
+                let refreshed = self.refresh_weibo_xsrf_with_cookie(&cookie).await;
+                if refreshed != cookie {
+                    cookie = refreshed;
+                    self.persist_active_web_cookie(&cookie);
+                    continue;
+                }
+            }
+
+            if status >= 400 {
+                return Err(format!("weibo.com HTTP {status}: {text}"));
+            }
+            if text.trim_start().starts_with('<') {
+                return Err("登录状态已失效，请重新登录".to_string());
+            }
+            let val: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("Invalid weibo JSON ({e})"))?;
+            if let Some(err) = val.get("error").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                return Err(format!("微博接口错误：{err}"));
+            }
+            if let Some(ok) = val.get("ok").and_then(|v| v.as_i64()) {
+                if ok == 0 {
+                    let msg = val
+                        .get("msg")
+                        .or_else(|| val.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("请求失败");
+                    return Err(msg.to_string());
+                }
+            }
+            return Ok(val);
+        }
+        Err("登录状态已失效，请重新登录".to_string())
+    }
+
+    async fn m_weibo_get(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Value, String> {
+        let cookie = self
+            .clean_active_web_cookie()
+            .ok_or_else(|| "当前账号暂无有效 SUB Cookie".to_string())?;
+        let url = format!("https://m.weibo.cn/{}", path.trim_start_matches('/'));
+        let resp = self
+            .web_http
+            .get(&url)
+            .query(query)
+            .header("Cookie", &cookie)
+            .header("Referer", "https://m.weibo.cn/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("MWeibo-Pwa", "1")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+            )
+            .send()
+            .await
+            .map_err(|e| format!("m.weibo.cn request failed: {e}"))?;
         let status = resp.status().as_u16();
         let text = resp.text().await.map_err(|e| e.to_string())?;
-        if status >= 400 {
-            return Err(format!("weibo.com HTTP {status}: {text}"));
-        }
-        if text.trim_start().starts_with('<') {
+        if status == 401 || status == 403 || text.trim_start().starts_with('<') {
             return Err("登录状态已失效，请重新登录".to_string());
         }
-        let val: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("Invalid weibo JSON ({e})"))?;
-        if let Some(err) = val.get("error").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            return Err(format!("微博接口错误：{err}"));
+        if status >= 400 {
+            return Err(format!("m.weibo.cn HTTP {status}: {text}"));
         }
-        if let Some(ok) = val.get("ok").and_then(|v| v.as_i64()) {
-            if ok == 0 {
-                let msg = val
-                    .get("msg")
-                    .or_else(|| val.get("message"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("请求失败");
-                return Err(msg.to_string());
-            }
+        let val: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("Invalid m.weibo JSON ({e})"))?;
+        if val.get("ok").and_then(|v| v.as_i64()) == Some(0) {
+            let msg = val
+                .get("msg")
+                .or_else(|| val.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("请求失败");
+            return Err(msg.to_string());
         }
         Ok(val)
     }
@@ -735,34 +857,46 @@ pub async fn import_cookie_account(
     name_hint: Option<String>,
 ) -> Result<AccountSummary, String> {
     let engine = core()?;
-    let trimmed = cookie.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("Cookie cannot be empty".to_string());
+    let mut cleaned = normalize_cookie_value(&Value::String(cookie.trim().to_string()))
+        .ok_or_else(|| "Cookie 格式无法识别，请确认包含 SUB= 字段".to_string())?;
+    if !cleaned.contains("SUB=") {
+        return Err("Cookie 缺少 SUB= 登录凭证，请重新提取或粘贴".to_string());
+    }
+
+    if extract_cookie_pair(&cleaned, "XSRF-TOKEN").is_none() {
+        cleaned = engine.refresh_weibo_xsrf_with_cookie(&cleaned).await;
     }
 
     let mut req = engine
         .web_http
         .get("https://weibo.com/ajax/profile/info")
-        .header("Cookie", &trimmed)
+        .header("Cookie", &cleaned)
         .header("Referer", "https://weibo.com/")
         .header("X-Requested-With", "XMLHttpRequest")
         .header("User-Agent", WEB_BROWSER_UA);
-    if let Some(xsrf) = extract_cookie_pair(&trimmed, "XSRF-TOKEN") {
+    if let Some(xsrf) = extract_cookie_pair(&cleaned, "XSRF-TOKEN") {
         req = req.header("X-XSRF-TOKEN", xsrf);
     }
 
-    let mut fetched_uid = uid_hint.unwrap_or_default();
-    let mut screen_name = name_hint.unwrap_or_default();
+    let mut verified_by_api = false;
+    let mut fetched_uid = String::new();
+    let mut screen_name = String::new();
     let mut avatar = String::new();
     let mut cover = String::new();
     let mut gender = String::new();
     let mut sign = String::new();
 
     if let Ok(resp) = req.send().await {
+        cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
         if let Ok(val) = resp.json::<Value>().await {
             if let Some(u) = val.pointer("/data/user") {
-                if fetched_uid.is_empty() {
-                    fetched_uid = u.get("idstr").or_else(|| u.get("id")).map(json_id_to_string).unwrap_or_default();
+                fetched_uid = u
+                    .get("idstr")
+                    .or_else(|| u.get("id"))
+                    .map(json_id_to_string)
+                    .unwrap_or_default();
+                if !fetched_uid.is_empty() {
+                    verified_by_api = true;
                 }
                 if let Some(n) = u.get("screen_name").and_then(|v| v.as_str()) {
                     screen_name = n.to_string();
@@ -793,26 +927,103 @@ pub async fn import_cookie_account(
     }
 
     if fetched_uid.is_empty() {
-        // Attempt extracting UID from Web config endpoint when custom=0 profile fails
+        // Attempt extracting UID from Web mymblog endpoint when profile/info lacks user payload.
         if let Ok(resp) = engine
             .web_http
             .get("https://weibo.com/ajax/statuses/mymblog?uid=0&page=1")
-            .header("Cookie", &trimmed)
+            .header("Cookie", &cleaned)
             .header("Referer", "https://weibo.com/")
             .header("User-Agent", WEB_BROWSER_UA)
             .send()
             .await
         {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
             if let Ok(v) = resp.json::<Value>().await {
                 if let Some(id_val) = v.pointer("/data/uid") {
                     fetched_uid = json_id_to_string(id_val);
+                    if !fetched_uid.is_empty() {
+                        verified_by_api = true;
+                    }
                 }
             }
         }
     }
 
     if fetched_uid.is_empty() {
-        return Err("Unable to verify Weibo UID from provided cookie; make sure SUB= is present and valid".to_string());
+        // Fallback: verify via m.weibo.cn/api/config for mobile-web cookies.
+        if let Ok(resp) = engine
+            .web_http
+            .get("https://m.weibo.cn/api/config")
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://m.weibo.cn/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("MWeibo-Pwa", "1")
+            .send()
+            .await
+        {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
+            if let Ok(v) = resp.json::<Value>().await {
+                let logged_in = v
+                    .pointer("/data/login")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                if logged_in {
+                    if let Some(id_val) = v.pointer("/data/uid") {
+                        fetched_uid = json_id_to_string(id_val);
+                        if !fetched_uid.is_empty() {
+                            verified_by_api = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if fetched_uid.is_empty() {
+        if let Some(hint) = uid_hint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            fetched_uid = hint.to_string();
+        }
+    }
+    if screen_name.is_empty() {
+        if let Some(hint) = name_hint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            screen_name = hint.to_string();
+        }
+    }
+
+    if fetched_uid.is_empty() || (!verified_by_api && uid_hint.as_deref().is_none_or(str::is_empty)) {
+        return Err("Cookie 校验未通过：SUB 已失效或未包含有效登录态，请重新获取".to_string());
+    }
+
+    if (screen_name.is_empty() || avatar.is_empty()) && !fetched_uid.is_empty() {
+        if let Ok(resp) = engine
+            .web_http
+            .get("https://m.weibo.cn/api/container/getIndex")
+            .query(&[("type", "uid"), ("value", fetched_uid.as_str())])
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://m.weibo.cn/")
+            .send()
+            .await
+        {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some(u) = v.pointer("/data/userInfo") {
+                    if screen_name.is_empty() {
+                        screen_name = u
+                            .get("screen_name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                    }
+                    if avatar.is_empty() {
+                        avatar = u
+                            .get("avatar_hd")
+                            .or_else(|| u.get("profile_image_url"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                    }
+                }
+            }
+        }
     }
 
     let dao = UserDao::new(&engine.db);
@@ -822,7 +1033,7 @@ pub async fn import_cookie_account(
         parent_type: 1,
         ..Default::default()
     });
-    entity.cookie = Some(trimmed);
+    entity.cookie = Some(cleaned);
     if !screen_name.is_empty() {
         entity.name = Some(screen_name);
     }
@@ -1098,7 +1309,7 @@ pub async fn friends_timeline_dual(
                 )
                 .await
         } else {
-            engine
+            let primary = engine
                 .web_ajax_get(
                     "ajax/feed/friendstimeline",
                     &[
@@ -1108,7 +1319,45 @@ pub async fn friends_timeline_dual(
                         ("max_id", max_id.clone().unwrap_or_default()),
                     ],
                 )
-                .await
+                .await;
+            match primary {
+                Ok(wv) if !statuses_empty(&wv) => Ok(wv),
+                primary_other => {
+                    let unread = engine
+                        .web_ajax_get(
+                            "ajax/feed/unreadfriendstimeline",
+                            &[
+                                ("refresh", "0".to_string()),
+                                ("count", count.to_string()),
+                                ("max_id", max_id.clone().unwrap_or_default()),
+                            ],
+                        )
+                        .await;
+                    match unread {
+                        Ok(uv) if !statuses_empty(&uv) => Ok(uv),
+                        unread_other => {
+                            let mut m_query = vec![("version", "v4".to_string())];
+                            if let Some(mid) = max_id
+                                .as_deref()
+                                .filter(|s| !s.is_empty() && *s != "0")
+                            {
+                                m_query.push(("max_id", mid.to_string()));
+                            }
+                            match engine.m_weibo_get("feed/friends", &m_query).await {
+                                Ok(mv) => {
+                                    let norm = normalize_m_feed_response(mv);
+                                    if !statuses_empty(&norm) {
+                                        Ok(norm)
+                                    } else {
+                                        primary_other.or(unread_other).or(Ok(norm))
+                                    }
+                                }
+                                Err(me) => primary_other.or(unread_other).or(Err(me)),
+                            }
+                        }
+                    }
+                }
+            }
         };
         match web_res {
             Ok(wv) if !statuses_empty(&wv) => val_opt = Some(wv),
@@ -2214,8 +2463,11 @@ pub async fn groups_dual() -> Result<String, String> {
             }
         }
     }
-    let val = engine.web_ajax_get("ajax/feed/allGroups", &[]).await?;
-    serde_json::to_string(&val).map_err(|e| e.to_string())
+    match engine.web_ajax_get("ajax/feed/allGroups", &[]).await {
+        Ok(val) => serde_json::to_string(&val).map_err(|e| e.to_string()),
+        Err(_) if engine.clean_active_web_cookie().is_some() => Ok(r#"{"lists":[]}"#.to_string()),
+        Err(e) => Err(e),
+    }
 }
 
 /// 主页内搜索某人的微博 —— 优先走原版 Share `/2/searchall` (`containerid=100303type=401&q=...&t=0`, `container_ext=profile_uid:...`)，
@@ -3499,6 +3751,10 @@ fn statuses_empty(val: &Value) -> bool {
         .get("statuses")
         .and_then(|v| v.as_array())
         .is_some_and(|a| !a.is_empty());
+    let has_data_statuses = val
+        .pointer("/data/statuses")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
     let has_cards = val
         .get("cards")
         .and_then(|v| v.as_array())
@@ -3507,7 +3763,7 @@ fn statuses_empty(val: &Value) -> bool {
         .pointer("/data/list")
         .and_then(|v| v.as_array())
         .is_some_and(|a| !a.is_empty());
-    !(has_statuses || has_cards || has_data_list)
+    !(has_statuses || has_data_statuses || has_cards || has_data_list)
 }
 
 fn comments_empty(val: &Value) -> bool {
@@ -3788,6 +4044,68 @@ fn extract_cookie_pair(cookie: &str, name: &str) -> Option<String> {
     None
 }
 
+fn absorb_set_cookie_into_string(existing: &str, headers: &reqwest::header::HeaderMap) -> String {
+    let mut jar: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(clean) = normalize_cookie_value(&Value::String(existing.to_string())) {
+        for part in clean.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                let (k, v) = (k.trim(), v.trim());
+                if !k.is_empty() && !v.is_empty() {
+                    jar.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+    for value in headers.get_all("set-cookie").iter() {
+        let Ok(raw) = value.to_str() else { continue };
+        let mut segments = raw.split(';');
+        let Some(first) = segments.next() else { continue };
+        let Some((k, v)) = first.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() || crate::web::cookies::is_cookie_attribute(k) {
+            continue;
+        }
+        let expired = segments.any(|attr| {
+            let a = attr.trim().to_ascii_lowercase();
+            a == "max-age=0"
+                || a.starts_with("expires=thu, 01 jan 1970")
+                || a.starts_with("expires=thu, 1 jan 1970")
+        });
+        if expired {
+            if k != "SUB" {
+                jar.remove(k);
+            }
+        } else {
+            jar.insert(k.to_string(), v.to_string());
+        }
+    }
+    jar.into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn normalize_m_feed_response(val: Value) -> Value {
+    let Some(data) = val.get("data").and_then(|d| d.as_object()) else {
+        return val;
+    };
+    let Some(statuses) = data.get("statuses").and_then(|s| s.as_array()) else {
+        return val;
+    };
+    let mut out = json!({
+        "statuses": statuses,
+        "hasmore": !statuses.is_empty(),
+    });
+    if let Some(nc) = data.get("next_cursor") {
+        let cursor = json_id_to_string(nc);
+        if !cursor.is_empty() && cursor != "0" {
+            out["next_cursor"] = json!(cursor);
+            out["max_id"] = out["next_cursor"].clone();
+        }
+    }
+    out
+}
+
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -3991,5 +4309,38 @@ mod tests {
         assert!(!likers_empty(&serde_json::json!({
             "data": {"data": [{"user": {"id": 222, "screen_name": "Liker"}}]}
         })));
+    }
+
+    #[test]
+    fn test_absorb_set_cookie_preserves_sub_and_updates_xsrf() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append(
+            "set-cookie",
+            "XSRF-TOKEN=fresh_token_123; Path=/; SameSite=Lax".parse().unwrap(),
+        );
+        headers.append(
+            "set-cookie",
+            "SUB=deleted; expires=Thu, 01 Jan 1970 00:00:00 GMT".parse().unwrap(),
+        );
+        let merged = absorb_set_cookie_into_string("SUB=real_sub; XSRF-TOKEN=old", &headers);
+        assert!(merged.contains("SUB=real_sub"));
+        assert!(merged.contains("XSRF-TOKEN=fresh_token_123"));
+        assert!(!merged.contains("XSRF-TOKEN=old"));
+    }
+
+    #[test]
+    fn test_normalize_m_feed_response_promotes_data_statuses() {
+        let raw = serde_json::json!({
+            "ok": 1,
+            "data": {
+                "statuses": [{"id": 501, "text": "m-weibo-post"}],
+                "next_cursor": 500
+            }
+        });
+        let norm = normalize_m_feed_response(raw);
+        assert!(!statuses_empty(&norm));
+        assert_eq!(norm["statuses"][0]["text"], "m-weibo-post");
+        assert_eq!(norm["max_id"], "500");
+        assert_eq!(norm["hasmore"], true);
     }
 }

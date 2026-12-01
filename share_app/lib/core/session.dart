@@ -214,33 +214,66 @@ class SessionNotifier extends StateNotifier<SessionState> {
 
   Future<bool> loginWithCookie(String cookie) async {
     state = state.copyWith(loading: true, clearError: true);
+    final normalized = _extractCookieHeader(cookie) ?? cookie.trim();
+    if (normalized.isEmpty || !normalized.contains('SUB=')) {
+      state = state.copyWith(loading: false, error: 'Cookie 中未找到有效的 SUB= 字段');
+      return false;
+    }
     try {
-      final account = await WeiboApi.instance.loginWithCookie(cookie);
+      final account = await WeiboApi.instance.loginWithCookie(normalized);
+      var resolvedAccount = account;
       try {
-        await ShareCore.instance.importCookie(
-          cookie,
+        final sqlAccount = await ShareCore.instance.importCookie(
+          normalized,
           uidHint: account.uid,
           nameHint: account.screenName,
         );
+        final refreshedCookie =
+            await ShareCore.instance.getActiveWebCookie().catchError((_) => null);
+        if (refreshedCookie != null && refreshedCookie.isNotEmpty) {
+          resolvedAccount = await WeiboApi.instance
+              .syncAccountCookie(
+                uid: sqlAccount.uid.isNotEmpty ? sqlAccount.uid : account.uid,
+                screenName: sqlAccount.name.isNotEmpty
+                    ? sqlAccount.name
+                    : account.screenName,
+                avatar: sqlAccount.avatar.isNotEmpty
+                    ? sqlAccount.avatar
+                    : account.avatar,
+                cookie: refreshedCookie,
+              )
+              .catchError((_) => account);
+        }
       } catch (_) {}
-      state = SessionState(account: account, loading: false);
+      state = SessionState(account: resolvedAccount, loading: false);
       return true;
     } catch (e) {
       try {
-        final sqlAccount = await ShareCore.instance.importCookie(cookie);
-        state = SessionState(
-          account: SessionAccount(
-            uid: sqlAccount.uid,
-            screenName: sqlAccount.name.isEmpty ? sqlAccount.uid : sqlAccount.name,
-            avatar: sqlAccount.avatar,
-            isGuest: false,
-            active: true,
-          ),
-          loading: false,
-        );
+        final sqlAccount = await ShareCore.instance.importCookie(normalized);
+        final activeCookie =
+            await ShareCore.instance.getActiveWebCookie().catchError((_) => null);
+        final displayName =
+            sqlAccount.name.isEmpty ? sqlAccount.uid : sqlAccount.name;
+        final synced = await WeiboApi.instance
+            .syncAccountCookie(
+              uid: sqlAccount.uid,
+              screenName: displayName,
+              avatar: sqlAccount.avatar,
+              cookie: activeCookie ?? normalized,
+            )
+            .catchError(
+              (_) => SessionAccount(
+                uid: sqlAccount.uid,
+                screenName: displayName,
+                avatar: sqlAccount.avatar,
+                isGuest: false,
+                active: true,
+              ),
+            );
+        state = SessionState(account: synced, loading: false);
         return true;
-      } catch (_) {
-        state = state.copyWith(loading: false, error: _humanize(e));
+      } catch (sqlErr) {
+        state = state.copyWith(loading: false, error: _humanize(sqlErr));
         return false;
       }
     }
@@ -286,6 +319,7 @@ class SessionNotifier extends StateNotifier<SessionState> {
 
   Future<void> logout() async {
     await ShareCore.instance.logoutCurrent().catchError((_) => null);
+    await ShareCore.instance.clearNativeWebCookies().catchError((_) => false);
     await WeiboApi.instance.logout().catchError((_) {});
     state = const SessionState();
   }

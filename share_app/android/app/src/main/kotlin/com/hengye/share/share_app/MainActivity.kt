@@ -22,19 +22,23 @@ class MainActivity : FlutterActivity() {
                     val cm = CookieManager.getInstance()
                     cm.flush()
                     val merged = linkedMapOf<String, String>()
+                    // Lower-priority Sina/mobile hosts come first so .weibo.com overwrites
+                    // any guest/stale SUB or X-XSRF-TOKEN at the end.
                     val targets = buildList {
-                        if (!url.isNullOrBlank()) add(url)
                         if (allDomains) {
                             addAll(
                                 listOf(
-                                    "https://weibo.com",
-                                    "https://m.weibo.cn",
-                                    "https://api.weibo.cn",
-                                    "https://passport.weibo.cn",
+                                    "https://sina.com.cn",
                                     "https://login.sina.com.cn",
+                                    "https://passport.weibo.cn",
+                                    "https://passport.weibo.com",
+                                    "https://api.weibo.cn",
+                                    "https://m.weibo.cn",
+                                    "https://weibo.com",
                                 ),
                             )
                         }
+                        if (!url.isNullOrBlank()) add(url)
                     }
                     for (target in targets) {
                         val raw = cm.getCookie(target) ?: continue

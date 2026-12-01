@@ -17,6 +17,7 @@ import '../app_theme.dart';
 import '../common/share_actions.dart';
 import '../common/status_action_sheet.dart';
 import '../detail/status_detail_page.dart';
+import '../login/login_page.dart';
 import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
 import '../search/search_page.dart';
@@ -735,8 +736,10 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       unawaited(_saveCacheSnapshot(offsetOverride: scrollToTopAfter ? 0.0 : null));
     } catch (e) {
       if (!mounted) return;
-      // Only degrade to hot feed if primary load produced nothing and user wasn't explicitly refreshing an active cached feed.
-      if (_loggedIn && _items.isEmpty) {
+      final msg = _humanize(e);
+      final isAuthFailure = _isAuthFailureMessage(msg);
+      // Only fall back to public hot feed on non-auth transient errors while empty.
+      if (_loggedIn && _items.isEmpty && !isAuthFailure) {
         try {
           final page = await WeiboApi.instance
               .hotTimeline(count: ref.read(settingsProvider).feedPageSize);
@@ -756,11 +759,19 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       }
       setState(() {
         _loading = false;
-        if (_items.isEmpty) _error = _humanize(e);
+        if (_items.isEmpty) _error = msg;
       });
-      if (_items.isNotEmpty) _toast(_humanize(e));
+      if (_items.isNotEmpty) _toast(msg);
     }
   }
+
+  bool _isAuthFailureMessage(String msg) =>
+      msg.contains('登录状态已失效') ||
+      msg.contains('未登录') ||
+      msg.contains('请重新登录') ||
+      msg.contains('暂无网页版 SUB Cookie') ||
+      msg.contains('HTTP 401') ||
+      msg.contains('HTTP 403');
 
   Future<void> _loadMore() async {
     if (_loadingMore || !_hasMore || _loading) return;
@@ -1059,7 +1070,15 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     if (_error != null && _items.isEmpty) {
-      return _ErrorView(message: _error!, onRetry: _loadFirst);
+      return _ErrorView(
+        message: _error!,
+        onRetry: _loadFirst,
+        onRelogin: _isAuthFailureMessage(_error!)
+            ? () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const LoginPage()),
+                )
+            : null,
+      );
     }
     if (_items.isEmpty) {
       return Center(
@@ -1241,8 +1260,13 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 class _ErrorView extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
+  final VoidCallback? onRelogin;
 
-  const _ErrorView({required this.message, required this.onRetry});
+  const _ErrorView({
+    required this.message,
+    required this.onRetry,
+    this.onRelogin,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1260,7 +1284,14 @@ class _ErrorView extends StatelessWidget {
               style: TextStyle(fontSize: 13, color: ShareColors.textSecondary),
             ),
             const SizedBox(height: 16),
-            OutlinedButton(onPressed: onRetry, child: const Text('重试')),
+            Wrap(
+              spacing: 10,
+              children: [
+                OutlinedButton(onPressed: onRetry, child: const Text('重试')),
+                if (onRelogin != null)
+                  FilledButton(onPressed: onRelogin, child: const Text('重新登录')),
+              ],
+            ),
           ],
         ),
       ),

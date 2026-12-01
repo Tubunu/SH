@@ -25,8 +25,16 @@ import WebKit
       switch call.method {
       case "getCookies":
         store.getAllCookies { cookies in
+          let domainPriority: (String) -> Int = { domain in
+            if domain.hasSuffix("weibo.com") { return 4 }
+            if domain.hasSuffix("weibo.cn") { return 3 }
+            if domain.hasSuffix("sina.com.cn") { return 2 }
+            return 1
+          }
           var merged: [String: String] = [:]
-          for cookie in cookies {
+          for cookie in cookies.sorted(by: {
+            domainPriority($0.domain.lowercased()) < domainPriority($1.domain.lowercased())
+          }) {
             let domain = cookie.domain.lowercased()
             if domain.hasSuffix("weibo.com")
               || domain.hasSuffix("weibo.cn")

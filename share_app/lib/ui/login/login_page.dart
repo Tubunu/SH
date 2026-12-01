@@ -53,6 +53,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
 
   bool _busy = false;
   bool _webViewReady = false;
+  String _currentWebUrl = _loginUrl;
   String? _hint;
 
   static const _loginUrl =
@@ -75,25 +76,47 @@ class _LoginPageState extends ConsumerState<LoginPage>
     _tabs = TabController(length: 4, vsync: this);
     try {
       _cookieManager = WebViewCookieManager();
-      _webController = WebViewController()
+      final controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colors.white)
         ..setNavigationDelegate(NavigationDelegate(
-          onPageStarted: (_) {
+          onPageStarted: (url) {
+            _currentWebUrl = url;
             if (!_webViewReady && mounted) setState(() => _webViewReady = true);
           },
-          onPageFinished: (_) => _tryCaptureWebView(silent: true),
+          onUrlChange: (change) {
+            final next = change.url;
+            if (next != null && next.isNotEmpty) {
+              _currentWebUrl = next;
+            }
+          },
+          onPageFinished: (url) {
+            _currentWebUrl = url;
+            _tryCaptureWebView(silent: true);
+          },
           onWebResourceError: (error) {
             if (mounted && error.isForMainFrame == true) {
               setState(() => _hint = '网页加载失败：${error.description}');
             }
           },
-        ))
-        ..loadRequest(Uri.parse(_loginUrl));
+        ));
+      _webController = controller;
+      unawaited(_prepareAndLoadWebLogin(controller));
     } catch (_) {
       _webController = null;
       _cookieManager = null;
     }
+  }
+
+  Future<void> _prepareAndLoadWebLogin(WebViewController controller) async {
+    // Clear stale/visitor cookies from prior sessions before starting OAuth so we
+    // don't accidentally capture an expired or anonymous SUB cookie.
+    try {
+      await _cookieManager?.clearCookies();
+    } catch (_) {}
+    await ShareCore.instance.clearNativeWebCookies().catchError((_) => false);
+    if (!mounted) return;
+    await controller.loadRequest(Uri.parse(_loginUrl));
   }
 
   @override
@@ -141,7 +164,10 @@ class _LoginPageState extends ConsumerState<LoginPage>
         jsonNullableInt(raw['error_code']);
 
     // 风控短信二次验证 (phone_list / phone / retcode)
-    if (errno == -1005 || errno == 20031 || raw['phone_list'] != null) {
+    if (errno == -1005 ||
+        errno == 20031 ||
+        raw['phone_list'] != null ||
+        raw['phone'] != null) {
       await _openSafetyVerifyDialog(u, p, raw);
       return;
     }
@@ -158,7 +184,20 @@ class _LoginPageState extends ConsumerState<LoginPage>
       return;
     }
 
-    setState(() => _hint = '${res['errmsg'] ?? '登录失败，可切换网页授权或短信登录'}');
+    // H5 风控验证链接（如滑块 / 异常登录验证）
+    final verifyUrl = '${raw['url'] ?? raw['verify_url'] ?? raw['goto'] ?? ''}'.trim();
+    if (verifyUrl.startsWith('http') && _webController != null) {
+      await _webController!.loadRequest(Uri.parse(verifyUrl));
+      _tabs.animateTo(0);
+      setState(() => _hint = '微博账号密码登录触发安全验证，请在网页完成验证后自动登录');
+      return;
+    }
+
+    final baseMsg = '${res['errmsg'] ?? '账号密码登录被微博风控拦截'}'.trim();
+    final codeSuffix = errno != null ? '（错误码 $errno）' : '';
+    setState(
+      () => _hint = '$baseMsg$codeSuffix。微博官方接口目前严格限制密码直登，建议优先使用「短信登录」或「网页授权」',
+    );
   }
 
   Future<void> _openCaptchaDialog(
@@ -395,15 +434,17 @@ class _LoginPageState extends ConsumerState<LoginPage>
       return nativeHeader;
     }
 
-    // 2. Fallback: Flutter WebViewCookieManager
+    // 2. Fallback: Flutter WebViewCookieManager (weibo.com last so its SUB/XSRF wins)
     final values = <String, String>{};
     final manager = _cookieManager;
     if (manager == null) return null;
     for (final uri in const [
-      'https://weibo.com',
+      'https://login.sina.com.cn',
+      'https://passport.weibo.cn',
       'https://passport.weibo.com',
-      'https://m.weibo.cn',
       'https://api.weibo.cn',
+      'https://m.weibo.cn',
+      'https://weibo.com',
     ]) {
       try {
         final cookies = await manager.getCookies(domain: Uri.parse(uri));
@@ -418,8 +459,21 @@ class _LoginPageState extends ConsumerState<LoginPage>
     return values.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
+  bool _isPostLoginLandingUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'weibo.com' ||
+        host == 'www.weibo.com' ||
+        host == 'm.weibo.cn' ||
+        host.endsWith('.weibo.cn') && !host.startsWith('passport.');
+  }
+
   Future<void> _tryCaptureWebView({bool silent = false}) async {
     if (_busy) return;
+    if (silent && !_isPostLoginLandingUrl(_currentWebUrl)) {
+      return;
+    }
     if (!silent) setState(() => _busy = true);
     try {
       final cookie = await _collectCookiesAllLayers();
@@ -436,7 +490,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
       if (!mounted) return;
       setState(() => _busy = false);
       if (!ok) {
-        setState(() => _hint = ref.read(sessionProvider).error ?? 'Cookie 验证失败');
+        if (!silent) {
+          setState(() => _hint = ref.read(sessionProvider).error ?? 'Cookie 验证失败');
+        }
       } else if (Navigator.of(context).canPop()) {
         Navigator.of(context).pop(true);
       }
@@ -444,7 +500,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _hint = '$e';
+        if (!silent) _hint = '$e';
       });
     }
   }
@@ -717,7 +773,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
       padding: const EdgeInsets.all(20),
       children: [
         Text(
-          '适用于浏览器或桌面抓包获取的微博 Cookie（需包含 SUB= 字段）。凭证加密保存在本地 SQLite USER 表。',
+          '支持粘贴桌面版 weibo.com 或移动版 m.weibo.cn 抓包/浏览器复制的 Cookie（需包含 SUB=，支持带 Cookie: 前缀或多行格式）。',
           style: TextStyle(fontSize: 12.5, height: 1.5, color: ShareColors.textSecondary),
         ),
         const SizedBox(height: 14),

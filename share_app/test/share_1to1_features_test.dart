@@ -3035,4 +3035,46 @@ void main() {
     expect(identical(a, b), isTrue);
     expect(a.isNotEmpty, isTrue);
   });
+
+  testWidgets('MainShell switches between 热门 and 首页 immediately without 300ms double-tap delay',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: MainShell()),
+      ),
+    );
+    await tester.pump();
+
+    // Switch from 首页 (0) -> 热门 (1)
+    await tester.tap(find.text('热门').last);
+    await tester.pump();
+    final stackOnHot = tester.widget<IndexedStack>(find.byType(IndexedStack));
+    expect(stackOnHot.index, 1);
+
+    // Switch from 热门 (1) -> 首页 (0): a single pump (zero 300ms DoubleTap timeout!)
+    // must switch immediately instead of stalling in DoubleTapGestureRecognizer.
+    await tester.tap(find.text('首页').last);
+    await tester.pump();
+    final stackBackHome = tester.widget<IndexedStack>(find.byType(IndexedStack));
+    expect(stackBackHome.index, 0);
+
+    // Off-screen tabs have TickerMode disabled to keep transitions snappy.
+    final tickerModes = stackBackHome.children.whereType<TickerMode>().toList();
+    expect(tickerModes.length, 4);
+    expect(tickerModes[0].enabled, isTrue);
+    expect(tickerModes[1].enabled, isFalse);
+  });
+
+  test('SessionNotifier.loginWithCookie validates SUB= presence before calling network',
+      () async {
+    final notifier = SessionNotifier();
+    final okEmpty = await notifier.loginWithCookie('   ');
+    expect(okEmpty, isFalse);
+    expect(notifier.state.error, contains('SUB='));
+
+    final okNoSub = await notifier.loginWithCookie('Cookie: XSRF-TOKEN=abc; path=/');
+    expect(okNoSub, isFalse);
+    expect(notifier.state.error, contains('SUB='));
+  });
 }

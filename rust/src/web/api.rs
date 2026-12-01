@@ -104,46 +104,117 @@ fn js_random() -> String {
 }
 
 /// Resolves the account behind the current cookie jar.
-/// Uses `m.weibo.cn/api/config`, which reports `data.uid` for logged-in users.
+/// Checks `m.weibo.cn/api/config` first and falls back to `weibo.com/ajax/profile/info`
+/// so both mobile-web and desktop `weibo.com` cookies verify cleanly.
 pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
-    let config = client.get(&format!("{M_BASE}/api/config"), M_BASE).await?;
-    let login = config
-        .pointer("/data/login")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let mut uid = String::new();
+    let mut screen_name = String::new();
+    let mut avatar = String::new();
 
-    if !login {
-        return Err(WebError::unauthenticated());
+    if let Ok(config) = client.get(&format!("{M_BASE}/api/config"), M_BASE).await {
+        let login = config
+            .pointer("/data/login")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if login {
+            uid = config
+                .pointer("/data/uid")
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+        }
     }
 
-    let uid = config
-        .pointer("/data/uid")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-
-    let mut account = Account {
-        uid: uid.clone(),
-        screen_name: String::new(),
-        avatar: String::new(),
-        cookie: client.cookie_items(),
-        is_guest: false,
-    };
-
-    if !uid.is_empty() {
-        if let Ok(info) = user_profile(client, &uid).await {
+    if uid.is_empty() {
+        if client.cookie_value("XSRF-TOKEN").is_none() {
+            let _ = refresh_xsrf(client).await;
+        }
+        if let Ok(info) = client
+            .get(&format!("{WEIBO_BASE}/ajax/profile/info"), WEIBO_BASE)
+            .await
+        {
             if let Some(user) = info.pointer("/data/user") {
-                account.screen_name = user
+                uid = user
+                    .get("idstr")
+                    .or_else(|| user.get("id"))
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .or_else(|| v.as_i64().map(|n| n.to_string()))
+                            .or_else(|| v.as_u64().map(|n| n.to_string()))
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                screen_name = user
                     .get("screen_name")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
-                account.avatar = user
-                    .get("avatar_large")
-                    .or_else(|| user.get("profile_image_url"))
+                avatar = user
+                    .get("avatar_hd")
+                    .or_else(|| user.get("avatar_large"))
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
+            }
+        }
+    }
+
+    if uid.is_empty() {
+        if let Ok(my) = client
+            .get(
+                &format!("{WEIBO_BASE}/ajax/statuses/mymblog?uid=0&page=1"),
+                WEIBO_BASE,
+            )
+            .await
+        {
+            if let Some(id_val) = my.pointer("/data/uid") {
+                uid = id_val
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| id_val.as_i64().map(|n| n.to_string()))
+                    .or_else(|| id_val.as_u64().map(|n| n.to_string()))
+                    .unwrap_or_default();
+            }
+        }
+    }
+
+    if uid.is_empty() {
+        return Err(WebError::unauthenticated());
+    }
+
+    let mut account = Account {
+        uid: uid.clone(),
+        screen_name,
+        avatar,
+        cookie: client.cookie_items(),
+        is_guest: false,
+    };
+
+    if account.screen_name.is_empty() || account.avatar.is_empty() {
+        if let Ok(info) = user_profile(client, &uid).await {
+            if let Some(user) = info.pointer("/data/user") {
+                if account.screen_name.is_empty() {
+                    account.screen_name = user
+                        .get("screen_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+                if account.avatar.is_empty() {
+                    account.avatar = user
+                        .get("avatar_hd")
+                        .or_else(|| user.get("avatar_large"))
+                        .or_else(|| user.get("profile_image_url"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
             }
         }
     }

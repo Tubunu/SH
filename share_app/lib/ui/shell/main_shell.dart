@@ -27,6 +27,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   bool _navVisible = true;
   bool _drawerOpen = false;
   Offset? _dragStart;
+  DateTime? _lastHomeTapAt;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _feedKey = GlobalKey<FeedPageState>();
   int _unread = 0;
@@ -250,7 +251,16 @@ class _MainShellState extends ConsumerState<MainShell> {
             }
             return false;
           },
-          child: IndexedStack(index: _index, children: _pages),
+          child: IndexedStack(
+            index: _index,
+            children: [
+              for (var i = 0; i < _pages.length; i++)
+                TickerMode(
+                  enabled: _index == i,
+                  child: RepaintBoundary(child: _pages[i]),
+                ),
+            ],
+          ),
         ),
       ),
       floatingActionButton: fab,
@@ -326,22 +336,25 @@ class _MainShellState extends ConsumerState<MainShell> {
         onTap: () {
           if (_index == index) {
             if (index == 0) {
+              final now = DateTime.now();
+              final last = _lastHomeTapAt;
               if (ref.read(settingsProvider).reselectRefresh) {
+                _lastHomeTapAt = null;
+                _feedKey.currentState?.scrollToTopAndRefresh();
+              } else if (last != null &&
+                  now.difference(last) <= const Duration(milliseconds: 300)) {
+                _lastHomeTapAt = null;
                 _feedKey.currentState?.scrollToTopAndRefresh();
               } else {
+                _lastHomeTapAt = now;
                 _feedKey.currentState?.toggleTopOrLastPosition();
               }
             }
             return;
           }
+          _lastHomeTapAt = null;
           _select(index);
         },
-        onDoubleTap: index == 0
-            ? () {
-                if (_index != 0) _select(0);
-                _feedKey.currentState?.scrollToTopAndRefresh();
-              }
-            : null,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
