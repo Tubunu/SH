@@ -13,8 +13,7 @@ import '../common/in_app_web_page.dart';
 /// Full-screen player for Weibo videos — `MediaPlayerActivity` 的等价实现。
 ///
 /// 手势对齐原版：单击显隐控件、双击播放/暂停、横滑调进度、长按 2 倍速；
-/// 右下角可选 0.5×–2× 倍速。是否自动播放跟随「自动播放视频和动图」设置
-/// （仅 Wi-Fi / 总是 / 从不）。
+/// 右下角可选 0.5×–2× 倍速，点击视频进入全屏播放器后立即自动播放。
 class VideoPage extends ConsumerStatefulWidget {
   final String url;
   final String? objectId;
@@ -292,9 +291,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         _controller = controller;
         await prev?.dispose();
         controller.addListener(_onTick);
-        if (await _shouldAutoPlay()) {
-          await controller.play();
-        }
+        await controller.play();
         if (!mounted) return;
         setState(() {
           _ready = true;
@@ -329,9 +326,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
             }
             _controller = controller;
             controller.addListener(_onTick);
-            if (await _shouldAutoPlay()) {
-              await controller.play();
-            }
+            await controller.play();
             if (!mounted) return;
             setState(() {
               _ready = true;
@@ -351,21 +346,6 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     setState(() {
       _error = lastError != null ? '视频加载失败：$lastError' : '该视频暂无可播放流';
     });
-  }
-
-  /// 自动播放视频和动图：1 仅 Wi-Fi / 2 总是 / 3 从不。
-  Future<bool> _shouldAutoPlay() async {
-    final option = ref.read(settingsProvider).choiceOf('auto_play_options');
-    if (option == 3) return false;
-    if (option == 2) return true;
-    try {
-      final results = await Connectivity().checkConnectivity();
-      return results.contains(ConnectivityResult.wifi) ||
-          results.contains(ConnectivityResult.ethernet);
-    } catch (_) {
-      // 判断不了网络类型时按「仅 Wi-Fi」从严处理，避免偷跑流量。
-      return false;
-    }
   }
 
   void _onTick() {

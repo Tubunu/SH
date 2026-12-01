@@ -192,6 +192,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   Future<void> _submit(String value, {int? tabIndex}) async {
     final query = value.trim();
     if (query.isEmpty) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final nextTab = (tabIndex ?? _tabIndex).clamp(0, _resultTabs.length - 1);
     final type = _resultTabs[nextTab].$1;
     _recordSearchHistory(query);
@@ -272,6 +273,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    final hasInitialKeyword = (widget.initialKeyword?.trim() ?? '').isNotEmpty;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -283,7 +285,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           ),
           child: TextField(
             controller: _input,
-            autofocus: true,
+            autofocus: !hasInitialKeyword,
             textInputAction: TextInputAction.search,
             onSubmitted: _submit,
             style: const TextStyle(fontSize: 14),

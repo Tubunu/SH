@@ -2938,4 +2938,39 @@ void main() {
     expect(find.textContaining('3.9.6'), findsNothing);
     expect(find.textContaining('重构'), findsNothing);
   });
+
+  testWidgets('SearchPage skips keyboard autofocus when opened from hot search initialKeyword, and keeps autofocus for blank search',
+      (tester) async {
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: SearchPage(
+            key: ValueKey('hot'),
+            initialKeyword: '金正恩首次对中国国事访问',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final hotField = tester.widget<TextField>(find.byType(TextField));
+    expect(hotField.autofocus, isFalse);
+    expect(hotField.controller?.text, '金正恩首次对中国国事访问');
+    expect(tester.testTextInput.isVisible, isFalse);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: SearchPage(key: ValueKey('blank')),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final blankField = tester.widget<TextField>(find.byType(TextField));
+    expect(blankField.autofocus, isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
+  });
 }
