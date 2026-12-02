@@ -703,7 +703,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   Widget _commentTile(Comment comment) {
     final settings = ref.watch(settingsProvider);
     final hideAvatar = settings.hideCommentAvatar;
-    final allowCommentPics = settings.choiceOf('show_comment_photo_options') != 3;
+    final allowCommentPics = settings.shouldShowCommentPhotos();
     final inlineReplies = settings.commentFloor ? comment.replies : const <Comment>[];
     final totalReplies =
         comment.replyCount > inlineReplies.length ? comment.replyCount : inlineReplies.length;

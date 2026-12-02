@@ -210,10 +210,12 @@ class _RepostTabListState extends ConsumerState<RepostTabList> {
               return Divider(height: 1, thickness: 0.5, color: ShareColors.divider);
             }
             final item = _items[index ~/ 2];
+            final hideAvatar = ref.watch(settingsProvider).hideCommentAvatar;
             return StatusCard(
               status: item,
               showActions: false,
               showRetweet: false,
+              hideAvatarOverride: hideAvatar,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => StatusDetailPage(status: item)),
               ),

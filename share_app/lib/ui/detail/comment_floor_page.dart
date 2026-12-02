@@ -267,7 +267,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
   }
 
   bool _allowCommentPhotos(AppSettings settings) =>
-      settings.choiceOf('show_comment_photo_options') != 3;
+      settings.shouldShowCommentPhotos();
 
   void _openUser(User? user) {
     if (user == null || user.id.isEmpty) return;

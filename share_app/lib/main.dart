@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/api.dart';
+import 'core/network_status.dart';
 import 'core/settings.dart';
 import 'core/share_core.dart';
 import 'src/rust/frb_generated.dart';
@@ -28,6 +30,7 @@ Future<void> main() async {
   } catch (_) {}
 
   initialSettings = await AppSettings.load();
+  unawaited(NetworkStatus.instance.init());
 
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(

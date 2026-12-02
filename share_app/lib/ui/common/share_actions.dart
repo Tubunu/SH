@@ -21,15 +21,110 @@ import '../media/video_page.dart';
 class ShareActions {
   ShareActions._();
 
-  /// 保存图片时默认保存原图 (`save_image_original`): rewrite the CDN path from
-  /// `large` / `bmiddle` / `thumbnail` to `original`.
+  static const _nonOriginalSegments = <String>[
+    '/orj1080/',
+    '/orj960/',
+    '/orj480/',
+    '/orj360/',
+    '/large/',
+    '/mw2000/',
+    '/mw1024/',
+    '/mw690/',
+    '/bmiddle/',
+    '/wap720/',
+    '/wap360/',
+    '/wap180/',
+    '/thumb300/',
+    '/thumb180/',
+    '/thumb150/',
+    '/thumbnail/',
+    '/small/',
+    '/square/',
+  ];
+
+  static const _thumbToHdSegments = <String>[
+    '/orj480/',
+    '/orj360/',
+    '/mw690/',
+    '/bmiddle/',
+    '/wap720/',
+    '/wap360/',
+    '/wap180/',
+    '/thumb300/',
+    '/thumb180/',
+    '/thumb150/',
+    '/thumbnail/',
+    '/small/',
+    '/square/',
+  ];
+
+  /// 保存图片时默认保存原图 (`save_image_original`) 或加载质量选择「原图」时，
+  /// 将微博图床尺寸段统一替换为 `/original/`。
   static String originalUrl(String url) {
-    for (final size in const ['/orj1080/', '/large/', '/bmiddle/', '/mw690/', '/thumb150/', '/thumbnail/']) {
+    for (final size in _nonOriginalSegments) {
       if (url.contains(size)) {
         return url.replaceFirst(size, '/original/');
       }
     }
     return url;
+  }
+
+  /// 将小尺寸缩略图段升级为 `/large/`（保留 `/original/` 或 `/orj1080/` 等更高规格）。
+  static String hdUrl(String url) {
+    for (final size in _thumbToHdSegments) {
+      if (url.contains(size)) {
+        return url.replaceFirst(size, '/large/');
+      }
+    }
+    return url;
+  }
+
+  /// 将微博图床地址转换为指定宽度的 `/wap{width}/` 缩略图（若原图为 GIF 且请求大于 360，保留动图尺寸）。
+  static String thumbVariantUrl(String url, {int width = 360}) {
+    for (final size in const [
+      '/original/',
+      '/mw2000/',
+      '/orj1080/',
+      '/orj960/',
+      '/orj480/',
+      '/orj360/',
+      '/mw1024/',
+      '/large/',
+      '/mw690/',
+      '/bmiddle/',
+      '/wap720/',
+      '/thumb300/',
+      '/thumb180/',
+      '/thumb150/',
+      '/thumbnail/',
+      '/small/',
+      '/square/',
+    ]) {
+      if (url.contains(size)) {
+        return url.replaceFirst(size, '/wap$width/');
+      }
+    }
+    return url;
+  }
+
+  /// 根据「微博图片加载质量 (`download_image_quality`)」解析大图查看器最终加载地址。
+  /// 1=无图 2=缩略图 3=高清图 4=原图 5=自动 6=仅Wi-Fi下加载
+  static String galleryUrlForPic(
+    Pic pic, {
+    required int imageQuality,
+    required bool isWifi,
+    bool forceOriginal = false,
+  }) {
+    final base = pic.large ?? pic.url;
+    if (forceOriginal || imageQuality == 4) {
+      return originalUrl(base);
+    }
+    return switch (imageQuality) {
+      2 => thumbVariantUrl(pic.url, width: 360),
+      3 => hdUrl(base),
+      5 || 6 => isWifi ? hdUrl(base) : thumbVariantUrl(base, width: 720),
+      _ => base,
+    };
   }
 
   static Future<Uint8List?> _download(String url) async {

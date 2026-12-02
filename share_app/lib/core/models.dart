@@ -502,6 +502,7 @@ class Status {
   final bool liked;
   final bool isTop;
   final int visible;
+  final String visibleTitle;
   final String region;
   final bool isVideo;
   final int videoDuration;
@@ -531,6 +532,7 @@ class Status {
     this.liked = false,
     this.isTop = false,
     this.visible = 0,
+    this.visibleTitle = '',
     this.region = '',
     this.isVideo = false,
     this.videoDuration = 0,
@@ -703,14 +705,23 @@ class Status {
     final hotComment =
         hotCommentMap != null ? Comment.fromJson(hotCommentMap) : null;
     final titleObj = json['title'];
+    final titleText = titleObj is Map
+        ? jsonStr(titleObj['text'])
+        : (titleObj is String ? titleObj.trim() : '');
     final isTop = jsonBool(json['isTop']) ||
         jsonBool(json['is_top']) ||
         jsonInt(json['mblogtype']) == 2 ||
-        (titleObj is Map && '${titleObj['text']}'.contains('置顶'));
+        titleText.contains('置顶');
     final rawVisible = json['visible'];
     final visible = rawVisible is Map
         ? jsonInt(rawVisible['type'])
         : jsonInt(rawVisible);
+    final rawVisibleName = rawVisible is Map
+        ? jsonStr(rawVisible['name'] ?? rawVisible['title'])
+        : '';
+    final resolvedVisibleTitle = rawVisibleName.isNotEmpty
+        ? rawVisibleName
+        : (!titleText.contains('置顶') ? titleText : '');
     final textRawStr = jsonStr(json['text_raw']);
     final rawPicNum = jsonInt(json['pic_num']);
     final picIdsLen =
@@ -740,6 +751,7 @@ class Status {
       liked: jsonBool(json['liked']) || attStatus == 1,
       isTop: isTop,
       visible: visible,
+      visibleTitle: resolvedVisibleTitle,
       region: jsonStr(json['region_name']),
       isVideo: effectiveIsVideo,
       videoDuration: effectiveVideoDuration,
@@ -793,7 +805,36 @@ class Status {
       isVideo &&
       (hasPlayableVideo || (videoCover != null && videoCover!.isNotEmpty));
 
-  /// 返回已归一化的引用原博（即使早期缓存中仍将视频挂在外层 `Status`，也可在 UI 侧折叠回引用框内）。
+  /// Returns a visibility/pin annotation label such as `仅粉丝可见`, `仅好友可见`,
+  /// `好友圈可见`, `仅自己可见`, or `置顶` (matching original Share card header strips).
+  String? get visibilityLabel {
+    final vt = visibleTitle.trim();
+    switch (visible) {
+      case 1:
+        return vt.isNotEmpty ? vt : '仅自己可见';
+      case 10:
+        return vt.isNotEmpty ? vt : '仅粉丝可见';
+      case 6:
+        return vt.isNotEmpty ? vt : '仅好友可见';
+      case 2:
+        if (vt.isNotEmpty) return vt;
+        return '仅好友可见';
+      case 3:
+        return vt.isNotEmpty ? vt : '仅分组可见';
+      default:
+        if (vt.isNotEmpty &&
+            (vt.contains('可见') ||
+                vt.contains('好友圈') ||
+                vt.contains('粉丝') ||
+                vt.contains('群成员'))) {
+          return vt;
+        }
+        return isTop ? '置顶' : null;
+    }
+  }
+
+  /// Prefer full original post when outer `retweeted_status` is present, and
+  /// preserve merged video metadata if the feed hoisted `page_info` onto the wrapper.
   Status? get resolvedRetweeted {
     final rt = retweeted;
     if (rt == null) return null;
@@ -830,6 +871,7 @@ class Status {
     bool? favorited,
     bool? isTop,
     int? visible,
+    String? visibleTitle,
     String? textHtml,
     String? textRaw,
     bool? isLongText,
@@ -860,6 +902,7 @@ class Status {
       liked: liked ?? this.liked,
       isTop: isTop ?? this.isTop,
       visible: visible ?? this.visible,
+      visibleTitle: visibleTitle ?? this.visibleTitle,
       region: region,
       isVideo: isVideo ?? this.isVideo,
       videoDuration: videoDuration ?? this.videoDuration,
@@ -891,6 +934,7 @@ class Status {
         'liked': liked,
         if (isTop) 'isTop': 1,
         if (visible != 0) 'visible': visible,
+        if (visibleTitle.isNotEmpty) 'title': {'text': visibleTitle},
         if (region.isNotEmpty) 'region_name': region,
         if (isVideo)
           'page_info': {

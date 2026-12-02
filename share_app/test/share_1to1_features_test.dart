@@ -11,6 +11,7 @@ import 'package:share_app/core/emotions.dart';
 import 'package:share_app/core/feed_cache.dart';
 import 'package:share_app/core/groups.dart';
 import 'package:share_app/core/models.dart';
+import 'package:share_app/core/network_status.dart';
 import 'package:share_app/core/notice.dart';
 import 'package:share_app/core/offline_emoticons.dart';
 import 'package:share_app/core/session.dart';
@@ -3165,5 +3166,127 @@ void main() {
     final plain = RichTextParser.toPlain(html);
     expect(plain, isNot(contains('<a')));
     expect(plain, isNot(contains('usercard')));
+  });
+
+  test('Traffic control settings resolve originalUrl, comment photos, auto-play, and Wi-Fi avatar rules', () {
+    expect(
+      ShareActions.originalUrl('https://wx1.sinaimg.cn/orj360/abc123.jpg'),
+      'https://wx1.sinaimg.cn/original/abc123.jpg',
+    );
+    expect(
+      ShareActions.originalUrl('https://wx1.sinaimg.cn/large/abc123.jpg'),
+      'https://wx1.sinaimg.cn/original/abc123.jpg',
+    );
+
+    const pic = Pic(
+      url: 'https://wx1.sinaimg.cn/orj360/pic001.jpg',
+      large: 'https://wx1.sinaimg.cn/large/pic001.jpg',
+    );
+    expect(
+      ShareActions.galleryUrlForPic(pic, imageQuality: 4, isWifi: false),
+      'https://wx1.sinaimg.cn/original/pic001.jpg',
+    );
+    expect(
+      ShareActions.galleryUrlForPic(pic, imageQuality: 2, isWifi: true),
+      'https://wx1.sinaimg.cn/wap360/pic001.jpg',
+    );
+
+    const settingsFollow = AppSettings(prefs: {
+      'download_image_quality': 1, // 无图
+      'show_comment_photo_options': 1, // 跟随微博图片
+      'auto_play_options': 1, // 仅Wi-Fi
+      'show_avatar': [1, 2, 3], // 隐藏头像但Wi-Fi下不隐藏
+      'photo_upload_quality': 3, // 自动
+    });
+    expect(settingsFollow.shouldLoadImages(isWifi: true), isFalse);
+    expect(settingsFollow.shouldShowCommentPhotos(isWifi: true), isFalse);
+    expect(settingsFollow.shouldAutoPlayMedia(isWifi: true), isTrue);
+    expect(settingsFollow.shouldAutoPlayMedia(isWifi: false), isFalse);
+    expect(settingsFollow.shouldHideStatusAvatar(isWifi: true), isFalse);
+    expect(settingsFollow.shouldHideStatusAvatar(isWifi: false), isTrue);
+    expect(settingsFollow.shouldHideCommentAvatar(isWifi: true), isFalse);
+    expect(settingsFollow.shouldHideCommentAvatar(isWifi: false), isTrue);
+    expect(settingsFollow.effectiveUploadCompression(isWifi: true), isNull);
+    expect(settingsFollow.effectiveUploadCompression(isWifi: false), 85);
+
+    const settingsWifiImg = AppSettings(prefs: {
+      'download_image_quality': 6, // 仅Wi-Fi下加载
+      'show_comment_photo_options': 2, // 仅Wi-Fi下加载
+    });
+    expect(settingsWifiImg.shouldLoadImages(isWifi: true), isTrue);
+    expect(settingsWifiImg.shouldLoadImages(isWifi: false), isFalse);
+    expect(settingsWifiImg.shouldShowCommentPhotos(isWifi: true), isTrue);
+    expect(settingsWifiImg.shouldShowCommentPhotos(isWifi: false), isFalse);
+  });
+
+  testWidgets('GalleryPage loads /original/ image when download_image_quality is 4 (原图)',
+      (tester) async {
+    NetworkStatus.instance.setWifiForTest(true);
+    addTearDown(() => NetworkStatus.instance.setWifiForTest(null));
+
+    const settingsOrig = AppSettings(prefs: {'download_image_quality': 4});
+    const pic = Pic(
+      url: 'https://wx1.sinaimg.cn/orj360/orig_check.jpg',
+      large: 'https://wx1.sinaimg.cn/large/orig_check.jpg',
+      width: 800,
+      height: 600,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith((_) => SettingsNotifier(settingsOrig)),
+        ],
+        child: const MaterialApp(home: GalleryPage(pics: [pic])),
+      ),
+    );
+    await tester.pump();
+
+    final urls = tester
+        .widgetList<Image>(find.byType(Image))
+        .map((w) {
+          final p = w.image is ResizeImage
+              ? (w.image as ResizeImage).imageProvider
+              : w.image;
+          return p is NetworkImage ? p.url : '';
+        })
+        .toList();
+    expect(urls, contains('https://wx1.sinaimg.cn/original/orig_check.jpg'));
+  });
+
+  testWidgets('StatusCard displays visibility header badges for 仅粉丝可见 and 仅好友可见',
+      (tester) async {
+    final fansOnly = Status.fromJson({
+      'idstr': '7001',
+      'text': '粉丝可见内容',
+      'visible': {'type': 10},
+      'user': {'idstr': '1', 'screen_name': '博主A'},
+    });
+    final friendsOnly = Status.fromJson({
+      'idstr': '7002',
+      'text': '好友可见内容',
+      'visible': {'type': 6},
+      'title': {'text': '仅好友可见'},
+      'user': {'idstr': '1', 'screen_name': '博主A'},
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [
+                StatusCard(status: fansOnly),
+                StatusCard(status: friendsOnly),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('仅粉丝可见'), findsOneWidget);
+    expect(find.text('仅好友可见'), findsOneWidget);
   });
 }

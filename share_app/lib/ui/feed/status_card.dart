@@ -39,6 +39,7 @@ class StatusCard extends ConsumerStatefulWidget {
   final bool showFollowButton;
   final bool showRetweet;
   final bool fullText;
+  final bool? hideAvatarOverride;
 
   const StatusCard({
     super.key,
@@ -58,6 +59,7 @@ class StatusCard extends ConsumerStatefulWidget {
     this.showFollowButton = false,
     this.showRetweet = true,
     this.fullText = false,
+    this.hideAvatarOverride,
   });
 
   @override
@@ -184,28 +186,36 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
+    final hideAvatar = widget.hideAvatarOverride ?? settings.hideStatusAvatar;
     final screenWidth = MediaQuery.sizeOf(context).width;
     const left = 16.0;
     final bodyIndent =
-        (settings.leftIndent && !settings.hideStatusAvatar) ? 48.0 : 0.0;
+        (settings.leftIndent && !hideAvatar) ? 48.0 : 0.0;
     final cardInset = settings.cardStyle ? 17.0 : 0.0;
     final contentWidth = screenWidth - left * 2 - bodyIndent - cardInset;
+    final visLabel = status.visibilityLabel;
 
     final card = settings.cardStyle;
-    final content = Padding(
-      padding: const EdgeInsets.fromLTRB(left, 13, left, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _header(context, settings),
-          Padding(
-            padding: EdgeInsets.only(top: 10, left: bodyIndent),
-            child: _body(context, contentWidth, settings),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (visLabel != null) _visibilityBanner(visLabel),
+        Padding(
+          padding: EdgeInsets.fromLTRB(left, visLabel != null ? 10 : 13, left, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _header(context, settings, hideAvatar: hideAvatar),
+              Padding(
+                padding: EdgeInsets.only(top: 10, left: bodyIndent),
+                child: _body(context, contentWidth, settings),
+              ),
+              const SizedBox(height: 8),
+              if (showActions) _actionBar(context, settings),
+            ],
           ),
-          const SizedBox(height: 8),
-          if (showActions) _actionBar(context, settings),
-        ],
-      ),
+        ),
+      ],
     );
 
     return InkWell(
@@ -257,8 +267,57 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     );
   }
 
+  Widget _visibilityBanner(String label) {
+    final IconData icon;
+    if (status.visible == 1 || label.contains('自己')) {
+      icon = Icons.lock_outline;
+    } else if (status.visible == 10 || label.contains('粉丝')) {
+      icon = Icons.volunteer_activism_outlined;
+    } else if (status.visible == 2 || status.visible == 6 || label.contains('好友')) {
+      icon = Icons.people_outline;
+    } else if (status.visible == 3 || label.contains('分组')) {
+      icon = Icons.folder_shared_outlined;
+    } else if (label == '置顶') {
+      icon = Icons.vertical_align_top_rounded;
+    } else {
+      icon = Icons.visibility_outlined;
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 7),
+          child: Row(
+            children: [
+              Icon(icon, size: 14, color: ShareColors.textSecondary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: ShareColors.textSecondary,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 0.5, thickness: 0.5, color: ShareColors.divider),
+      ],
+    );
+  }
+
   /// Header: 38dp avatar + 10dp spacing + medium display name / calm "来自" metadata.
-  Widget _header(BuildContext context, AppSettings settings) {
+  Widget _header(
+    BuildContext context,
+    AppSettings settings, {
+    required bool hideAvatar,
+  }) {
     final user = status.user;
     final meta = <String>[
       formatWeiboTime(status.createdAt),
@@ -269,7 +328,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (!settings.hideStatusAvatar) ...[
+        if (!hideAvatar) ...[
           GestureDetector(
             onTap: onAvatarTap,
             child: _Avatar(
@@ -744,6 +803,30 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (original.visibilityLabel != null && original.visibilityLabel != '置顶')
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        original.visible == 10 ||
+                                original.visibilityLabel!.contains('粉丝')
+                            ? Icons.volunteer_activism_outlined
+                            : (original.visible == 1
+                                ? Icons.lock_outline
+                                : Icons.people_outline),
+                        size: 12,
+                        color: ShareColors.textHint,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        original.visibilityLabel!,
+                        style: TextStyle(fontSize: 11, color: ShareColors.textHint),
+                      ),
+                    ],
+                  ),
+                ),
               WeiboRichText(
                 html: '$prefix${original.textHtml}',
                 fontSize: (fs - 1).clamp(12, 22).toDouble(),

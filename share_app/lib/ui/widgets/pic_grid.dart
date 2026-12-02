@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models.dart';
+import '../../core/network_status.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
+import '../common/share_actions.dart';
 import '../media/gallery_page.dart';
 
 /// 混排九宫格中的视频格子信息。
@@ -53,13 +55,8 @@ class PicGrid extends ConsumerStatefulWidget {
   final double maxWidth;
 
   /// Normalizes a Weibo CDN picture URL to the cached thumbnail width variant.
-  static String thumbUrl(String url, {int width = 360}) {
-    return url
-        .replaceFirst('/orj1080/', '/wap$width/')
-        .replaceFirst('/orj960/', '/wap$width/')
-        .replaceFirst('/large/', '/wap$width/')
-        .replaceFirst('/bmiddle/', '/wap$width/');
-  }
+  static String thumbUrl(String url, {int width = 360}) =>
+      ShareActions.thumbVariantUrl(url, width: width);
 
   const PicGrid({
     super.key,
@@ -186,7 +183,12 @@ class _PicGridState extends ConsumerState<PicGrid> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        _image(pic.url, fit: BoxFit.cover, width: 720),
+                        _image(
+                          pic.url,
+                          fit: BoxFit.cover,
+                          width: 720,
+                          isGif: pic.isGif,
+                        ),
                         if (badge != null) _badgeOverlay(badge),
                       ],
                     ),
@@ -287,7 +289,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _image(pic.url, fit: BoxFit.cover, width: 360),
+            _image(pic.url, fit: BoxFit.cover, width: 360, isGif: pic.isGif),
             if (badge != null && !showOverflow) _badgeOverlay(badge),
             if (showOverflow) _overflowScrim(overflowCount),
           ],
@@ -412,23 +414,150 @@ class _PicGridState extends ConsumerState<PicGrid> {
     );
   }
 
-  Widget _image(String url, {BoxFit fit = BoxFit.cover, int width = 360}) {
+  Widget _image(
+    String url, {
+    BoxFit fit = BoxFit.cover,
+    int width = 360,
+    bool isGif = false,
+  }) {
+    final settings = ref.read(settingsProvider);
+    final isWifi = NetworkStatus.instance.isWifi;
+    final quality = settings.imageQuality;
+    final String resolvedUrl;
+    final int? decodeWidth;
+    if (quality == 4 && width >= 720) {
+      resolvedUrl = ShareActions.hdUrl(url);
+      decodeWidth = 1080;
+    } else if (quality == 2) {
+      resolvedUrl = PicGrid.thumbUrl(url, width: 360);
+      decodeWidth = 240;
+    } else if (quality == 3 || (quality == 5 && isWifi)) {
+      resolvedUrl = PicGrid.thumbUrl(url, width: width);
+      decodeWidth = width;
+    } else {
+      resolvedUrl = PicGrid.thumbUrl(url, width: 360);
+      decodeWidth = width >= 720 ? 540 : 360;
+    }
+
+    final pauseGif = isGif && !settings.shouldAutoPlayMedia(isWifi: isWifi);
     final filter = ShareColors.activeImageFilter;
-    final img = Image.network(
-      PicGrid.thumbUrl(url, width: width),
-      cacheWidth: width,
-      fit: fit,
-      gaplessPlayback: true,
-      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-        if (wasSynchronouslyLoaded || frame != null) return child;
-        return ColoredBox(color: ShareColors.placeholder, child: child);
-      },
-      errorBuilder: (_, _, _) => ColoredBox(
-        color: ShareColors.placeholder,
-        child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
-      ),
-    );
+    final img = pauseGif
+        ? _StaticGifFrameImage(url: resolvedUrl, fit: fit)
+        : Image.network(
+            resolvedUrl,
+            cacheWidth: isGif ? null : decodeWidth,
+            fit: fit,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (wasSynchronouslyLoaded || frame != null) return child;
+              return ColoredBox(color: ShareColors.placeholder, child: child);
+            },
+            errorBuilder: (_, _, _) => ColoredBox(
+              color: ShareColors.placeholder,
+              child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
+            ),
+          );
     if (filter == null) return img;
     return ColorFiltered(colorFilter: filter, child: img);
+  }
+}
+
+/// Captures and renders only frame 0 of an animated GIF when `auto_play_options`
+/// disables auto-playback on feed cards.
+class _StaticGifFrameImage extends StatefulWidget {
+  final String url;
+  final BoxFit fit;
+
+  const _StaticGifFrameImage({required this.url, required this.fit});
+
+  @override
+  State<_StaticGifFrameImage> createState() => _StaticGifFrameImageState();
+}
+
+class _StaticGifFrameImageState extends State<_StaticGifFrameImage> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  ImageInfo? _firstFrame;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaticGifFrameImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.url != oldWidget.url) {
+      _disposeStream();
+      _firstFrame?.dispose();
+      _firstFrame = null;
+      _failed = false;
+      _resolve();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeStream();
+    _firstFrame?.dispose();
+    _firstFrame = null;
+    super.dispose();
+  }
+
+  void _disposeStream() {
+    if (_stream != null && _listener != null) {
+      _stream!.removeListener(_listener!);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolve() {
+    final provider = NetworkImage(
+      widget.url,
+      headers: const {'Referer': 'https://weibo.com/'},
+    );
+    final stream = provider.resolve(const ImageConfiguration());
+    _stream = stream;
+    _listener = ImageStreamListener(
+      (info, _) {
+        final cloned = info.clone();
+        _disposeStream();
+        if (!mounted) {
+          cloned.dispose();
+          return;
+        }
+        setState(() {
+          _firstFrame?.dispose();
+          _firstFrame = cloned;
+        });
+      },
+      onError: (_, _) {
+        _disposeStream();
+        if (mounted) setState(() => _failed = true);
+      },
+    );
+    stream.addListener(_listener!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final frame = _firstFrame;
+    if (frame != null) {
+      return RawImage(
+        image: frame.image,
+        scale: frame.scale,
+        fit: widget.fit,
+      );
+    }
+    if (_failed) {
+      return ColoredBox(
+        color: ShareColors.placeholder,
+        child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
+      );
+    }
+    return ColoredBox(color: ShareColors.placeholder);
   }
 }

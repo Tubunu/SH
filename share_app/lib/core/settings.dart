@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
+import 'network_status.dart';
 import 'settings_spec.dart';
 
 /// Custom / Transparent skin configuration serialized in `theme_custom_value`.
@@ -554,14 +555,40 @@ class AppSettings {
   // -- Images / Traffic (`xml/j.xml`) ---------------------------------------
 
   int get imageQuality => choiceOf('download_image_quality');
-  bool get loadImageOnMobile => imageQuality != 1;
+  bool shouldLoadImages({bool? isWifi}) {
+    final q = imageQuality;
+    if (q == 1) return false;
+    if (q == 6) return isWifi ?? NetworkStatus.instance.isWifi;
+    return true;
+  }
+
+  bool get loadImageOnMobile => shouldLoadImages();
   bool get saveImageOriginal => flag('save_image_original');
 
-  int? get uploadCompression => switch (choiceOf('photo_upload_quality')) {
+  /// 自动播放视频和动图: 1 仅Wi-Fi, 2 总是, 3 从不
+  int get autoPlayOption => choiceOf('auto_play_options');
+  bool shouldAutoPlayMedia({bool? isWifi}) => switch (autoPlayOption) {
+        2 => true,
+        1 => isWifi ?? NetworkStatus.instance.isWifi,
+        _ => false,
+      };
+
+  /// 显示评论图片: 1 跟随微博图片, 2 仅Wi-Fi下加载, 3 从不
+  int get commentPhotoOption => choiceOf('show_comment_photo_options');
+  bool shouldShowCommentPhotos({bool? isWifi}) => switch (commentPhotoOption) {
+        3 => false,
+        2 => isWifi ?? NetworkStatus.instance.isWifi,
+        _ => shouldLoadImages(isWifi: isWifi),
+      };
+
+  int? effectiveUploadCompression({bool? isWifi}) =>
+      switch (choiceOf('photo_upload_quality')) {
         1 => 85,
         2 => null,
-        _ => 92,
+        _ => (isWifi ?? NetworkStatus.instance.isWifi) ? null : 85,
       };
+
+  int? get uploadCompression => effectiveUploadCompression();
 
   bool get nightShade => flag('night_shade_mode');
 
@@ -604,8 +631,24 @@ class AppSettings {
         4 => 'ko',
         _ => 'en',
       };
-  bool get hideStatusAvatar => multiOf('show_avatar').contains(1);
-  bool get hideCommentAvatar => multiOf('show_avatar').contains(2);
+  bool shouldHideStatusAvatar({bool? isWifi}) {
+    final opts = multiOf('show_avatar');
+    if (opts.contains(3) && (isWifi ?? NetworkStatus.instance.isWifi)) {
+      return false;
+    }
+    return opts.contains(1);
+  }
+
+  bool shouldHideCommentAvatar({bool? isWifi}) {
+    final opts = multiOf('show_avatar');
+    if (opts.contains(3) && (isWifi ?? NetworkStatus.instance.isWifi)) {
+      return false;
+    }
+    return opts.contains(2);
+  }
+
+  bool get hideStatusAvatar => shouldHideStatusAvatar();
+  bool get hideCommentAvatar => shouldHideCommentAvatar();
 
   int get fabOption => choiceOf('fab_options');
   bool get statusDetailTabScroll => flag('status_detail_tab_scroll');

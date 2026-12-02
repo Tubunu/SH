@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/models.dart';
+import '../../core/network_status.dart';
 import '../../core/settings.dart';
 import '../common/share_actions.dart';
 import '../common/swipe_back_wrapper.dart';
@@ -98,8 +99,13 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
 
   String _urlForIndex(int index) {
     final pic = widget.pics[index];
-    final base = pic.large ?? pic.url;
-    return _originalIndexes.contains(index) ? ShareActions.originalUrl(base) : base;
+    final settings = ref.read(settingsProvider);
+    return ShareActions.galleryUrlForPic(
+      pic,
+      imageQuality: settings.imageQuality,
+      isWifi: NetworkStatus.instance.isWifi,
+      forceOriginal: _originalIndexes.contains(index),
+    );
   }
 
   String get _currentUrl => _urlForIndex(_index);
@@ -128,7 +134,8 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
     final pic = widget.pics[index];
     final baseUrl = pic.large ?? pic.url;
     final origUrl = ShareActions.originalUrl(baseUrl);
-    final isShowingOrig = _originalIndexes.contains(index) || baseUrl == origUrl;
+    final isShowingOrig =
+        _originalIndexes.contains(index) || _urlForIndex(index) == origUrl;
     final dedup = ref.read(settingsProvider).samePhotoName;
     await ShareActions.showPicLongPressMenu(
       context,
@@ -197,11 +204,15 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                   final pic = widget.pics[index];
                   final imgUrl = _urlForIndex(index);
                   final thumbUrl = PicGrid.thumbUrl(pic.url);
+                  final fallbackUrl = (pic.large != null && pic.large != imgUrl)
+                      ? pic.large!
+                      : pic.url;
                   return _ZoomableGalleryImage(
                     imageUrl: imgUrl,
                     thumbUrl: thumbUrl,
-                    fallbackUrl: pic.url,
+                    fallbackUrl: fallbackUrl,
                     liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
+                    autoPlayLive: settings.shouldAutoPlayMedia(),
                     isActive: index == _index,
                     onTap: allowClickBack ? () => Navigator.of(context).maybePop() : null,
                     onLongPress: () => _showImageMenu(index),
@@ -247,7 +258,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                         ShareActions.saveImage(
                           context,
                           _currentUrl,
-                          original: true,
+                          original: settings.saveImageOriginal,
                           deduplicateName: settings.samePhotoName,
                         );
                       },
@@ -485,6 +496,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
   final String thumbUrl;
   final String fallbackUrl;
   final String? liveVideoUrl;
+  final bool autoPlayLive;
   final bool isActive;
   final VoidCallback? onTap;
   final VoidCallback onLongPress;
@@ -495,6 +507,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
     required this.thumbUrl,
     required this.fallbackUrl,
     this.liveVideoUrl,
+    this.autoPlayLive = true,
     this.isActive = true,
     required this.onTap,
     required this.onLongPress,
@@ -521,13 +534,14 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
 
   VideoPlayerController? _videoController;
   bool _videoReady = false;
-  bool _userPaused = false;
+  late bool _userPaused;
   bool _muted = false;
   int _initEpoch = 0;
 
   @override
   void initState() {
     super.initState();
+    _userPaused = !widget.autoPlayLive;
     _animController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
@@ -767,13 +781,29 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                           }
                           return const SizedBox.shrink();
                         },
-                        errorBuilder: (_, _, _) => widget.thumbUrl.isNotEmpty
-                            ? const SizedBox.shrink()
-                            : const Icon(
-                                Icons.broken_image_outlined,
-                                color: Colors.white38,
-                                size: 40,
-                              ),
+                        errorBuilder: (_, _, _) =>
+                            (widget.fallbackUrl.isNotEmpty &&
+                                    widget.fallbackUrl != widget.imageUrl)
+                                ? Image.network(
+                                    widget.fallbackUrl,
+                                    headers: _httpHeaders,
+                                    fit: BoxFit.contain,
+                                    gaplessPlayback: true,
+                                    errorBuilder: (_, _, _) => widget.thumbUrl.isNotEmpty
+                                        ? const SizedBox.shrink()
+                                        : const Icon(
+                                            Icons.broken_image_outlined,
+                                            color: Colors.white38,
+                                            size: 40,
+                                          ),
+                                  )
+                                : (widget.thumbUrl.isNotEmpty
+                                    ? const SizedBox.shrink()
+                                    : const Icon(
+                                        Icons.broken_image_outlined,
+                                        color: Colors.white38,
+                                        size: 40,
+                                      )),
                       ),
                       if (showVideo &&
                           videoSize.width > 0 &&
