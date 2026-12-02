@@ -3483,7 +3483,7 @@ void main() {
     expect(find.text('导入 Share 配置'), findsOneWidget);
   });
 
-  testWidgets('GalleryPage omits cropped thumb layer for long images and uses BoxFit.fitWidth vertical scroll',
+  testWidgets('GalleryPage uses BoxFit.fitWidth vertical scroll for long images without BoxFit.contain strip or stacked fallback',
       (tester) async {
     const longPic = Pic(
       url: 'https://wx1.sinaimg.cn/orj360/long_strip_demo.jpg',
@@ -3501,11 +3501,8 @@ void main() {
 
     expect(find.byType(SingleChildScrollView), findsOneWidget);
     final imgs = tester.widgetList<Image>(find.byType(Image)).toList();
-    final urls = imgs
-        .map((w) => w.image is NetworkImage ? (w.image as NetworkImage).url : '')
-        .toList();
-    // Cropped /wap360/ thumbnail is never mounted behind a long image.
-    expect(urls.any((u) => u.contains('/wap360/')), isFalse);
-    expect(imgs.first.fit, BoxFit.fitWidth);
+    for (final img in imgs) {
+      expect(img.fit, BoxFit.fitWidth);
+    }
   });
 }

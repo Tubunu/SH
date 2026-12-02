@@ -210,16 +210,20 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                   final imgUrl = _urlForIndex(index);
                   final isLong = pic.isLongImage ||
                       _detectedLongIndexes.contains(index);
-                  // Long-image CDN thumbnails (/wap360/ /orj360/) are cropped
-                  // to a short box; keeping them behind the full strip causes
-                  // a wide blurry layer to stick out behind the crisp image.
-                  final thumbUrl = isLong ? '' : PicGrid.thumbUrl(pic.url);
+                  final cachedSpec = PicGrid.cachedSpecFor(
+                    pic.url,
+                    settings: settings,
+                    isWifi: NetworkStatus.instance.isWifi,
+                    width: widget.pics.length == 1 ? 720 : 360,
+                    isGif: pic.isGif,
+                  );
                   final fallbackUrl = (pic.large != null && pic.large != imgUrl)
                       ? pic.large!
                       : pic.url;
                   return _ZoomableGalleryImage(
                     imageUrl: imgUrl,
-                    thumbUrl: thumbUrl,
+                    thumbUrl: cachedSpec.url,
+                    thumbCacheWidth: cachedSpec.cacheWidth,
                     fallbackUrl: fallbackUrl,
                     isLongImage: isLong,
                     liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
@@ -391,6 +395,9 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
 
   Rect _containDestRect(int idx, Pic pic, Size viewport) {
     _ensureAspectRatioResolved(idx, pic);
+    if (pic.isLongImage) {
+      return Rect.fromLTWH(0, 0, viewport.width, viewport.height);
+    }
     final rawAr = (pic.width > 0 && pic.height > 0)
         ? pic.aspectRatio
         : (_resolvedRatios[idx] ?? pic.aspectRatio);
@@ -410,6 +417,14 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
       width: w,
       height: h,
     );
+  }
+
+  AppSettings _safeSettings(BuildContext context) {
+    try {
+      return ProviderScope.containerOf(context, listen: false).read(settingsProvider);
+    } catch (_) {
+      return const AppSettings();
+    }
   }
 
   @override
@@ -456,7 +471,21 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
         final currentRect = Rect.lerp(thumbRect, destRect, t)!;
         final dragFade = (1 - dismissOffsetNotifier.value.dy.abs() / 400)
             .clamp(0.2, 1.0);
-        final cachedThumbUrl = PicGrid.thumbUrl(pic.url);
+        final settings = _safeSettings(context);
+        final cachedSpec = PicGrid.cachedSpecFor(
+          pic.url,
+          settings: settings,
+          isWifi: NetworkStatus.instance.isWifi,
+          width: pics.length == 1 ? 720 : 360,
+          isGif: pic.isGif,
+        );
+        final isReversing = animation.status == AnimationStatus.reverse;
+        final childOpacity = isReversing
+            ? 0.0
+            : (t < 0.55 ? 0.0 : ((t - 0.55) / 0.45).clamp(0.0, 1.0));
+        final proxyOpacity = isReversing
+            ? 1.0
+            : (t < 0.82 ? 1.0 : ((1.0 - t) / 0.18).clamp(0.0, 1.0));
 
         return Stack(
           children: [
@@ -467,41 +496,49 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
                 ),
               ),
             ),
-            Opacity(opacity: 0.0, child: builtChild),
+            IgnorePointer(
+              ignoring: true,
+              child: Opacity(opacity: childOpacity, child: builtChild),
+            ),
             Positioned.fromRect(
               key: const ValueKey('gallery_zoom_proxy'),
               rect: currentRect,
               child: IgnorePointer(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(5.0 * (1.0 - t)),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image.network(
-                        cachedThumbUrl,
-                        cacheWidth: 360,
-                        headers: _httpHeaders,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                      ),
-                      if (cachedThumbUrl != pic.url)
+                child: Opacity(
+                  opacity: proxyOpacity,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(5.0 * (1.0 - t)),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
                         Image.network(
-                          pic.url,
+                          cachedSpec.url,
+                          cacheWidth: cachedSpec.cacheWidth,
                           headers: _httpHeaders,
                           fit: BoxFit.cover,
                           gaplessPlayback: true,
                           errorBuilder: (_, _, _) => const SizedBox.shrink(),
                         ),
-                      if (pic.large != null && pic.large != pic.url)
-                        Image.network(
-                          pic.large!,
-                          headers: _httpHeaders,
-                          fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                        ),
-                    ],
+                        if (cachedSpec.url != pic.url)
+                          Image.network(
+                            pic.url,
+                            headers: _httpHeaders,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        if (!pic.isLongImage &&
+                            pic.large != null &&
+                            pic.large != pic.url)
+                          Image.network(
+                            pic.large!,
+                            headers: _httpHeaders,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -516,6 +553,7 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
 class _ZoomableGalleryImage extends StatefulWidget {
   final String imageUrl;
   final String thumbUrl;
+  final int? thumbCacheWidth;
   final String fallbackUrl;
   final bool isLongImage;
   final String? liveVideoUrl;
@@ -530,6 +568,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
   const _ZoomableGalleryImage({
     required this.imageUrl,
     required this.thumbUrl,
+    this.thumbCacheWidth,
     required this.fallbackUrl,
     this.isLongImage = false,
     this.liveVideoUrl,
@@ -839,7 +878,11 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                                 widget.thumbUrl != widget.imageUrl)
                               Image.network(
                                 widget.thumbUrl,
-                                cacheWidth: 360,
+                                cacheWidth: widget.thumbCacheWidth,
+                                width: longMode ? viewportSize.width : null,
+                                alignment: longMode
+                                    ? Alignment.topCenter
+                                    : Alignment.center,
                                 headers: _httpHeaders,
                                 fit: mainFit,
                                 gaplessPlayback: true,

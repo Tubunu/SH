@@ -55,9 +55,47 @@ class PicGrid extends ConsumerStatefulWidget {
   final void Function(int index)? onLongPress;
   final double maxWidth;
 
+  static const Map<String, String> imageHttpHeaders = {
+    'Referer': 'https://weibo.com/',
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36',
+  };
+
   /// Normalizes a Weibo CDN picture URL to the cached thumbnail width variant.
   static String thumbUrl(String url, {int width = 360}) =>
       ShareActions.thumbVariantUrl(url, width: width);
+
+  /// Exact `(url, cacheWidth)` pair cached by `PicGrid`, shared with
+  /// `GalleryPage` and its zoom-route proxy so opening an image hits the warm
+  /// `ImageCache` synchronously without a black flash frame.
+  static ({String url, int? cacheWidth}) cachedSpecFor(
+    String url, {
+    required AppSettings settings,
+    required bool isWifi,
+    required int width,
+    bool isGif = false,
+  }) {
+    final quality = settings.imageQuality;
+    String resolvedUrl;
+    final int? decodeWidth;
+    if (quality == 4 && width >= 720) {
+      resolvedUrl = ShareActions.hdUrl(url);
+      decodeWidth = 1080;
+    } else if (quality == 2) {
+      resolvedUrl = PicGrid.thumbUrl(url, width: 360);
+      decodeWidth = 240;
+    } else if (quality == 3 || (quality == 5 && isWifi)) {
+      resolvedUrl = PicGrid.thumbUrl(url, width: width);
+      decodeWidth = width;
+    } else {
+      resolvedUrl = PicGrid.thumbUrl(url, width: 360);
+      decodeWidth = width >= 720 ? 540 : 360;
+    }
+    if (settings.httpDns && resolvedUrl.startsWith('http://')) {
+      resolvedUrl = 'https://${resolvedUrl.substring(7)}';
+    }
+    return (url: resolvedUrl, cacheWidth: isGif ? null : decodeWidth);
+  }
 
   const PicGrid({
     super.key,
@@ -423,25 +461,15 @@ class _PicGridState extends ConsumerState<PicGrid> {
   }) {
     final settings = ref.read(settingsProvider);
     final isWifi = NetworkStatus.instance.isWifi;
-    final quality = settings.imageQuality;
-    String resolvedUrl;
-    final int? decodeWidth;
-    if (quality == 4 && width >= 720) {
-      resolvedUrl = ShareActions.hdUrl(url);
-      decodeWidth = 1080;
-    } else if (quality == 2) {
-      resolvedUrl = PicGrid.thumbUrl(url, width: 360);
-      decodeWidth = 240;
-    } else if (quality == 3 || (quality == 5 && isWifi)) {
-      resolvedUrl = PicGrid.thumbUrl(url, width: width);
-      decodeWidth = width;
-    } else {
-      resolvedUrl = PicGrid.thumbUrl(url, width: 360);
-      decodeWidth = width >= 720 ? 540 : 360;
-    }
-    if (settings.httpDns && resolvedUrl.startsWith('http://')) {
-      resolvedUrl = 'https://${resolvedUrl.substring(7)}';
-    }
+    final spec = PicGrid.cachedSpecFor(
+      url,
+      settings: settings,
+      isWifi: isWifi,
+      width: width,
+      isGif: isGif,
+    );
+    final resolvedUrl = spec.url;
+    final decodeWidth = spec.cacheWidth;
 
     final pauseGif = isGif && !settings.shouldAutoPlayMedia(isWifi: isWifi);
     final filter = ShareColors.activeImageFilter;
@@ -451,7 +479,8 @@ class _PicGridState extends ConsumerState<PicGrid> {
           ? _StaticGifFrameImage(url: resolvedUrl, fit: fit)
           : Image.network(
               resolvedUrl,
-              cacheWidth: isGif ? null : decodeWidth,
+              cacheWidth: decodeWidth,
+              headers: PicGrid.imageHttpHeaders,
               fit: fit,
               gaplessPlayback: true,
               frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
