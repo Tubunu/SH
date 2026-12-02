@@ -54,6 +54,18 @@ class _MessagePageState extends ConsumerState<MessagePage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<SessionState>(sessionProvider, (previous, next) {
+      final prevLoggedIn = previous?.isLoggedIn ?? false;
+      final prevUid = previous?.account?.uid ?? '';
+      final nextUid = next.account?.uid ?? '';
+      if (prevLoggedIn == next.isLoggedIn && prevUid == nextUid) return;
+      if (next.isLoggedIn) {
+        _loadUnread();
+      } else if (mounted) {
+        setState(() => _hint = const UnreadHint());
+      }
+    });
+
     final session = ref.watch(sessionProvider);
     final loggedIn = session.isLoggedIn;
 

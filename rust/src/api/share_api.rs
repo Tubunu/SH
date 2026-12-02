@@ -1676,6 +1676,196 @@ pub async fn friends_list_dual(
     }
 }
 
+fn json_non_neg_i64(val: &Value) -> Option<i64> {
+    if let Some(n) = val.as_i64() {
+        return (n >= 0).then_some(n);
+    }
+    if let Some(n) = val.as_u64() {
+        return i64::try_from(n).ok();
+    }
+    if let Some(s) = val.as_str() {
+        if let Ok(n) = s.trim().parse::<i64>() {
+            return (n >= 0).then_some(n);
+        }
+    }
+    None
+}
+
+fn first_int_by_keys(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(v) = map.get(*key).and_then(json_non_neg_i64) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn sum_dm_unread_from_value(val: &Value) -> i64 {
+    let containers = [
+        val.as_object(),
+        val.get("data").and_then(|v| v.as_object()),
+    ];
+    for container in containers.into_iter().flatten() {
+        for key in ["conversations", "contacts", "user_list", "list", "data"] {
+            if let Some(arr) = container.get(key).and_then(|v| v.as_array()) {
+                let mut total = 0i64;
+                for item in arr {
+                    if let Some(obj) = item.as_object() {
+                        if let Some(n) =
+                            first_int_by_keys(obj, &["unread_count", "unread", "new_message_count"])
+                        {
+                            total += n;
+                        }
+                    }
+                }
+                return total;
+            }
+        }
+    }
+    0
+}
+
+fn absorb_unread_object(
+    obj: &serde_json::Map<String, Value>,
+    cmt: &mut i64,
+    mention_status: &mut i64,
+    mention_cmt: &mut i64,
+    attitude: &mut i64,
+    dm_direct: &mut i64,
+    dm_friends: &mut i64,
+    dm_groups: &mut i64,
+) {
+    if let Some(v) = first_int_by_keys(obj, &["cmt", "comment", "comments", "comment_to_me", "comments_to_me"]) {
+        *cmt = (*cmt).max(v);
+    }
+    if let Some(v) = first_int_by_keys(obj, &["mention_status", "at_weibo", "atweibo", "at_status"]) {
+        *mention_status = (*mention_status).max(v);
+    }
+    if let Some(v) = first_int_by_keys(obj, &["mention_cmt", "at_comment", "atcomment", "comment_mention", "at_cmt"]) {
+        *mention_cmt = (*mention_cmt).max(v);
+    }
+    if let Some(v) = first_int_by_keys(obj, &["attitude", "attitudes", "like", "likes", "like_to_me", "zan"]) {
+        *attitude = (*attitude).max(v);
+    }
+    if let Some(v) = first_int_by_keys(obj, &["dm", "dm_single"]) {
+        *dm_direct = (*dm_direct).max(v);
+    }
+    if let Some(v) = obj.get("page_friends_to_me").and_then(json_non_neg_i64) {
+        *dm_friends = (*dm_friends).max(v);
+    }
+    if let Some(v) = obj.get("page_group_to_me").and_then(json_non_neg_i64) {
+        *dm_groups = (*dm_groups).max(v);
+    }
+
+    if let Some(apps) = obj.get("apps").and_then(|v| v.as_array()) {
+        for app in apps {
+            let Some(app_obj) = app.as_object() else { continue };
+            let name = ["app_name", "name", "id", "app_id", "type"]
+                .iter()
+                .find_map(|k| match app_obj.get(*k) {
+                    Some(Value::String(s)) if !s.is_empty() => Some(s.to_lowercase()),
+                    Some(Value::Number(n)) => Some(n.to_string()),
+                    _ => None,
+                });
+            let Some(name) = name else { continue };
+            let Some(v) = first_int_by_keys(
+                app_obj,
+                &["unread", "count", "num", "unread_count", "badge", "value"],
+            ) else {
+                continue;
+            };
+            match name.as_str() {
+                "cmt" | "comment" | "comments" | "comment_to_me" | "comments_to_me" | "cmt_num" | "评论" | "收到的评论" => {
+                    *cmt = (*cmt).max(v);
+                }
+                "at_weibo" | "atweibo" | "at" | "mention" | "mention_status" | "at_status" | "atme" | "@我" | "微博@我" => {
+                    *mention_status = (*mention_status).max(v);
+                }
+                "at_comment" | "atcomment" | "comment_mention" | "mention_cmt" | "at_cmt" | "评论@我" => {
+                    *mention_cmt = (*mention_cmt).max(v);
+                }
+                "attitude" | "attitudes" | "like" | "likes" | "like_to_me" | "zan" | "赞" | "收到的赞" => {
+                    *attitude = (*attitude).max(v);
+                }
+                "dm" | "dm_single" | "chat" | "message" | "私信" => {
+                    *dm_direct = (*dm_direct).max(v);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for nested_key in ["remind", "unread", "count", "notice"] {
+        if let Some(nested) = obj.get(nested_key).and_then(|v| v.as_object()) {
+            absorb_unread_object(
+                nested,
+                cmt,
+                mention_status,
+                mention_cmt,
+                attitude,
+                dm_direct,
+                dm_friends,
+                dm_groups,
+            );
+        }
+    }
+}
+
+fn merge_web_unread_values(
+    ajax_val: Option<&Value>,
+    m_val: Option<&Value>,
+    dm_val: Option<&Value>,
+) -> Value {
+    let mut cmt = 0i64;
+    let mut mention_status = 0i64;
+    let mut mention_cmt = 0i64;
+    let mut attitude = 0i64;
+    let mut dm_direct = 0i64;
+    let mut dm_friends = 0i64;
+    let mut dm_groups = 0i64;
+
+    for src in [ajax_val, m_val].into_iter().flatten() {
+        if let Some(top) = src.as_object() {
+            absorb_unread_object(
+                top,
+                &mut cmt,
+                &mut mention_status,
+                &mut mention_cmt,
+                &mut attitude,
+                &mut dm_direct,
+                &mut dm_friends,
+                &mut dm_groups,
+            );
+            if let Some(data) = top.get("data").and_then(|v| v.as_object()) {
+                absorb_unread_object(
+                    data,
+                    &mut cmt,
+                    &mut mention_status,
+                    &mut mention_cmt,
+                    &mut attitude,
+                    &mut dm_direct,
+                    &mut dm_friends,
+                    &mut dm_groups,
+                );
+            }
+        }
+    }
+
+    let dm_contacts = dm_val.map(sum_dm_unread_from_value).unwrap_or(0);
+    let dm_total = dm_direct.max(dm_friends + dm_groups).max(dm_contacts);
+    let page_friends = dm_friends.max(dm_total.saturating_sub(dm_groups));
+
+    serde_json::json!({
+        "cmt": cmt,
+        "mention_status": mention_status,
+        "mention_cmt": mention_cmt,
+        "attitude": attitude,
+        "dm": dm_total,
+        "page_friends_to_me": page_friends,
+        "page_group_to_me": dm_groups,
+    })
+}
+
 pub async fn unread_count_dual() -> Result<String, String> {
     let engine = core()?;
     if engine.active_session_has_gsid() {
@@ -1685,9 +1875,49 @@ pub async fn unread_count_dual() -> Result<String, String> {
         }
     }
     if engine.clean_active_web_cookie().is_some() {
-        if let Ok(v) = engine.web_ajax_get("ajax/message/unreadHint", &[]).await {
-            return serde_json::to_string(&v).map_err(|e| e.to_string());
-        }
+        let (ajax_res, m_res) = tokio::join!(
+            engine.web_ajax_get("ajax/message/unreadHint", &[]),
+            engine.m_weibo_get("api/remind/unread", &[]),
+        );
+        let preliminary = merge_web_unread_values(ajax_res.as_ref().ok(), m_res.as_ref().ok(), None);
+        let has_hint_dm = preliminary
+            .get("dm")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            > 0;
+        let dm_val = if has_hint_dm {
+            None
+        } else {
+            let contacts_query = vec![
+                ("count", "20".to_string()),
+                ("add_virtual_user", "3,4".to_string()),
+                ("is_include_group", "1".to_string()),
+                ("my_group", "1".to_string()),
+                ("source", WEBIM_SOURCE.to_string()),
+            ];
+            match engine
+                .web_request(
+                    "GET",
+                    "https://api.weibo.com/webim/2/direct_messages/contacts.json",
+                    &contacts_query,
+                    None,
+                    "https://api.weibo.com/chat",
+                )
+                .await
+            {
+                Ok(v) => Some(v),
+                Err(_) => engine
+                    .m_weibo_get("api/chat/list", &[("count", "20".to_string()), ("page", "1".to_string())])
+                    .await
+                    .ok(),
+            }
+        };
+        let merged = merge_web_unread_values(
+            ajax_res.as_ref().ok(),
+            m_res.as_ref().ok(),
+            dm_val.as_ref(),
+        );
+        return serde_json::to_string(&merged).map_err(|e| e.to_string());
     }
     Ok("{}".to_string())
 }
@@ -4485,5 +4715,44 @@ mod tests {
         assert_eq!(norm["statuses"][0]["text"], "m-weibo-post");
         assert_eq!(norm["max_id"], "500");
         assert_eq!(norm["hasmore"], true);
+    }
+
+    #[test]
+    fn test_merge_web_unread_values_combines_ajax_m_weibo_and_contacts() {
+        let ajax = serde_json::json!({
+            "ok": 1,
+            "data": {
+                "apps": [
+                    {"app_name": "cmt", "unread": 3},
+                    {"app_name": "mention_status", "unread": 2},
+                    {"name": "attitude", "unread_count": 4}
+                ],
+                "page_friends_to_me": 0,
+                "page_group_to_me": 1
+            }
+        });
+        let m_weibo = serde_json::json!({
+            "ok": 1,
+            "data": {
+                "cmt": 5,
+                "mention_cmt": 1,
+                "dm": 0
+            }
+        });
+        let contacts = serde_json::json!({
+            "contacts": [
+                {"user": {"id": 1}, "unread_count": 2},
+                {"user": {"id": 2}, "unread_count": 1}
+            ]
+        });
+
+        let merged = merge_web_unread_values(Some(&ajax), Some(&m_weibo), Some(&contacts));
+        assert_eq!(merged["cmt"], 5);
+        assert_eq!(merged["mention_status"], 2);
+        assert_eq!(merged["mention_cmt"], 1);
+        assert_eq!(merged["attitude"], 4);
+        assert_eq!(merged["dm"], 3);
+        assert_eq!(merged["page_group_to_me"], 1);
+        assert_eq!(merged["page_friends_to_me"], 2);
     }
 }

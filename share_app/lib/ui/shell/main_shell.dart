@@ -25,14 +25,17 @@ class MainShell extends ConsumerStatefulWidget {
   ConsumerState<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends ConsumerState<MainShell> {
+class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserver {
   int _index = 0;
+  int? _animatingTargetTab;
   bool _navVisible = true;
   bool _drawerOpen = false;
+  bool _lastHideHotTab = false;
   Offset? _dragStart;
   DateTime? _lastHomeTapAt;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _feedKey = GlobalKey<FeedPageState>();
+  late final PageController _pageController = PageController(initialPage: 0);
   UnreadHint _hint = const UnreadHint();
   int _lastUnreadCount = -1;
   DateTime? _lastBackPressAt;
@@ -52,6 +55,8 @@ class _MainShellState extends ConsumerState<MainShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _lastHideHotTab = ref.read(settingsProvider).hideHotTab;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadUnread();
       WeiboApi.instance.warmEmotions();
@@ -60,8 +65,25 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _unreadTimer?.cancel();
+    _pageController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _loadUnread();
+    }
+  }
+
+  List<int> _visibleTabs(bool hideHotTab) => [0, if (!hideHotTab) 1, 2, 3];
+
+  int _pageIndexForTab(int tab, bool hideHotTab) {
+    final visible = _visibleTabs(hideHotTab);
+    final pos = visible.indexOf(tab);
+    return pos >= 0 ? pos : 0;
   }
 
   Future<void> _loadUnread() async {
@@ -104,13 +126,52 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 
   void _select(int index) {
-    final target = index.clamp(0, _pages.length - 1);
-    if (target != _index) {
+    final hideHotTab = ref.read(settingsProvider).hideHotTab;
+    var target = index.clamp(0, _pages.length - 1);
+    if (hideHotTab && target == 1) target = 0;
+    final prev = _index;
+    if (target != prev) {
       setState(() {
         _index = target;
         _navVisible = true;
       });
-      if (target == 2) _loadUnread();
+      if (target == 2 || target == 0 || prev == 2) _loadUnread();
+      _syncUnreadPolling();
+      final targetPage = _pageIndexForTab(target, hideHotTab);
+      if (_pageController.hasClients) {
+        _animatingTargetTab = target;
+        _pageController
+            .animateToPage(
+              targetPage,
+              duration: const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+            )
+            .whenComplete(() {
+          if (mounted && _animatingTargetTab == target) {
+            _animatingTargetTab = null;
+          }
+        });
+      }
+    }
+  }
+
+  void _onPageChanged(int pageIndex, bool hideHotTab) {
+    final visible = _visibleTabs(hideHotTab);
+    if (pageIndex < 0 || pageIndex >= visible.length) return;
+    final tab = visible[pageIndex];
+    if (_animatingTargetTab != null) {
+      if (tab == _animatingTargetTab) {
+        _animatingTargetTab = null;
+      }
+      return;
+    }
+    if (tab != _index) {
+      final prev = _index;
+      setState(() {
+        _index = tab;
+        _navVisible = true;
+      });
+      if (tab == 2 || tab == 0 || prev == 2) _loadUnread();
       _syncUnreadPolling();
     }
   }
@@ -141,7 +202,13 @@ class _MainShellState extends ConsumerState<MainShell> {
     final settings = ref.watch(settingsProvider);
 
     ref.listen<SessionState>(sessionProvider, (previous, next) {
-      if ((previous?.isLoggedIn ?? false) == next.isLoggedIn) return;
+      final prevUid = previous?.account?.uid ?? '';
+      final nextUid = next.account?.uid ?? '';
+      if ((previous?.isLoggedIn ?? false) == next.isLoggedIn &&
+          prevUid == nextUid &&
+          (previous?.loading ?? false) == next.loading) {
+        return;
+      }
       if (next.isLoggedIn) {
         _loadUnread();
       } else {
@@ -157,6 +224,21 @@ class _MainShellState extends ConsumerState<MainShell> {
     final fab = _buildFab(settings);
     final fabLeft = settings.showFabFromLeft;
     final hideHotTab = settings.hideHotTab;
+    final visibleTabs = _visibleTabs(hideHotTab);
+    if (_lastHideHotTab != hideHotTab) {
+      _lastHideHotTab = hideHotTab;
+      if (hideHotTab && _index == 1) {
+        _index = 0;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_pageController.hasClients) return;
+        final expectedPage = _pageIndexForTab(_index, hideHotTab);
+        if (_pageController.page?.round() != expectedPage) {
+          _animatingTargetTab = null;
+          _pageController.jumpToPage(expectedPage);
+        }
+      });
+    }
     final unread = settings.filteredUnreadCount(_hint, applyRedDotFilter: true);
 
     final coloredNav =
@@ -306,15 +388,19 @@ class _MainShellState extends ConsumerState<MainShell> {
             }
             return false;
           },
-          child: IndexedStack(
-            index: _index,
-            children: [
-              for (var i = 0; i < _pages.length; i++)
-                TickerMode(
-                  enabled: _index == i,
-                  child: RepaintBoundary(child: _pages[i]),
-                ),
-            ],
+          child: PageView.builder(
+            controller: _pageController,
+            physics: const PageScrollPhysics(),
+            itemCount: visibleTabs.length,
+            onPageChanged: (pageIndex) => _onPageChanged(pageIndex, hideHotTab),
+            itemBuilder: (_, pageIndex) {
+              final tabIndex = visibleTabs[pageIndex];
+              return _KeepAliveTabPage(
+                key: ValueKey('main_tab_$tabIndex'),
+                active: _index == tabIndex,
+                child: _pages[tabIndex],
+              );
+            },
           ),
         ),
       ),
@@ -461,6 +547,35 @@ class _MainShellState extends ConsumerState<MainShell> {
         text,
         style: const TextStyle(fontSize: 9.5, color: Colors.white, height: 1.05),
       ),
+    );
+  }
+}
+
+class _KeepAliveTabPage extends StatefulWidget {
+  final bool active;
+  final Widget child;
+
+  const _KeepAliveTabPage({
+    super.key,
+    required this.active,
+    required this.child,
+  });
+
+  @override
+  State<_KeepAliveTabPage> createState() => _KeepAliveTabPageState();
+}
+
+class _KeepAliveTabPageState extends State<_KeepAliveTabPage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return TickerMode(
+      enabled: widget.active,
+      child: RepaintBoundary(child: widget.child),
     );
   }
 }

@@ -3051,24 +3051,40 @@ void main() {
     );
     await tester.pump();
 
+    PageView mainPageView() => tester.widget<PageView>(find.byType(PageView));
+    TickerMode tabTicker(int tabIndex) => tester.widget<TickerMode>(
+          find.descendant(
+            of: find.byKey(ValueKey('main_tab_$tabIndex')),
+            matching: find.byType(TickerMode),
+          ),
+        );
+
     // Switch from 首页 (0) -> 热门 (1)
     await tester.tap(find.text('热门').last);
     await tester.pump();
-    final stackOnHot = tester.widget<IndexedStack>(find.byType(IndexedStack));
-    expect(stackOnHot.index, 1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(mainPageView().controller!.page, greaterThan(0.0));
+    expect(mainPageView().controller!.page, lessThan(1.0));
+    // During horizontal slide, both pages are onscreen: active tab has TickerMode enabled, off-tab disabled.
+    expect(tabTicker(1).enabled, isTrue);
+    expect(tabTicker(0).enabled, isFalse);
+
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(mainPageView().controller!.page?.round(), 1);
+    expect(tabTicker(1).enabled, isTrue);
 
     // Switch from 热门 (1) -> 首页 (0): a single pump (zero 300ms DoubleTap timeout!)
-    // must switch immediately instead of stalling in DoubleTapGestureRecognizer.
+    // must start scrolling back immediately instead of stalling in DoubleTapGestureRecognizer.
     await tester.tap(find.text('首页').last);
     await tester.pump();
-    final stackBackHome = tester.widget<IndexedStack>(find.byType(IndexedStack));
-    expect(stackBackHome.index, 0);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(mainPageView().controller!.page, lessThan(1.0));
+    expect(tabTicker(0).enabled, isTrue);
+    expect(tabTicker(1).enabled, isFalse);
 
-    // Off-screen tabs have TickerMode disabled to keep transitions snappy.
-    final tickerModes = stackBackHome.children.whereType<TickerMode>().toList();
-    expect(tickerModes.length, 4);
-    expect(tickerModes[0].enabled, isTrue);
-    expect(tickerModes[1].enabled, isFalse);
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(mainPageView().controller!.page?.round(), 0);
+    expect(tabTicker(0).enabled, isTrue);
   });
 
   test('SessionNotifier.loginWithCookie validates SUB= presence before calling network',
@@ -3551,5 +3567,94 @@ void main() {
     // Once zoom completes, main high-res/original mounts inside AnimatedOpacity to fade in cleanly.
     expect(find.byKey(const ValueKey('gallery_zoom_proxy')), findsNothing);
     expect(find.byType(AnimatedOpacity), findsOneWidget);
+  });
+
+  test('UnreadHint.parse supports Web login unreadHint, m.weibo remind/unread, and merged dual JSON',
+      () {
+    // 1. m.weibo.cn/api/remind/unread or direct data.* map
+    final mWeiboHint = UnreadHint.parse(jsonEncode({
+      'ok': 1,
+      'data': {
+        'cmt': 4,
+        'mention_status': 2,
+        'mention_cmt': 1,
+        'attitude': 6,
+        'dm': 3,
+      },
+    }));
+    expect(mWeiboHint.countFor(NoticeKind.comment), 4);
+    expect(mWeiboHint.countFor(NoticeKind.atWeibo), 2);
+    expect(mWeiboHint.countFor(NoticeKind.atComment), 1);
+    expect(mWeiboHint.countFor(NoticeKind.like), 6);
+    expect(mWeiboHint.dm, 3);
+    expect(const AppSettings().filteredUnreadCount(mWeiboHint), 16);
+
+    // 2. weibo.com/ajax/message/unreadHint with data.apps[] aliases + nested remind
+    final webAjaxHint = UnreadHint.parse(jsonEncode({
+      'ok': 1,
+      'data': {
+        'apps': [
+          {'app_name': 'mention_status', 'unread_count': 2},
+          {'name': 'cmt', 'unread': 5},
+          {'id': 'attitude', 'count': 7},
+          {'app_name': 'mention_cmt', 'num': 1},
+        ],
+        'page_friends_to_me': 2,
+        'page_group_to_me': 1,
+      },
+    }));
+    expect(webAjaxHint.countFor(NoticeKind.atWeibo), 2);
+    expect(webAjaxHint.countFor(NoticeKind.comment), 5);
+    expect(webAjaxHint.countFor(NoticeKind.like), 7);
+    expect(webAjaxHint.countFor(NoticeKind.atComment), 1);
+    expect(webAjaxHint.dm, 3);
+    expect(const AppSettings().filteredUnreadCount(webAjaxHint), 18);
+
+    // 3. Merged Rust unread_count_dual output with both dm and page_* does not double-count DM
+    final mergedDualHint = UnreadHint.parse(jsonEncode({
+      'cmt': 5,
+      'mention_status': 2,
+      'mention_cmt': 1,
+      'attitude': 4,
+      'dm': 3,
+      'page_friends_to_me': 2,
+      'page_group_to_me': 1,
+    }));
+    expect(mergedDualHint.dm, 3);
+    expect(const AppSettings().filteredUnreadCount(mergedDualHint), 15);
+  });
+
+  testWidgets('MainShell supports horizontal PageView swipe between tabs and respects hideHotTab',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(
+            (_) => SettingsNotifier(
+              const AppSettings(
+                themeKey: 'white',
+                prefs: {'hide_hot_tab': true},
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: MainShell()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('热门'), findsNothing);
+    expect(find.text('首页'), findsOneWidget);
+    expect(find.text('消息'), findsOneWidget);
+
+    final pageView = tester.widget<PageView>(find.byType(PageView));
+    // With hideHotTab=true, visible pages are [首页, 消息, 我] (count 3).
+    expect(pageView.childrenDelegate.estimatedChildCount, 3);
+
+    // Swipe right-to-left horizontally on PageView -> moves from 首页 (0) to 消息 (page 1).
+    await tester.fling(find.byType(PageView), const Offset(-260, 0), 900);
+    await tester.pumpAndSettle();
+    expect(pageView.controller!.page?.round(), 1);
   });
 }

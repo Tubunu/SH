@@ -205,10 +205,45 @@ class UnreadHint {
   }
 
   static const Map<NoticeKind, List<String>> _aliases = {
-    NoticeKind.atWeibo: ['at_weibo', 'atweibo', 'at', 'mention'],
-    NoticeKind.comment: ['cmt', 'comment', 'comments'],
-    NoticeKind.like: ['attitude', 'attitudes', 'like', 'likes'],
-    NoticeKind.atComment: ['at_comment', 'atcomment', 'comment_mention'],
+    NoticeKind.atWeibo: [
+      'at_weibo',
+      'atweibo',
+      'at',
+      'mention',
+      'mention_status',
+      'at_status',
+      'atme',
+      '@我',
+      '微博@我',
+    ],
+    NoticeKind.comment: [
+      'cmt',
+      'comment',
+      'comments',
+      'comment_to_me',
+      'comments_to_me',
+      'cmt_num',
+      '评论',
+      '收到的评论',
+    ],
+    NoticeKind.like: [
+      'attitude',
+      'attitudes',
+      'like',
+      'likes',
+      'like_to_me',
+      'zan',
+      '赞',
+      '收到的赞',
+    ],
+    NoticeKind.atComment: [
+      'at_comment',
+      'atcomment',
+      'comment_mention',
+      'mention_cmt',
+      'at_cmt',
+      '评论@我',
+    ],
   };
 
   static List<String> _keysFor(NoticeKind kind) => _aliases[kind] ?? const [];
@@ -216,44 +251,70 @@ class UnreadHint {
   static UnreadHint parse(String raw) {
     final json = decodeObject(raw);
     final counts = <String, int>{};
+    var dmUsers = 0;
+    var dmGroups = 0;
+    var msgBox = 0;
 
-    final data = json['data'];
-    if (data is Map<String, dynamic>) {
-      final apps = data['apps'];
+    void putMax(String key, int? value) {
+      if (value == null || value <= 0) return;
+      final existing = counts[key] ?? 0;
+      if (value > existing) counts[key] = value;
+    }
+
+    void absorbMap(Map<String, dynamic> map) {
+      final apps = map['apps'];
       if (apps is List) {
         for (final app in apps.whereType<Map<String, dynamic>>()) {
-          final name = _firstString(app, const ['app_name', 'name', 'id', 'app_id']);
-          final value = _firstInt(app, const ['unread', 'count', 'num', 'unread_count', 'badge']);
-          if (name != null && value != null && value > 0) {
-            counts[name.toLowerCase()] = value;
+          final name = _firstString(app, const ['app_name', 'name', 'id', 'app_id', 'type']);
+          final value = _firstInt(
+            app,
+            const ['unread', 'count', 'num', 'unread_count', 'badge', 'value'],
+          );
+          if (name != null) {
+            putMax(name.toLowerCase(), value);
           }
         }
       }
-      return UnreadHint(
-        counts: counts,
-        dmUsers: jsonInt(data['page_friends_to_me']),
-        dmGroups: jsonInt(data['page_group_to_me']),
-      );
+
+      putMax('at_weibo', _firstInt(map, const ['mention_status', 'at_weibo', 'atweibo', 'at_status']));
+      putMax('cmt', _firstInt(map, const ['cmt', 'comment', 'comments', 'comment_to_me', 'comments_to_me']));
+      putMax('attitude', _firstInt(map, const ['attitude', 'attitudes', 'like', 'likes', 'like_to_me', 'zan']));
+      putMax('at_comment', _firstInt(map, const ['mention_cmt', 'at_comment', 'atcomment', 'comment_mention', 'at_cmt']));
+
+      final dmDirect = _firstInt(map, const ['dm', 'dm_single']) ?? 0;
+      final pf = _firstInt(map, const ['page_friends_to_me']) ?? 0;
+      final pg = _firstInt(map, const ['page_group_to_me']) ?? 0;
+      final mb = _firstInt(map, const ['msgbox']) ?? 0;
+      if (pg > dmGroups) dmGroups = pg;
+      final effectiveUsers = pf > 0 ? pf : dmDirect;
+      if (effectiveUsers > dmUsers) dmUsers = effectiveUsers;
+      if (dmDirect > dmUsers + dmGroups) {
+        dmUsers = dmDirect - dmGroups;
+      }
+      if (mb > msgBox) msgBox = mb;
+
+      for (final nestedKey in const ['remind', 'unread', 'count', 'notice']) {
+        final nested = map[nestedKey];
+        if (nested is Map<String, dynamic>) {
+          absorbMap(nested);
+        }
+      }
     }
 
-    // Mobile `/2/remind/unread_count` top-level payload:
-    // { cmt, mention_status, mention_cmt, attitude, dm, dm_single, group, msgbox, follower }
-    void putIfPos(String key, List<String> srcKeys) {
-      final v = _firstInt(json, srcKeys);
-      if (v != null && v > 0) counts[key] = v;
+    final data = json['data'];
+    if (data is Map<String, dynamic>) {
+      absorbMap(data);
+    }
+    absorbMap(json);
+
+    if (dmGroups == 0 && msgBox > 0 && msgBox != dmUsers) {
+      dmGroups = msgBox;
     }
 
-    putIfPos('at_weibo', const ['mention_status']);
-    putIfPos('cmt', const ['cmt']);
-    putIfPos('attitude', const ['attitude']);
-    putIfPos('at_comment', const ['mention_cmt']);
-
-    final dmUsers = _firstInt(json, const ['dm', 'dm_single', 'page_friends_to_me']) ?? 0;
-    final dmGroups = _firstInt(json, const ['page_group_to_me', 'msgbox']) ?? 0;
     return UnreadHint(
       counts: counts,
       dmUsers: dmUsers,
-      dmGroups: dmGroups == dmUsers ? 0 : dmGroups,
+      dmGroups: dmGroups,
     );
   }
 
