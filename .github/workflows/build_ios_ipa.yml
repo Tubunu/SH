@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       build_name:
-        description: "CFBundleShortVersionString (e.g. 1.6.7)"
+        description: "CFBundleShortVersionString (e.g. 1.6.8)"
         required: false
-        default: "1.6.7"
+        default: "1.6.8"
       build_number:
-        description: "CFBundleVersion (e.g. 32)"
+        description: "CFBundleVersion (e.g. 33)"
         required: false
-        default: "32"
+        default: "33"
   push:
     branches:
       - main

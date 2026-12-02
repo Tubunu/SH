@@ -96,6 +96,7 @@ class GalleryPage extends ConsumerStatefulWidget {
 
 class _GalleryPageState extends ConsumerState<GalleryPage> {
   final Set<int> _originalIndexes = {};
+  final Set<int> _detectedLongIndexes = {};
 
   String _urlForIndex(int index) {
     final pic = widget.pics[index];
@@ -158,7 +159,10 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
     final allowDragBack = settings.flag('drag_photo_back');
-    final canDragDismiss = allowDragBack && !_isZoomed;
+    final isCurrentLong = widget.pics.isNotEmpty &&
+        (widget.pics[_index].isLongImage ||
+            _detectedLongIndexes.contains(_index));
+    final canDragDismiss = allowDragBack && !_isZoomed && !isCurrentLong;
     final allowClickBack = settings.flag('click_photo_back');
     final opacity = (1 - _dragOffset.abs() / 400).clamp(0.2, 1.0);
 
@@ -204,7 +208,12 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                 itemBuilder: (context, index) {
                   final pic = widget.pics[index];
                   final imgUrl = _urlForIndex(index);
-                  final thumbUrl = PicGrid.thumbUrl(pic.url);
+                  final isLong = pic.isLongImage ||
+                      _detectedLongIndexes.contains(index);
+                  // Long-image CDN thumbnails (/wap360/ /orj360/) are cropped
+                  // to a short box; keeping them behind the full strip causes
+                  // a wide blurry layer to stick out behind the crisp image.
+                  final thumbUrl = isLong ? '' : PicGrid.thumbUrl(pic.url);
                   final fallbackUrl = (pic.large != null && pic.large != imgUrl)
                       ? pic.large!
                       : pic.url;
@@ -212,10 +221,16 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                     imageUrl: imgUrl,
                     thumbUrl: thumbUrl,
                     fallbackUrl: fallbackUrl,
+                    isLongImage: isLong,
                     liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
                     autoPlayLive: settings.shouldAutoPlayMedia(),
                     improveQuality: settings.bigImageImprove,
                     isActive: index == _index,
+                    onLongImageDetected: () {
+                      if (mounted && !_detectedLongIndexes.contains(index)) {
+                        setState(() => _detectedLongIndexes.add(index));
+                      }
+                    },
                     onTap: allowClickBack ? () => Navigator.of(context).maybePop() : null,
                     onLongPress: () => _showImageMenu(index),
                     onZoomChanged: (zoomed) {
@@ -502,10 +517,12 @@ class _ZoomableGalleryImage extends StatefulWidget {
   final String imageUrl;
   final String thumbUrl;
   final String fallbackUrl;
+  final bool isLongImage;
   final String? liveVideoUrl;
   final bool autoPlayLive;
   final bool improveQuality;
   final bool isActive;
+  final VoidCallback? onLongImageDetected;
   final VoidCallback? onTap;
   final VoidCallback onLongPress;
   final ValueChanged<bool> onZoomChanged;
@@ -514,10 +531,12 @@ class _ZoomableGalleryImage extends StatefulWidget {
     required this.imageUrl,
     required this.thumbUrl,
     required this.fallbackUrl,
+    this.isLongImage = false,
     this.liveVideoUrl,
     this.autoPlayLive = true,
     this.improveQuality = false,
     this.isActive = true,
+    this.onLongImageDetected,
     required this.onTap,
     required this.onLongPress,
     required this.onZoomChanged,
@@ -537,6 +556,10 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
   };
 
   final TransformationController _transformController = TransformationController();
+  final ValueNotifier<bool> _mainLoaded = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _detectedLong = ValueNotifier<bool>(false);
+  ImageStream? _probeStream;
+  ImageStreamListener? _probeListener;
   late final AnimationController _animController;
   Animation<Matrix4>? _animation;
   Offset _doubleTapPosition = Offset.zero;
@@ -565,9 +588,51 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     }
   }
 
+  void _probeImageDimensions() {
+    if (_probeStream != null || widget.isLongImage) return;
+    if (widget.imageUrl.trim().isEmpty) return;
+    try {
+      final stream = NetworkImage(
+        widget.imageUrl,
+        headers: _httpHeaders,
+      ).resolve(ImageConfiguration.empty);
+      final listener = ImageStreamListener(
+        (info, _) {
+          final w = info.image.width;
+          final h = info.image.height;
+          if (w > 0 && h >= w * 2.2) {
+            if (!_detectedLong.value && mounted) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _detectedLong.value = true;
+              });
+            }
+            widget.onLongImageDetected?.call();
+          }
+        },
+        onError: (_, _) {},
+      );
+      _probeStream = stream;
+      _probeListener = listener;
+      stream.addListener(listener);
+    } catch (_) {}
+  }
+
+  void _disposeProbe() {
+    if (_probeStream != null && _probeListener != null) {
+      _probeStream!.removeListener(_probeListener!);
+    }
+    _probeStream = null;
+    _probeListener = null;
+  }
+
   @override
   void didUpdateWidget(covariant _ZoomableGalleryImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.imageUrl != oldWidget.imageUrl) {
+      _disposeProbe();
+      _mainLoaded.value = false;
+      _detectedLong.value = false;
+    }
     if (widget.liveVideoUrl != oldWidget.liveVideoUrl) {
       _disposeVideo();
       if (widget.liveVideoUrl != null) {
@@ -583,6 +648,9 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
   @override
   void dispose() {
     _initEpoch++;
+    _disposeProbe();
+    _mainLoaded.dispose();
+    _detectedLong.dispose();
     _disposeVideo();
     _animController.dispose();
     _transformController.dispose();
@@ -749,90 +817,156 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
               onDoubleTap: () => _handleDoubleTap(viewportSize),
               child: InteractiveViewer(
                 transformationController: _transformController,
+                panEnabled: _isZoomed || !widget.isLongImage,
                 minScale: 1,
                 maxScale: 4,
                 onInteractionUpdate: (_) => widget.onZoomChanged(_isZoomed),
                 onInteractionEnd: (_) => widget.onZoomChanged(_isZoomed),
-                child: SizedBox(
-                  width: viewportSize.width,
-                  height: viewportSize.height,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (widget.thumbUrl.isNotEmpty &&
-                          widget.thumbUrl != widget.imageUrl)
-                        Image.network(
-                          widget.thumbUrl,
-                          cacheWidth: 360,
-                          headers: _httpHeaders,
-                          fit: BoxFit.contain,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                        ),
-                      if (widget.fallbackUrl.isNotEmpty &&
-                          widget.fallbackUrl != widget.imageUrl &&
-                          widget.fallbackUrl != widget.thumbUrl)
-                        Image.network(
-                          widget.fallbackUrl,
-                          headers: _httpHeaders,
-                          fit: BoxFit.contain,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                        ),
-                      Image.network(
-                        widget.imageUrl,
-                        headers: _httpHeaders,
-                        fit: BoxFit.contain,
-                        filterQuality: widget.improveQuality
-                            ? FilterQuality.high
-                            : FilterQuality.medium,
-                        gaplessPlayback: true,
-                        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                          if (wasSynchronouslyLoaded || frame != null) {
-                            return child;
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _detectedLong,
+                  builder: (context, detectedLong, _) {
+                    final longMode = widget.isLongImage || detectedLong;
+                    final mainFit = longMode ? BoxFit.fitWidth : BoxFit.contain;
+
+                    final placeholderLayers = ValueListenableBuilder<bool>(
+                      valueListenable: _mainLoaded,
+                      builder: (context, loaded, _) {
+                        if (loaded) return const SizedBox.shrink();
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (widget.thumbUrl.isNotEmpty &&
+                                widget.thumbUrl != widget.imageUrl)
+                              Image.network(
+                                widget.thumbUrl,
+                                cacheWidth: 360,
+                                headers: _httpHeaders,
+                                fit: mainFit,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, _, _) =>
+                                    const SizedBox.shrink(),
+                              ),
+                            if (!longMode &&
+                                widget.fallbackUrl.isNotEmpty &&
+                                widget.fallbackUrl != widget.imageUrl &&
+                                widget.fallbackUrl != widget.thumbUrl)
+                              Image.network(
+                                widget.fallbackUrl,
+                                headers: _httpHeaders,
+                                fit: mainFit,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, _, _) =>
+                                    const SizedBox.shrink(),
+                              ),
+                          ],
+                        );
+                      },
+                    );
+
+                    final mainImage = Image.network(
+                      widget.imageUrl,
+                      width: longMode ? viewportSize.width : null,
+                      headers: _httpHeaders,
+                      fit: mainFit,
+                      filterQuality: widget.improveQuality
+                          ? FilterQuality.high
+                          : FilterQuality.medium,
+                      gaplessPlayback: true,
+                      frameBuilder:
+                          (context, child, frame, wasSynchronouslyLoaded) {
+                        if (wasSynchronouslyLoaded || frame != null) {
+                          if (!_mainLoaded.value) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted && !_mainLoaded.value) {
+                                _mainLoaded.value = true;
+                                _probeImageDimensions();
+                              }
+                            });
                           }
-                          return const SizedBox.shrink();
-                        },
-                        errorBuilder: (_, _, _) =>
-                            (widget.fallbackUrl.isNotEmpty &&
-                                    widget.fallbackUrl != widget.imageUrl)
-                                ? Image.network(
-                                    widget.fallbackUrl,
-                                    headers: _httpHeaders,
-                                    fit: BoxFit.contain,
-                                    filterQuality: widget.improveQuality
-                                        ? FilterQuality.high
-                                        : FilterQuality.medium,
-                                    gaplessPlayback: true,
-                                    errorBuilder: (_, _, _) => widget.thumbUrl.isNotEmpty
-                                        ? const SizedBox.shrink()
-                                        : const Icon(
-                                            Icons.broken_image_outlined,
-                                            color: Colors.white38,
-                                            size: 40,
-                                          ),
-                                  )
-                                : (widget.thumbUrl.isNotEmpty
-                                    ? const SizedBox.shrink()
-                                    : const Icon(
-                                        Icons.broken_image_outlined,
-                                        color: Colors.white38,
-                                        size: 40,
-                                      )),
-                      ),
-                      if (showVideo &&
-                          videoSize.width > 0 &&
-                          videoSize.height > 0)
-                        FittedBox(
-                          fit: BoxFit.contain,
-                          child: SizedBox(
-                            width: videoSize.width,
-                            height: videoSize.height,
-                            child: VideoPlayer(videoController),
-                          ),
+                          return child;
+                        }
+                        return const SizedBox.shrink();
+                      },
+                      errorBuilder: (_, _, _) => (widget.fallbackUrl.isNotEmpty &&
+                              widget.fallbackUrl != widget.imageUrl)
+                          ? Image.network(
+                              widget.fallbackUrl,
+                              width: longMode ? viewportSize.width : null,
+                              headers: _httpHeaders,
+                              fit: mainFit,
+                              filterQuality: widget.improveQuality
+                                  ? FilterQuality.high
+                                  : FilterQuality.medium,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, _, _) =>
+                                  widget.thumbUrl.isNotEmpty
+                                      ? const SizedBox.shrink()
+                                      : const Icon(
+                                          Icons.broken_image_outlined,
+                                          color: Colors.white38,
+                                          size: 40,
+                                        ),
+                            )
+                          : (widget.thumbUrl.isNotEmpty
+                              ? const SizedBox.shrink()
+                              : const Icon(
+                                  Icons.broken_image_outlined,
+                                  color: Colors.white38,
+                                  size: 40,
+                                )),
+                    );
+
+                    if (longMode) {
+                      return SizedBox(
+                        width: viewportSize.width,
+                        height: viewportSize.height,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            placeholderLayers,
+                            SingleChildScrollView(
+                              physics: _isZoomed
+                                  ? const NeverScrollableScrollPhysics()
+                                  : const BouncingScrollPhysics(),
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  minHeight: viewportSize.height,
+                                  minWidth: viewportSize.width,
+                                ),
+                                child: Align(
+                                  alignment: Alignment.topCenter,
+                                  child: mainImage,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                    ],
-                  ),
+                      );
+                    }
+
+                    return SizedBox(
+                      width: viewportSize.width,
+                      height: viewportSize.height,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          placeholderLayers,
+                          mainImage,
+                          if (showVideo &&
+                              videoSize.width > 0 &&
+                              videoSize.height > 0)
+                            FittedBox(
+                              fit: BoxFit.contain,
+                              child: SizedBox(
+                                width: videoSize.width,
+                                height: videoSize.height,
+                                child: VideoPlayer(videoController),
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ),
             );
