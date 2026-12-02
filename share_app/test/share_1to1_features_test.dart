@@ -3505,4 +3505,51 @@ void main() {
       expect(img.fit, BoxFit.fitWidth);
     }
   });
+
+  testWidgets('GalleryPage zoom route defers full-res original fade-in until zoom animation finishes',
+      (tester) async {
+    const pic = Pic(
+      url: 'https://wx3.sinaimg.cn/orj360/fade_after_zoom.jpg',
+      large: 'https://wx3.sinaimg.cn/large/fade_after_zoom.jpg',
+      width: 800,
+      height: 800,
+    );
+    const status = Status(
+      id: '99111',
+      mblogid: 'M99111',
+      createdAt: '',
+      textHtml: '测试缩放完淡入原图',
+      textRaw: '测试缩放完淡入原图',
+      source: '',
+      pics: [pic],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: const [
+                StatusCard(status: status, showActions: false),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byType(Image).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // During zoom animation: proxy renders single cached thumb, no AnimatedOpacity fade-in yet.
+    expect(find.byKey(const ValueKey('gallery_zoom_proxy')), findsOneWidget);
+    expect(find.byType(AnimatedOpacity), findsNothing);
+
+    await tester.pumpAndSettle();
+    // Once zoom completes, main high-res/original mounts inside AnimatedOpacity to fade in cleanly.
+    expect(find.byKey(const ValueKey('gallery_zoom_proxy')), findsNothing);
+    expect(find.byType(AnimatedOpacity), findsOneWidget);
+  });
 }

@@ -47,6 +47,7 @@ class GalleryPage extends ConsumerStatefulWidget {
   final int initialIndex;
   final ValueNotifier<int>? activeIndexNotifier;
   final ValueNotifier<Offset>? dismissOffsetNotifier;
+  final ValueNotifier<bool>? zoomFinishedNotifier;
 
   const GalleryPage({
     super.key,
@@ -54,6 +55,7 @@ class GalleryPage extends ConsumerStatefulWidget {
     this.initialIndex = 0,
     this.activeIndexNotifier,
     this.dismissOffsetNotifier,
+    this.zoomFinishedNotifier,
   });
 
   static Route<T> route<T>({
@@ -230,6 +232,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                     autoPlayLive: settings.shouldAutoPlayMedia(),
                     improveQuality: settings.bigImageImprove,
                     isActive: index == _index,
+                    zoomFinishedNotifier: widget.zoomFinishedNotifier,
                     onLongImageDetected: () {
                       if (mounted && !_detectedLongIndexes.contains(index)) {
                         setState(() => _detectedLongIndexes.add(index));
@@ -320,13 +323,10 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   final Rect? Function(int index)? rectResolver;
   final ValueNotifier<int> activeIndexNotifier;
   final ValueNotifier<Offset> dismissOffsetNotifier;
+  final ValueNotifier<bool> zoomFinishedNotifier = ValueNotifier<bool>(false);
   final Map<int, double> _resolvedRatios = {};
 
-  static const Map<String, String> _httpHeaders = {
-    'Referer': 'https://weibo.com/',
-    'User-Agent':
-        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36',
-  };
+  static const Map<String, String> _httpHeaders = PicGrid.imageHttpHeaders;
 
   @override
   bool get opaque => false;
@@ -344,15 +344,29 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   bool get maintainState => true;
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 260);
+  Duration get transitionDuration => const Duration(milliseconds: 240);
 
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 230);
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 210);
+
+  void _onRouteAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && !zoomFinishedNotifier.value) {
+      zoomFinishedNotifier.value = true;
+    }
+  }
+
+  @override
+  Animation<double> createAnimation() {
+    final anim = super.createAnimation();
+    anim.addStatusListener(_onRouteAnimationStatus);
+    return anim;
+  }
 
   @override
   void dispose() {
     activeIndexNotifier.dispose();
     dismissOffsetNotifier.dispose();
+    zoomFinishedNotifier.dispose();
     super.dispose();
   }
 
@@ -367,6 +381,7 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
       initialIndex: initialIndex,
       activeIndexNotifier: activeIndexNotifier,
       dismissOffsetNotifier: dismissOffsetNotifier,
+      zoomFinishedNotifier: zoomFinishedNotifier,
     );
   }
 
@@ -479,14 +494,10 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
           width: pics.length == 1 ? 720 : 360,
           isGif: pic.isGif,
         );
-        final isReversing = animation.status == AnimationStatus.reverse;
-        final childOpacity = isReversing
-            ? 0.0
-            : (t < 0.55 ? 0.0 : ((t - 0.55) / 0.45).clamp(0.0, 1.0));
-        final proxyOpacity = isReversing
-            ? 1.0
-            : (t < 0.82 ? 1.0 : ((1.0 - t) / 0.18).clamp(0.0, 1.0));
 
+        // During the zoom animation render ONLY the already-cached PicGrid
+        // GPU texture with no full-screen Opacity saveLayer and no full-res
+        // network decode, keeping the zoom buttery smooth.
         return Stack(
           children: [
             Positioned.fill(
@@ -496,49 +507,26 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
                 ),
               ),
             ),
-            IgnorePointer(
-              ignoring: true,
-              child: Opacity(opacity: childOpacity, child: builtChild),
+            Visibility(
+              visible: false,
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: false,
+              child: builtChild!,
             ),
             Positioned.fromRect(
               key: const ValueKey('gallery_zoom_proxy'),
               rect: currentRect,
               child: IgnorePointer(
-                child: Opacity(
-                  opacity: proxyOpacity,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(5.0 * (1.0 - t)),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.network(
-                          cachedSpec.url,
-                          cacheWidth: cachedSpec.cacheWidth,
-                          headers: _httpHeaders,
-                          fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                        ),
-                        if (cachedSpec.url != pic.url)
-                          Image.network(
-                            pic.url,
-                            headers: _httpHeaders,
-                            fit: BoxFit.cover,
-                            gaplessPlayback: true,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          ),
-                        if (!pic.isLongImage &&
-                            pic.large != null &&
-                            pic.large != pic.url)
-                          Image.network(
-                            pic.large!,
-                            headers: _httpHeaders,
-                            fit: BoxFit.cover,
-                            gaplessPlayback: true,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          ),
-                      ],
-                    ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(5.0 * (1.0 - t)),
+                  child: Image.network(
+                    cachedSpec.url,
+                    cacheWidth: cachedSpec.cacheWidth,
+                    headers: _httpHeaders,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
                   ),
                 ),
               ),
@@ -560,6 +548,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
   final bool autoPlayLive;
   final bool improveQuality;
   final bool isActive;
+  final ValueNotifier<bool>? zoomFinishedNotifier;
   final VoidCallback? onLongImageDetected;
   final VoidCallback? onTap;
   final VoidCallback onLongPress;
@@ -575,6 +564,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
     this.autoPlayLive = true,
     this.improveQuality = false,
     this.isActive = true,
+    this.zoomFinishedNotifier,
     this.onLongImageDetected,
     required this.onTap,
     required this.onLongPress,
@@ -596,7 +586,9 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
 
   final TransformationController _transformController = TransformationController();
   final ValueNotifier<bool> _mainLoaded = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _fadeDone = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _detectedLong = ValueNotifier<bool>(false);
+  bool _wasSyncLoaded = false;
   ImageStream? _probeStream;
   ImageStreamListener? _probeListener;
   late final AnimationController _animController;
@@ -669,7 +661,9 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     super.didUpdateWidget(oldWidget);
     if (widget.imageUrl != oldWidget.imageUrl) {
       _disposeProbe();
+      _wasSyncLoaded = false;
       _mainLoaded.value = false;
+      _fadeDone.value = false;
       _detectedLong.value = false;
     }
     if (widget.liveVideoUrl != oldWidget.liveVideoUrl) {
@@ -689,6 +683,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     _initEpoch++;
     _disposeProbe();
     _mainLoaded.dispose();
+    _fadeDone.dispose();
     _detectedLong.dispose();
     _disposeVideo();
     _animController.dispose();
@@ -868,14 +863,13 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                     final mainFit = longMode ? BoxFit.fitWidth : BoxFit.contain;
 
                     final placeholderLayers = ValueListenableBuilder<bool>(
-                      valueListenable: _mainLoaded,
-                      builder: (context, loaded, _) {
-                        if (loaded) return const SizedBox.shrink();
+                      valueListenable: _fadeDone,
+                      builder: (context, done, _) {
+                        if (done) return const SizedBox.shrink();
                         return Stack(
                           fit: StackFit.expand,
                           children: [
-                            if (widget.thumbUrl.isNotEmpty &&
-                                widget.thumbUrl != widget.imageUrl)
+                            if (widget.thumbUrl.isNotEmpty)
                               Image.network(
                                 widget.thumbUrl,
                                 cacheWidth: widget.thumbCacheWidth,
@@ -889,75 +883,27 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                                 errorBuilder: (_, _, _) =>
                                     const SizedBox.shrink(),
                               ),
-                            if (!longMode &&
-                                widget.fallbackUrl.isNotEmpty &&
-                                widget.fallbackUrl != widget.imageUrl &&
-                                widget.fallbackUrl != widget.thumbUrl)
-                              Image.network(
-                                widget.fallbackUrl,
-                                headers: _httpHeaders,
-                                fit: mainFit,
-                                gaplessPlayback: true,
-                                errorBuilder: (_, _, _) =>
-                                    const SizedBox.shrink(),
-                              ),
                           ],
                         );
                       },
                     );
 
-                    final mainImage = Image.network(
-                      widget.imageUrl,
-                      width: longMode ? viewportSize.width : null,
-                      headers: _httpHeaders,
-                      fit: mainFit,
-                      filterQuality: widget.improveQuality
-                          ? FilterQuality.high
-                          : FilterQuality.medium,
-                      gaplessPlayback: true,
-                      frameBuilder:
-                          (context, child, frame, wasSynchronouslyLoaded) {
-                        if (wasSynchronouslyLoaded || frame != null) {
-                          if (!_mainLoaded.value) {
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted && !_mainLoaded.value) {
-                                _mainLoaded.value = true;
-                                _probeImageDimensions();
+                    final zoomNotifier = widget.zoomFinishedNotifier;
+                    final Widget mainImage = (zoomNotifier == null)
+                        ? _buildMainNetworkImage(viewportSize, longMode, mainFit)
+                        : ValueListenableBuilder<bool>(
+                            valueListenable: zoomNotifier,
+                            builder: (context, zoomFinished, _) {
+                              if (!zoomFinished) {
+                                return const SizedBox.shrink();
                               }
-                            });
-                          }
-                          return child;
-                        }
-                        return const SizedBox.shrink();
-                      },
-                      errorBuilder: (_, _, _) => (widget.fallbackUrl.isNotEmpty &&
-                              widget.fallbackUrl != widget.imageUrl)
-                          ? Image.network(
-                              widget.fallbackUrl,
-                              width: longMode ? viewportSize.width : null,
-                              headers: _httpHeaders,
-                              fit: mainFit,
-                              filterQuality: widget.improveQuality
-                                  ? FilterQuality.high
-                                  : FilterQuality.medium,
-                              gaplessPlayback: true,
-                              errorBuilder: (_, _, _) =>
-                                  widget.thumbUrl.isNotEmpty
-                                      ? const SizedBox.shrink()
-                                      : const Icon(
-                                          Icons.broken_image_outlined,
-                                          color: Colors.white38,
-                                          size: 40,
-                                        ),
-                            )
-                          : (widget.thumbUrl.isNotEmpty
-                              ? const SizedBox.shrink()
-                              : const Icon(
-                                  Icons.broken_image_outlined,
-                                  color: Colors.white38,
-                                  size: 40,
-                                )),
-                    );
+                              return _buildMainNetworkImage(
+                                viewportSize,
+                                longMode,
+                                mainFit,
+                              );
+                            },
+                          );
 
                     if (longMode) {
                       return SizedBox(
@@ -1078,6 +1024,87 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildMainNetworkImage(
+    Size viewportSize,
+    bool longMode,
+    BoxFit mainFit,
+  ) {
+    final netImg = Image.network(
+      widget.imageUrl,
+      width: longMode ? viewportSize.width : null,
+      headers: _httpHeaders,
+      fit: mainFit,
+      filterQuality:
+          widget.improveQuality ? FilterQuality.high : FilterQuality.medium,
+      gaplessPlayback: true,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded || frame != null) {
+          if (wasSynchronouslyLoaded) {
+            _wasSyncLoaded = true;
+          }
+          if (!_mainLoaded.value) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              _mainLoaded.value = true;
+              if (wasSynchronouslyLoaded && !_fadeDone.value) {
+                _fadeDone.value = true;
+              }
+              _probeImageDimensions();
+            });
+          }
+          return child;
+        }
+        return const SizedBox.shrink();
+      },
+      errorBuilder: (_, _, _) => (widget.fallbackUrl.isNotEmpty &&
+              widget.fallbackUrl != widget.imageUrl)
+          ? Image.network(
+              widget.fallbackUrl,
+              width: longMode ? viewportSize.width : null,
+              headers: _httpHeaders,
+              fit: mainFit,
+              filterQuality: widget.improveQuality
+                  ? FilterQuality.high
+                  : FilterQuality.medium,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => widget.thumbUrl.isNotEmpty
+                  ? const SizedBox.shrink()
+                  : const Icon(
+                      Icons.broken_image_outlined,
+                      color: Colors.white38,
+                      size: 40,
+                    ),
+            )
+          : (widget.thumbUrl.isNotEmpty
+              ? const SizedBox.shrink()
+              : const Icon(
+                  Icons.broken_image_outlined,
+                  color: Colors.white38,
+                  size: 40,
+                )),
+    );
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: _mainLoaded,
+      builder: (context, loaded, child) {
+        return AnimatedOpacity(
+          opacity: loaded ? 1.0 : 0.0,
+          duration: _wasSyncLoaded
+              ? Duration.zero
+              : const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          onEnd: () {
+            if (mounted && _mainLoaded.value && !_fadeDone.value) {
+              _fadeDone.value = true;
+            }
+          },
+          child: child,
+        );
+      },
+      child: netImg,
     );
   }
 }
