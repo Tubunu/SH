@@ -71,11 +71,20 @@ Future<void> showStatusActionSheet(
                   const SizedBox(height: 6),
                   row(Icons.ios_share_rounded, '分享', () {
                     Navigator.pop(ctx);
-                    ShareActions.shareStatus(context, status);
+                    ShareActions.shareStatus(
+                      context,
+                      status,
+                      settings: ref.read(settingsProvider),
+                    );
                   }),
                   row(Icons.open_in_browser_rounded, '在浏览器中打开', () {
                     Navigator.pop(ctx);
-                    _openWeb(context, ShareActions.statusLink(status), '微博');
+                    _openWeb(
+                      context,
+                      ShareActions.statusLink(status),
+                      '微博',
+                      settings: ref.read(settingsProvider),
+                    );
                   }),
                   row(
                     favorited ? Icons.star_rounded : Icons.star_border_rounded,
@@ -116,6 +125,7 @@ Future<void> showStatusActionSheet(
                       context,
                       'https://m.weibo.cn/detail/${status.mblogid}',
                       '投诉',
+                      settings: ref.read(settingsProvider),
                     );
                     _toast(context, '已打开原博页面，可在右上角菜单投诉');
                   }),
@@ -123,7 +133,7 @@ Future<void> showStatusActionSheet(
                     Navigator.pop(ctx);
                     _shareLongImage(context, status);
                   }),
-                  if (status.pics.length == 1)
+                  if (status.pics.length == 1) ...[
                     row(Icons.download_rounded, '保存原图到手机', () {
                       Navigator.pop(ctx);
                       ShareActions.saveImage(
@@ -133,6 +143,20 @@ Future<void> showStatusActionSheet(
                         deduplicateName: ref.read(settingsProvider).samePhotoName,
                       );
                     }),
+                    row(Icons.save_alt_rounded, '保存图片到手机', () {
+                      Navigator.pop(ctx);
+                      final s = ref.read(settingsProvider);
+                      ShareActions.saveImage(
+                        context,
+                        ShareActions.downloadUrlForPic(
+                          status.pics.first,
+                          settings: s,
+                        ),
+                        original: false,
+                        deduplicateName: s.samePhotoName,
+                      );
+                    }),
+                  ],
                   if (status.pics.length > 1) ...[
                     row(Icons.photo_library_outlined, '浏览并保存单张原图', () {
                       Navigator.pop(ctx);
@@ -148,6 +172,22 @@ Future<void> showStatusActionSheet(
                           status.pics.map((p) => p.large ?? p.url).toList(),
                           original: true,
                           deduplicateName: ref.read(settingsProvider).samePhotoName,
+                        );
+                      },
+                    ),
+                    row(
+                      Icons.collections_outlined,
+                      '保存所有图片到手机 (${status.pics.length}张)',
+                      () {
+                        Navigator.pop(ctx);
+                        final s = ref.read(settingsProvider);
+                        ShareActions.saveImages(
+                          context,
+                          status.pics
+                              .map((p) => ShareActions.downloadUrlForPic(p, settings: s))
+                              .toList(),
+                          original: false,
+                          deduplicateName: s.samePhotoName,
                         );
                       },
                     ),
@@ -397,10 +437,13 @@ Future<void> _shareLongImage(BuildContext context, Status status) async {
   );
 }
 
-void _openWeb(BuildContext context, String url, String title) {
-  Navigator.of(context).push(
-    MaterialPageRoute(builder: (_) => InAppWebPage(url: url, title: title)),
-  );
+void _openWeb(
+  BuildContext context,
+  String url,
+  String title, {
+  AppSettings? settings,
+}) {
+  ShareActions.openWebUrl(context, url, title: title, settings: settings);
 }
 
 void _toast(BuildContext context, String text) {

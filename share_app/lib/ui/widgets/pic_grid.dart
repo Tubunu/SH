@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models.dart';
 import '../../core/network_status.dart';
+import '../../core/scroll_idle_controller.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/share_actions.dart';
@@ -423,7 +424,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
     final settings = ref.read(settingsProvider);
     final isWifi = NetworkStatus.instance.isWifi;
     final quality = settings.imageQuality;
-    final String resolvedUrl;
+    String resolvedUrl;
     final int? decodeWidth;
     if (quality == 4 && width >= 720) {
       resolvedUrl = ShareActions.hdUrl(url);
@@ -438,27 +439,46 @@ class _PicGridState extends ConsumerState<PicGrid> {
       resolvedUrl = PicGrid.thumbUrl(url, width: 360);
       decodeWidth = width >= 720 ? 540 : 360;
     }
+    if (settings.httpDns && resolvedUrl.startsWith('http://')) {
+      resolvedUrl = 'https://${resolvedUrl.substring(7)}';
+    }
 
     final pauseGif = isGif && !settings.shouldAutoPlayMedia(isWifi: isWifi);
     final filter = ShareColors.activeImageFilter;
-    final img = pauseGif
-        ? _StaticGifFrameImage(url: resolvedUrl, fit: fit)
-        : Image.network(
-            resolvedUrl,
-            cacheWidth: isGif ? null : decodeWidth,
-            fit: fit,
-            gaplessPlayback: true,
-            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-              if (wasSynchronouslyLoaded || frame != null) return child;
-              return ColoredBox(color: ShareColors.placeholder, child: child);
-            },
-            errorBuilder: (_, _, _) => ColoredBox(
-              color: ShareColors.placeholder,
-              child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
-            ),
-          );
-    if (filter == null) return img;
-    return ColorFiltered(colorFilter: filter, child: img);
+
+    Widget buildNetImage() {
+      final img = pauseGif
+          ? _StaticGifFrameImage(url: resolvedUrl, fit: fit)
+          : Image.network(
+              resolvedUrl,
+              cacheWidth: isGif ? null : decodeWidth,
+              fit: fit,
+              gaplessPlayback: true,
+              frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                if (wasSynchronouslyLoaded || frame != null) return child;
+                return ColoredBox(color: ShareColors.placeholder, child: child);
+              },
+              errorBuilder: (_, _, _) => ColoredBox(
+                color: ShareColors.placeholder,
+                child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
+              ),
+            );
+      if (filter == null) return img;
+      return ColorFiltered(colorFilter: filter, child: img);
+    }
+
+    if (!settings.scrollIdleLoadPhoto) {
+      return buildNetImage();
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: ScrollIdleController.instance.scrolling,
+      builder: (context, scrolling, _) {
+        if (scrolling) {
+          return ColoredBox(color: ShareColors.placeholder);
+        }
+        return buildNetImage();
+      },
+    );
   }
 }
 

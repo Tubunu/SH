@@ -4,6 +4,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../core/api.dart';
 import '../../core/settings.dart';
+import '../../core/share_core.dart';
 import '../app_theme.dart';
 
 /// A thin in-app browser that reuses the session the native layer already
@@ -102,7 +103,23 @@ class _InAppWebPageState extends ConsumerState<InAppWebPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          IconButton(
+            tooltip: '在外部浏览器打开',
+            icon: const Icon(Icons.open_in_new_rounded, size: 20),
+            onPressed: () {
+              final s = ref.read(settingsProvider);
+              ShareCore.instance.openExternalUrl(
+                widget.url,
+                useCustomTabs: s.customTabsUi,
+                toolbarColor: ShareColors.toolbarBg.toARGB32(),
+              );
+            },
+          ),
+        ],
+      ),
       body: Column(
         children: [
           if (_error != null)

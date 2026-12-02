@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/feedback.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/settings.dart';
 import '../../core/models.dart';
@@ -185,6 +186,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       }
       if (!mounted) return;
       final account = ref.read(sessionProvider).account;
+      ShareFeedback.vibrateSend(ref.read(settingsProvider));
       _input.clear();
       focus.unfocus();
       setState(() {
@@ -287,7 +289,11 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                     toast: '链接已复制',
                   );
                 case 'share':
-                  ShareActions.shareStatus(context, _status);
+                  ShareActions.shareStatus(
+                    context,
+                    _status,
+                    settings: ref.read(settingsProvider),
+                  );
               }
             },
             itemBuilder: (_) => const [
@@ -440,6 +446,8 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   }
 
   Future<void> _like() async {
+    final settings = ref.read(settingsProvider);
+    ShareFeedback.vibrateLike(settings);
     final previous = _status;
     setState(() {
       _status = _status.copyWith(
@@ -451,8 +459,10 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       await WeiboApi.instance.like(previous.id, previous.liked);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _status = previous);
-      _toast(_humanize(e));
+      if (settings.flag('show_like_status_error')) {
+        setState(() => _status = previous);
+        _toast(_humanize(e));
+      }
     }
   }
 
@@ -793,6 +803,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                             comment.pics,
                             i,
                             deduplicateName: settings.samePhotoName,
+                            settings: settings,
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(4),

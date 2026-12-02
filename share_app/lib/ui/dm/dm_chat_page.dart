@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/feedback.dart';
 import '../../core/settings.dart';
 import '../../core/dm.dart';
 import '../../core/session.dart';
@@ -17,6 +18,7 @@ class DmChatPage extends ConsumerStatefulWidget {
   final String peerName;
   final String peerAvatar;
   final bool isGroup;
+  final String? initialDraftText;
 
   const DmChatPage({
     super.key,
@@ -24,6 +26,7 @@ class DmChatPage extends ConsumerStatefulWidget {
     required this.peerName,
     required this.peerAvatar,
     this.isGroup = false,
+    this.initialDraftText,
   });
 
   @override
@@ -47,6 +50,10 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
   @override
   void initState() {
     super.initState();
+    final draft = widget.initialDraftText?.trim();
+    if (draft != null && draft.isNotEmpty) {
+      _input.text = draft;
+    }
     _load();
   }
 
@@ -159,6 +166,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
         }
         _sending = false;
       });
+      ShareFeedback.vibrateSend(ref.read(settingsProvider));
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -379,16 +387,17 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
 
   Widget _bubble(DmMessage message) {
     final mine = message.fromMe;
+    final newMode = ref.watch(settingsProvider).newDm2Mode;
     final avatarUrl = widget.isGroup ? message.senderAvatar : widget.peerAvatar;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      padding: EdgeInsets.symmetric(vertical: newMode ? 6 : 4),
       child: Row(
         mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (!mine) ...[
             ClipRRect(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(newMode ? 16 : 6),
               child: SizedBox(
                 width: 32,
                 height: 32,
@@ -433,15 +442,28 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                   constraints: BoxConstraints(
                     maxWidth: MediaQuery.sizeOf(context).width * 0.68,
                   ),
-                  padding: const EdgeInsets.fromLTRB(11, 8, 11, 8),
+                  padding: EdgeInsets.fromLTRB(
+                    newMode ? 13 : 10,
+                    newMode ? 9 : 7,
+                    newMode ? 13 : 10,
+                    newMode ? 9 : 7,
+                  ),
                   decoration: BoxDecoration(
                     color: mine ? ShareColors.accent : ShareColors.cardBg,
-                    borderRadius: BorderRadius.only(
-                      topLeft: const Radius.circular(6),
-                      topRight: const Radius.circular(6),
-                      bottomLeft: Radius.circular(mine ? 6 : 2),
-                      bottomRight: Radius.circular(mine ? 2 : 6),
-                    ),
+                    borderRadius: newMode
+                        ? BorderRadius.only(
+                            topLeft: const Radius.circular(14),
+                            topRight: const Radius.circular(14),
+                            bottomLeft: Radius.circular(mine ? 14 : 4),
+                            bottomRight: Radius.circular(mine ? 4 : 14),
+                          )
+                        : BorderRadius.circular(4),
+                    border: (!mine && newMode)
+                        ? Border.all(
+                            color: ShareColors.divider.withValues(alpha: 0.7),
+                            width: 0.5,
+                          )
+                        : null,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -455,12 +477,25 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                         ),
                       ),
                       const SizedBox(height: 3),
-                      Text(
-                        formatDmClock(message.timeMs),
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: mine ? Colors.white70 : ShareColors.textHint,
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            formatDmClock(message.timeMs),
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: mine ? Colors.white70 : ShareColors.textHint,
+                            ),
+                          ),
+                          if (newMode && mine) ...[
+                            const SizedBox(width: 4),
+                            const Icon(
+                              Icons.done_all_rounded,
+                              size: 11,
+                              color: Colors.white70,
+                            ),
+                          ],
+                        ],
                       ),
                     ],
                   ),

@@ -98,6 +98,39 @@ class ShareCore {
     }
   }
 
+  /// Opens a URL in an external browser (optionally hinting Custom Tabs UI).
+  Future<bool> openExternalUrl(
+    String url, {
+    bool useCustomTabs = true,
+    int? toolbarColor,
+  }) async {
+    try {
+      return await _platformChannel.invokeMethod<bool>(
+            'openUrl',
+            {
+              'url': url,
+              'useCustomTabs': useCustomTabs,
+              'toolbarColor': toolbarColor,
+            },
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens Android's per-app notification & sound settings screen.
+  Future<bool> openNotificationSettings() async {
+    try {
+      return await _platformChannel.invokeMethod<bool>(
+            'openNotificationSettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // --------------------------------------------------------------------------
   // Auth & Multi-Account SQLite Storage
   // --------------------------------------------------------------------------

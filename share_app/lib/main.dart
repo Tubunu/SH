@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -30,12 +31,15 @@ Future<void> main() async {
   } catch (_) {}
 
   initialSettings = await AppSettings.load();
+  await initialSettings.applyPreferredOrientation();
   unawaited(NetworkStatus.instance.init());
 
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
+    SystemUiOverlayStyle(
+      statusBarColor: initialSettings.flatStatusBar
+          ? Colors.transparent
+          : const Color(0x33000000),
       statusBarIconBrightness: Brightness.dark,
       statusBarBrightness: Brightness.light,
       systemNavigationBarColor: Colors.transparent,
@@ -58,6 +62,13 @@ class ShareApp extends ConsumerWidget {
     return MaterialApp(
       title: 'Share',
       debugShowCheckedModeBanner: false,
+      locale: settings.appLocale,
+      supportedLocales: const [
+        Locale('zh', 'CN'),
+        Locale('zh', 'TW'),
+        Locale('en', 'US'),
+      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: theme,
       darkTheme: theme,
       themeMode: preset.dark ? ThemeMode.dark : ThemeMode.light,

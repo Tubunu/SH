@@ -2,13 +2,16 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
+import 'floating_video_overlay.dart';
 
 /// Full-screen player for Weibo videos — `MediaPlayerActivity` 的等价实现。
 ///
@@ -19,6 +22,9 @@ class VideoPage extends ConsumerStatefulWidget {
   final String? objectId;
   final String? cover;
   final String? title;
+  final List<Status> playlist;
+  final int playlistIndex;
+  final bool bypassFloating;
 
   const VideoPage({
     super.key,
@@ -26,17 +32,60 @@ class VideoPage extends ConsumerStatefulWidget {
     this.objectId,
     this.cover,
     this.title,
+    this.playlist = const [],
+    this.playlistIndex = 0,
+    this.bypassFloating = false,
   });
+
+  static List<({String label, String url})> extractLabeledQualities(
+    Map<String, dynamic> map,
+  ) =>
+      _VideoPageState._extractLabeledQualities(map);
+
+  static List<String> extractPlayableUrls(Map<String, dynamic> map) =>
+      _VideoPageState._extractFromPlaybackMap(map);
 
   @visibleForTesting
   static List<({String label, String url})> extractLabeledQualitiesForTest(
     Map<String, dynamic> map,
   ) =>
-      _VideoPageState._extractLabeledQualities(map);
+      extractLabeledQualities(map);
 
   @visibleForTesting
   static List<String> extractPlayableUrlsForTest(Map<String, dynamic> map) =>
-      _VideoPageState._extractFromPlaybackMap(map);
+      extractPlayableUrls(map);
+
+  static void collectVariants(
+    List<String> out,
+    String raw, {
+    bool preferHttps = false,
+  }) =>
+      _VideoPageState._addProtocolVariants(out, raw, preferHttps: preferHttps);
+
+  static List<({String label, String url})> orderQualitiesForSettings(
+    List<({String label, String url})> qualities, {
+    required int choice,
+    required bool isWifi,
+  }) {
+    final preferredRank = _VideoPageState._preferredRankForChoice(
+      choice,
+      isWifi: isWifi,
+    );
+    final ordered = List<({String label, String url})>.from(qualities)
+      ..sort((a, b) {
+        int rankOf(String lbl) => switch (lbl) {
+              '超清' => 1,
+              '高清' => 2,
+              '标清' => 3,
+              '流畅' => 4,
+              _ => 5,
+            };
+        return (rankOf(a.label) - preferredRank)
+            .abs()
+            .compareTo((rankOf(b.label) - preferredRank).abs());
+      });
+    return ordered;
+  }
 
   @override
   ConsumerState<VideoPage> createState() => _VideoPageState();
@@ -55,6 +104,13 @@ class _VideoPageState extends ConsumerState<VideoPage> {
   bool _autoClosing = false;
   String? _error;
 
+  late String _activeUrl = widget.url;
+  late String? _activeObjectId = widget.objectId;
+  late String? _activeCover = widget.cover;
+  late String? _activeTitle = widget.title;
+  late int _playlistIndex = widget.playlistIndex;
+  bool _enteredFullscreen = false;
+
   double _speed = 1;
   bool _longPressBoost = false;
   List<({String label, String url})> _qualities = const [];
@@ -70,6 +126,15 @@ class _VideoPageState extends ConsumerState<VideoPage> {
   @override
   void initState() {
     super.initState();
+    final settings = ref.read(settingsProvider);
+    if (settings.autoFullscreenVideo) {
+      _enteredFullscreen = true;
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
     _init();
   }
 
@@ -89,13 +154,21 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         lower.contains('f.video.');
   }
 
-  static void _addProtocolVariants(List<String> out, String raw) {
+  static void _addProtocolVariants(
+    List<String> out,
+    String raw, {
+    bool preferHttps = false,
+  }) {
     var u = raw.trim();
     if (u.isEmpty) return;
     if (u.startsWith('//')) u = 'https:$u';
     if (!u.startsWith('http')) return;
+    if (preferHttps && u.startsWith('http://')) {
+      final https = 'https://${u.substring(7)}';
+      if (!out.contains(https)) out.add(https);
+    }
     if (!out.contains(u)) out.add(u);
-    if (u.startsWith('http://')) {
+    if (!preferHttps && u.startsWith('http://')) {
       final https = 'https://${u.substring(7)}';
       if (!out.contains(https)) out.add(https);
     } else if (u.startsWith('https://')) {
@@ -255,11 +328,11 @@ class _VideoPageState extends ConsumerState<VideoPage> {
   }
 
   String? get _fallbackWebUrl {
-    final oid = widget.objectId?.trim();
+    final oid = _activeObjectId?.trim();
     if (oid != null && oid.isNotEmpty) {
       return 'https://h5.video.weibo.com/show/$oid';
     }
-    var u = widget.url.trim();
+    var u = _activeUrl.trim();
     if (u.startsWith('//')) u = 'https:$u';
     if (u.startsWith('http') && !_isPlayableMediaUrl(u)) return u;
     return null;
@@ -282,8 +355,10 @@ class _VideoPageState extends ConsumerState<VideoPage> {
       _autoClosing = false;
     });
 
+    final settings = ref.read(settingsProvider);
+    final preferHttps = settings.videoDns || settings.httpDns;
     final candidates = <String>[];
-    final oid = widget.objectId?.trim();
+    final oid = _activeObjectId?.trim();
     List<({String label, String url})> qualities = const [];
     Map<String, dynamic>? playback;
 
@@ -295,41 +370,34 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     }
 
     if (qualities.isNotEmpty) {
-      final qualityChoice = ref.read(settingsProvider).choiceOf('video_play_quality');
+      final qualityChoice = settings.choiceOf('video_play_quality');
       final isWifi = qualityChoice == 5 ? await _isWifiOrEthernet() : false;
-      final preferredRank = _preferredRankForChoice(qualityChoice, isWifi: isWifi);
-      final ordered = List<({String label, String url})>.from(qualities)
-        ..sort((a, b) {
-          int rankOf(String lbl) => switch (lbl) {
-                '超清' => 1,
-                '高清' => 2,
-                '标清' => 3,
-                '流畅' => 4,
-                _ => 5,
-              };
-          return (rankOf(a.label) - preferredRank)
-              .abs()
-              .compareTo((rankOf(b.label) - preferredRank).abs());
-        });
+      final ordered = VideoPage.orderQualitiesForSettings(
+        qualities,
+        choice: qualityChoice,
+        isWifi: isWifi,
+      );
       _qualities = qualities;
       _activeQualityLabel = ordered.first.label;
       for (final q in ordered) {
-        _addProtocolVariants(candidates, q.url);
+        _addProtocolVariants(candidates, q.url, preferHttps: preferHttps);
       }
     }
 
-    if (_isPlayableMediaUrl(widget.url)) {
-      _addProtocolVariants(candidates, widget.url);
+    if (_isPlayableMediaUrl(_activeUrl)) {
+      _addProtocolVariants(candidates, _activeUrl, preferHttps: preferHttps);
     }
 
     if (playback != null) {
       for (final u in _extractFromPlaybackMap(playback)) {
-        _addProtocolVariants(candidates, u);
+        _addProtocolVariants(candidates, u, preferHttps: preferHttps);
       }
     }
 
-    if (!_isPlayableMediaUrl(widget.url) && candidates.isEmpty && widget.url.trim().isNotEmpty) {
-      _addProtocolVariants(candidates, widget.url);
+    if (!_isPlayableMediaUrl(_activeUrl) &&
+        candidates.isEmpty &&
+        _activeUrl.trim().isNotEmpty) {
+      _addProtocolVariants(candidates, _activeUrl, preferHttps: preferHttps);
     }
 
     Object? lastError;
@@ -420,7 +488,24 @@ class _VideoPageState extends ConsumerState<VideoPage> {
           !v.isPlaying &&
           v.duration > Duration.zero &&
           v.position >= v.duration - const Duration(milliseconds: 250)) {
-        if (ref.read(settingsProvider).flag('auto_close_video')) {
+        final settings = ref.read(settingsProvider);
+        if (settings.videoPlayList && _playlistIndex + 1 < widget.playlist.length) {
+          _autoClosing = true;
+          final nextIdx = _playlistIndex + 1;
+          final next = widget.playlist[nextIdx].resolvedVideoTarget;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _playlistIndex = nextIdx;
+            _activeUrl = next.videoUrl ?? '';
+            _activeObjectId = next.videoObjectId;
+            _activeCover = next.videoCover;
+            _activeTitle = next.textRaw;
+            _flashHud('即将播放下一个视频 (${nextIdx + 1}/${widget.playlist.length})');
+            unawaited(_init());
+          });
+          return;
+        }
+        if (settings.flag('auto_close_video')) {
           _autoClosing = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) Navigator.of(context).maybePop();
@@ -434,6 +519,10 @@ class _VideoPageState extends ConsumerState<VideoPage> {
 
   @override
   void dispose() {
+    if (_enteredFullscreen) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      ref.read(settingsProvider).applyPreferredOrientation();
+    }
     _chromeTimer?.cancel();
     _hudTimer?.cancel();
     _controller?.removeListener(_onTick);
@@ -703,9 +792,9 @@ class _VideoPageState extends ConsumerState<VideoPage> {
               Stack(
                 alignment: Alignment.center,
                 children: [
-                  if (widget.cover != null)
+                  if (_activeCover != null)
                     Positioned.fill(
-                      child: Image.network(widget.cover!, fit: BoxFit.contain),
+                      child: Image.network(_activeCover!, fit: BoxFit.contain),
                     ),
                   const SizedBox(
                     width: 26,
@@ -759,11 +848,29 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                     ),
                     Expanded(
                       child: Text(
-                        widget.title ?? '',
+                        _activeTitle ?? '',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: Colors.white, fontSize: 14),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '悬浮窗播放',
+                      icon: const Icon(Icons.picture_in_picture_alt_rounded,
+                          color: Colors.white, size: 20),
+                      onPressed: () {
+                        final nav = Navigator.of(context);
+                        FloatingVideoOverlay.show(
+                          context,
+                          url: _activeUrl,
+                          objectId: _activeObjectId,
+                          cover: _activeCover,
+                          title: _activeTitle,
+                          playlist: widget.playlist,
+                          playlistIndex: _playlistIndex,
+                        );
+                        nav.maybePop();
+                      },
                     ),
                   ],
                 ),

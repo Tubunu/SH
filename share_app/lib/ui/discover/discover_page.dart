@@ -3,9 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
 import '../../core/models.dart';
+import '../../core/session.dart';
 import '../../core/settings.dart';
+import '../../core/share_core.dart';
+import '../../src/rust/api/share_api.dart' show UserHistoryDto;
 import '../app_theme.dart';
 import '../login/qr_scan_page.dart';
+import '../profile/user_page.dart';
 import '../profile/user_search_page.dart';
 import '../search/search_page.dart';
 import '../stopic/stopic_page.dart';
@@ -19,6 +23,7 @@ class DiscoverPage extends ConsumerStatefulWidget {
 
 class _DiscoverPageState extends ConsumerState<DiscoverPage> {
   List<HotSearchCategory> _categories = [];
+  List<UserHistoryDto> _oftenVisit = const [];
   int _catIndex = 0;
   bool _loadingCat = false;
   bool _loading = true;
@@ -30,7 +35,16 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     _load();
   }
 
+  Future<void> _loadOftenVisit() async {
+    try {
+      final uid = ref.read(sessionProvider).account?.uid ?? '';
+      final list = await ShareCore.instance.historyListUsers(uid, limit: 12);
+      if (mounted) setState(() => _oftenVisit = list);
+    } catch (_) {}
+  }
+
   Future<void> _load() async {
+    _loadOftenVisit();
     if (ref.read(settingsProvider).hideHotSearch) {
       setState(() {
         _loading = false;
@@ -125,7 +139,16 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
       separatorBuilder: (_, _) =>
           Divider(height: 0.5, thickness: 0.5, color: ShareColors.divider),
       itemBuilder: (context, index) {
-        if (index == 0) return _entries();
+        if (index == 0) {
+          final hideOften = ref.watch(settingsProvider).hideOftenVisit;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _entries(),
+              if (!hideOften && _oftenVisit.isNotEmpty) _oftenVisitStrip(),
+            ],
+          );
+        }
         if (index == 1) {
           if (_categories.isEmpty) return const SizedBox.shrink();
           return Container(
@@ -228,6 +251,76 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
         ),
         );
       },
+    );
+  }
+
+  Widget _oftenVisitStrip() {
+    return Container(
+      color: ShareColors.cardBg,
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '经常访问',
+            style: TextStyle(fontSize: 12, color: ShareColors.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 68,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _oftenVisit.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 14),
+              itemBuilder: (context, i) {
+                final u = _oftenVisit[i];
+                return InkWell(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => UserPage(
+                        uid: u.targetUid,
+                        initialName: u.targetUserName,
+                        initialAvatar: u.targetUserAvatar,
+                      ),
+                    ),
+                  ),
+                  child: SizedBox(
+                    width: 52,
+                    child: Column(
+                      children: [
+                        CircleAvatar(
+                          radius: 20,
+                          backgroundColor: ShareColors.placeholder,
+                          backgroundImage: u.targetUserAvatar.isNotEmpty
+                              ? NetworkImage(u.targetUserAvatar)
+                              : null,
+                          child: u.targetUserAvatar.isEmpty
+                              ? Icon(Icons.person,
+                                  size: 18, color: ShareColors.textHint)
+                              : null,
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          u.targetUserName.isEmpty
+                              ? u.targetUid
+                              : u.targetUserName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: ShareColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 

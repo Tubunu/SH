@@ -7,10 +7,18 @@ import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../core/api.dart';
+import '../../core/dm.dart';
+import '../../core/feedback.dart';
 import '../../core/models.dart';
+import '../../core/network_status.dart';
 import '../../core/settings.dart';
+import '../../core/share_core.dart';
 import '../app_theme.dart';
+import '../dm/dm_chat_page.dart';
+import '../media/floating_video_overlay.dart';
 import '../media/video_page.dart';
+import 'in_app_web_page.dart';
 
 /// 保存图片 / 系统分享 / 复制文本。
 ///
@@ -127,6 +135,46 @@ class ShareActions {
     };
   }
 
+  /// Resolves the image download URL according to the configured settings
+  /// (`save_image_original` and `download_image_quality`).
+  static String downloadUrlForPic(
+    Pic pic, {
+    AppSettings? settings,
+    bool? isWifi,
+  }) {
+    final effective = settings ?? const AppSettings();
+    return galleryUrlForPic(
+      pic,
+      imageQuality: effective.imageQuality,
+      isWifi: isWifi ?? NetworkStatus.instance.isWifi,
+      forceOriginal: effective.saveImageOriginal,
+    );
+  }
+
+  /// Opens a web link either in the in-app WebView or in an external browser
+  /// (with optional Custom Tabs UI styling on Android), per `internal_app_browser`
+  /// and `custom_tabs_ui`.
+  static Future<void> openWebUrl(
+    BuildContext context,
+    String url, {
+    String title = '网页',
+    AppSettings? settings,
+  }) async {
+    final effective = settings ?? const AppSettings();
+    if (!effective.internalAppBrowser) {
+      final launched = await ShareCore.instance.openExternalUrl(
+        url,
+        useCustomTabs: effective.customTabsUi,
+        toolbarColor: ShareColors.toolbarBg.toARGB32(),
+      );
+      if (launched || !context.mounted) return;
+    }
+    if (!context.mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => InAppWebPage(url: url, title: title)),
+    );
+  }
+
   static Future<Uint8List?> _download(String url) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20)
@@ -205,6 +253,7 @@ class ShareActions {
     BuildContext context,
     String url, {
     String? name,
+    AppSettings? settings,
   }) async {
     final granted = await Gal.hasAccess() || await Gal.requestAccess();
     if (!granted) {
@@ -222,6 +271,9 @@ class ShareActions {
     try {
       await tempFile.writeAsBytes(bytes);
       await Gal.putVideo(tempFile.path, album: 'Share');
+      if (settings != null) {
+        ShareFeedback.playSound(settings, ShareFeedback.soundVideoSaved);
+      }
       if (context.mounted) _toast(context, '实况视频已保存到相册');
       return true;
     } on GalException catch (e) {
@@ -239,7 +291,8 @@ class ShareActions {
     }
   }
 
-  /// Saves every picture of a status, honouring 保存图片时默认保存原图.
+  /// Saves every picture of a status, either forcing `/original/` or saving at
+  /// configured clarity.
   static Future<void> saveImages(
     BuildContext context,
     List<String> urls, {
@@ -247,7 +300,12 @@ class ShareActions {
     bool deduplicateName = false,
   }) async {
     if (urls.isEmpty) return;
-    _toast(context, '正在保存 ${urls.length} 张原图…');
+    _toast(
+      context,
+      original
+          ? '正在保存 ${urls.length} 张原图…'
+          : '正在保存 ${urls.length} 张图片…',
+    );
     var saved = 0;
     for (var i = 0; i < urls.length; i++) {
       final url = original ? originalUrl(urls[i]) : urls[i];
@@ -263,27 +321,35 @@ class ShareActions {
     }
   }
 
-  /// Share's classic image long-press menu (`DialogInterfaceOnClickListenerC1916Tl`):
-  /// cleanly separates saving ONLY the selected photo (`保存原图到手机`) from
-  /// saving ALL photos (`保存所有原图到手机`).
+  /// Image long-press menu cleanly separating explicit hardcoded Original
+  /// downloads (`保存原图到手机` / `保存所有原图到手机`) from clarity-configured
+  /// downloads (`保存图片到手机` / `保存所有图片到手机`).
   static Future<void> showPicLongPressMenu(
     BuildContext context,
     List<Pic> pics,
     int index, {
     bool deduplicateName = false,
+    AppSettings? settings,
     VoidCallback? onViewOriginal,
   }) async {
     if (index < 0 || index >= pics.length) return;
+    final effective = settings ?? const AppSettings();
     final current = pics[index];
     final currentRawUrl = current.large ?? current.url;
-    final allUrls = pics.map((p) => p.large ?? p.url).toList();
+    final allRawUrls = pics.map((p) => p.large ?? p.url).toList();
+    final currentConfiguredUrl = downloadUrlForPic(current, settings: effective);
+    final allConfiguredUrls =
+        pics.map((p) => downloadUrlForPic(p, settings: effective)).toList();
+
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: ShareColors.cardBg,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             if (onViewOriginal != null)
               ListTile(
                 leading: const Icon(Icons.zoom_in_rounded, size: 20),
@@ -306,6 +372,19 @@ class ShareActions {
                 );
               },
             ),
+            ListTile(
+              leading: const Icon(Icons.save_alt_rounded, size: 20),
+              title: const Text('保存图片到手机'),
+              onTap: () {
+                Navigator.pop(ctx);
+                saveImage(
+                  context,
+                  currentConfiguredUrl,
+                  original: false,
+                  deduplicateName: deduplicateName,
+                );
+              },
+            ),
             if (current.isLivePhoto)
               ListTile(
                 leading: const Icon(Icons.motion_photos_on_rounded, size: 20),
@@ -315,11 +394,14 @@ class ShareActions {
                   saveVideo(
                     context,
                     current.videoUrl!,
-                    name: deduplicateName ? deterministicImageName(current.videoUrl!) : null,
+                    name: deduplicateName
+                        ? deterministicImageName(current.videoUrl!)
+                        : null,
+                    settings: effective,
                   );
                 },
               ),
-            if (pics.length > 1)
+            if (pics.length > 1) ...[
               ListTile(
                 leading: const Icon(Icons.collections_bookmark_outlined, size: 20),
                 title: Text('保存所有原图到手机 (${pics.length}张)'),
@@ -327,12 +409,26 @@ class ShareActions {
                   Navigator.pop(ctx);
                   saveImages(
                     context,
-                    allUrls,
+                    allRawUrls,
                     original: true,
                     deduplicateName: deduplicateName,
                   );
                 },
               ),
+              ListTile(
+                leading: const Icon(Icons.collections_outlined, size: 20),
+                title: Text('保存所有图片到手机 (${pics.length}张)'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  saveImages(
+                    context,
+                    allConfiguredUrls,
+                    original: false,
+                    deduplicateName: deduplicateName,
+                  );
+                },
+              ),
+            ],
             ListTile(
               leading: const Icon(Icons.ios_share_rounded, size: 20),
               title: const Text('分享图片'),
@@ -349,7 +445,8 @@ class ShareActions {
                 copyText(context, originalUrl(currentRawUrl), toast: '图片链接已复制');
               },
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -373,10 +470,126 @@ class ShareActions {
     ));
   }
 
-  static Future<void> shareStatus(BuildContext context, Status status) async {
+  static Future<void> shareStatus(
+    BuildContext context,
+    Status status, {
+    AppSettings? settings,
+  }) async {
+    final effective = settings ?? const AppSettings();
+    final showFriends = !effective.hideShareFriendList;
+    if (showFriends) {
+      List<DmConversation> friends = const [];
+      try {
+        friends = await WeiboApi.instance.dmConversations();
+      } catch (_) {}
+      if (!context.mounted) return;
+      if (friends.isNotEmpty) {
+        final topFriends = friends.take(8).toList();
+        await showModalBottomSheet<void>(
+          context: context,
+          backgroundColor: ShareColors.cardBg,
+          builder: (ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                  child: Text(
+                    '分享给好友',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: ShareColors.textSecondary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 82,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    itemCount: topFriends.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 14),
+                    itemBuilder: (_, i) {
+                      final f = topFriends[i];
+                      return InkWell(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => DmChatPage(
+                                uid: f.uid,
+                                peerName: f.name,
+                                peerAvatar: f.avatar,
+                                isGroup: f.isGroup,
+                                initialDraftText: statusShareText(status),
+                              ),
+                            ),
+                          );
+                        },
+                        child: SizedBox(
+                          width: 56,
+                          child: Column(
+                            children: [
+                              CircleAvatar(
+                                radius: 22,
+                                backgroundColor: ShareColors.placeholder,
+                                backgroundImage: f.avatar.isNotEmpty
+                                    ? NetworkImage(f.avatar)
+                                    : null,
+                                child: f.avatar.isEmpty
+                                    ? Icon(Icons.person,
+                                        size: 18, color: ShareColors.textHint)
+                                    : null,
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                f.name.isEmpty ? f.uid : f.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: ShareColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Divider(height: 0.5, color: ShareColors.divider),
+                ListTile(
+                  leading: const Icon(Icons.ios_share_rounded, size: 20),
+                  title: const Text('调用系统分享…'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _shareStatusToSystem(context, status);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+        return;
+      }
+    }
+    await _shareStatusToSystem(context, status);
+  }
+
+  static Future<void> _shareStatusToSystem(
+    BuildContext context,
+    Status status,
+  ) async {
     final text = statusShareText(status);
     if (status.pics.isNotEmpty) {
-      await shareImage(context, status.pics.first.large ?? status.pics.first.url, text: text);
+      await shareImage(
+        context,
+        status.pics.first.large ?? status.pics.first.url,
+        text: text,
+      );
       return;
     }
     await SharePlus.instance.share(ShareParams(
@@ -415,10 +628,12 @@ class ShareActions {
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: ShareColors.cardBg,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             ListTile(
               leading: const Icon(Icons.copy_rounded, size: 20),
               title: const Text('复制微博内容'),
@@ -443,10 +658,23 @@ class ShareActions {
                 shareStatus(context, status);
               },
             ),
-            if (pics.length == 1)
+            if (pics.length == 1) ...[
               ListTile(
                 leading: const Icon(Icons.download_rounded, size: 20),
                 title: const Text('保存原图到手机'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  saveImage(
+                    context,
+                    pics.first,
+                    original: true,
+                    deduplicateName: deduplicateName,
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.save_alt_rounded, size: 20),
+                title: const Text('保存图片到手机'),
                 onTap: () {
                   Navigator.pop(ctx);
                   saveImage(
@@ -457,10 +685,24 @@ class ShareActions {
                   );
                 },
               ),
-            if (pics.length > 1)
+            ],
+            if (pics.length > 1) ...[
               ListTile(
                 leading: const Icon(Icons.collections_bookmark_outlined, size: 20),
                 title: Text('保存所有原图到手机 (${pics.length}张)'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  saveImages(
+                    context,
+                    pics,
+                    original: true,
+                    deduplicateName: deduplicateName,
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.collections_outlined, size: 20),
+                title: Text('保存所有图片到手机 (${pics.length}张)'),
                 onTap: () {
                   Navigator.pop(ctx);
                   saveImages(
@@ -471,7 +713,9 @@ class ShareActions {
                   );
                 },
               ),
-          ],
+            ],
+            ],
+          ),
         ),
       ),
     );
@@ -483,11 +727,29 @@ class ShareActions {
     return box.localToGlobal(Offset.zero) & box.size;
   }
 
-  static void openStatusVideo(BuildContext context, Status status) {
+  static void openStatusVideo(
+    BuildContext context,
+    Status status, {
+    AppSettings? settings,
+    List<Status> playlist = const [],
+    int playlistIndex = 0,
+  }) {
     final target = status.resolvedVideoTarget;
     final url = target.videoUrl ?? '';
     if (url.isEmpty && (target.videoObjectId ?? '').isEmpty) {
       _toast(context, '该视频暂不支持播放');
+      return;
+    }
+    if (settings?.floatingVideo == true) {
+      FloatingVideoOverlay.show(
+        context,
+        url: url,
+        objectId: target.videoObjectId,
+        cover: target.videoCover,
+        title: target.textRaw,
+        playlist: playlist,
+        playlistIndex: playlistIndex,
+      );
       return;
     }
     Navigator.of(context).push(
@@ -497,6 +759,8 @@ class ShareActions {
           objectId: target.videoObjectId,
           cover: target.videoCover,
           title: target.textRaw,
+          playlist: playlist,
+          playlistIndex: playlistIndex,
         ),
       ),
     );

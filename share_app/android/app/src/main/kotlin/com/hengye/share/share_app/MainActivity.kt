@@ -1,7 +1,12 @@
 package com.hengye.share.share_app
 
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
 import android.webkit.CookieManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -65,6 +70,53 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "openUrl" -> {
+                    val rawUrl = call.argument<String>("url") ?: ""
+                    val useCustomTabs = call.argument<Boolean>("useCustomTabs") ?: true
+                    val toolbarColor = call.argument<Number>("toolbarColor")?.toInt()
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (useCustomTabs) {
+                                val extras = Bundle().apply {
+                                    putBinder("android.support.customtabs.extra.SESSION", null)
+                                    if (toolbarColor != null) {
+                                        putInt("android.support.customtabs.extra.TOOLBAR_COLOR", toolbarColor)
+                                    }
+                                }
+                                putExtras(extras)
+                            }
+                        }
+                        if (intent.resolveActivity(packageManager) != null) {
+                            startActivity(intent)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+
+                "openNotificationSettings" -> {
+                    try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            }
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", packageName, null)
+                            }
+                        }
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -96,6 +148,53 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                         result.success(switchedAny)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+
+                "openUrl" -> {
+                    val rawUrl = call.argument<String>("url") ?: ""
+                    val useCustomTabs = call.argument<Boolean>("useCustomTabs") ?: true
+                    val toolbarColor = call.argument<Number>("toolbarColor")?.toInt()
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (useCustomTabs) {
+                                val extras = Bundle().apply {
+                                    putBinder("android.support.customtabs.extra.SESSION", null)
+                                    if (toolbarColor != null) {
+                                        putInt("android.support.customtabs.extra.TOOLBAR_COLOR", toolbarColor)
+                                    }
+                                }
+                                putExtras(extras)
+                            }
+                        }
+                        if (intent.resolveActivity(packageManager) != null) {
+                            startActivity(intent)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+
+                "openNotificationSettings" -> {
+                    try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            }
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", packageName, null)
+                            }
+                        }
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
                     } catch (_: Throwable) {
                         result.success(false)
                     }

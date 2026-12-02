@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/api.dart';
+import '../../core/feedback.dart';
 import '../../core/settings.dart';
 import '../../core/drafts.dart';
 import '../../core/models.dart';
@@ -413,6 +414,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         }
       }
       if (!mounted) return;
+      ShareFeedback.vibrateSend(ref.read(settingsProvider));
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;

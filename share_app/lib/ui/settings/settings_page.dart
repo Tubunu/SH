@@ -1,5 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -52,6 +57,12 @@ class SettingsPage extends ConsumerWidget {
               Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const DraftsPage()),
               );
+            }));
+            rows.add(_navRow('导出配置 (JSON)', trailing: '备份', onTap: () {
+              _exportConfigSheet(context, ref);
+            }));
+            rows.add(_navRow('导入配置', trailing: '恢复', onTap: () {
+              _importConfigSheet(context, ref);
             }));
             rows.add(_navRow('分享', trailing: '', onTap: () => _shareSheet(context)));
         }
@@ -178,6 +189,219 @@ class SettingsPage extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _exportConfigSheet(BuildContext context, WidgetRef ref) async {
+    final jsonStr = ref.read(settingsProvider.notifier).exportConfigJson();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: ShareColors.cardBg,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '导出 Share 配置',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '包含全部主题、排版、流量、通知与实验室开关，可跨设备或重装后导入恢复。',
+                style: TextStyle(fontSize: 12, color: ShareColors.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 220),
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: ShareColors.inputBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: ShareColors.divider),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    jsonStr,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.copy_rounded, size: 17),
+                      label: const Text('复制 JSON'),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: jsonStr));
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('已复制配置 JSON 到剪贴板'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.ios_share_rounded, size: 17),
+                      label: const Text('导出配置文件'),
+                      onPressed: () async {
+                        try {
+                          final dir = await getTemporaryDirectory();
+                          final ts = DateTime.now().millisecondsSinceEpoch;
+                          final file = File('${dir.path}/share_config_$ts.json');
+                          await file.writeAsString(jsonStr);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          await SharePlus.instance.share(
+                            ShareParams(
+                              files: [
+                                XFile(file.path, mimeType: 'application/json'),
+                              ],
+                              subject: 'Share 4.0 配置文件',
+                            ),
+                          );
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('导出文件失败：$e'),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          }
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _importConfigSheet(BuildContext context, WidgetRef ref) async {
+    final controller = TextEditingController();
+    String? errorMsg;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: ShareColors.cardBg,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, 18, 18, 18 + bottomInset),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '导入 Share 配置',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '粘贴导出的配置 JSON，将自动校验并立即应用到所有设置项。',
+                    style: TextStyle(fontSize: 12, color: ShareColors.textSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: controller,
+                    maxLines: 7,
+                    minLines: 4,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                    decoration: InputDecoration(
+                      hintText: '{"format":"share_config_v1","settings":{...}}',
+                      filled: true,
+                      fillColor: ShareColors.inputBg,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      errorMsg!,
+                      style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.paste_rounded, size: 17),
+                        label: const Text('粘贴剪贴板'),
+                        onPressed: () async {
+                          final data = await Clipboard.getData(Clipboard.kTextPlain);
+                          final text = data?.text ?? '';
+                          if (text.trim().isNotEmpty) {
+                            setSheetState(() {
+                              controller.text = text.trim();
+                              errorMsg = null;
+                            });
+                          }
+                        },
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('取消'),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton(
+                        onPressed: () async {
+                          try {
+                            final count = await ref
+                                .read(settingsProvider.notifier)
+                                .importConfigJson(controller.text);
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('已成功导入 $count 项配置'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            setSheetState(() {
+                              errorMsg = '导入失败：$e';
+                            });
+                          }
+                        },
+                        child: const Text('确认导入'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    controller.dispose();
   }
 
   void _shareSheet(BuildContext context) {

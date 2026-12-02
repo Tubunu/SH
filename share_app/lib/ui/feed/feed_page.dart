@@ -6,10 +6,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/feedback.dart';
 import '../../core/feed_cache.dart';
 import '../../core/groups.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
+import '../../core/scroll_idle_controller.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
@@ -64,6 +66,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
   Timer? _saveDebounce;
   final Map<String, GlobalKey> _itemKeys = <String, GlobalKey>{};
   String _lastSavedSig = '';
+  bool _toolbarVisible = true;
 
   /// 当前分组；`null` = 全部关注。
   WeiboGroup? _group;
@@ -191,9 +194,23 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     return gid.isNotEmpty ? 'group_$gid' : 'all';
   }
 
-  /// 关键词 / 博主 / 来源 三段过滤。
-  List<Status> _filter(List<Status> source) =>
-      applyStatusFilters(source, ref.read(settingsProvider));
+  /// 关键词 / 博主 / 来源 / 推荐赞过 三段过滤 + 逆序排序 (`read_verse_order`)。
+  List<Status> _filter(List<Status> source) {
+    final settings = ref.read(settingsProvider);
+    var out = applyStatusFilters(source, settings);
+    if (!settings.showRecommendStatus) {
+      out = out
+          .where((s) =>
+              !s.visibleTitle.contains('赞过') &&
+              !s.visibleTitle.contains('推荐') &&
+              !s.visibleTitle.contains('打赏'))
+          .toList();
+    }
+    if (settings.readVerseOrder && out.length > 1) {
+      out = out.reversed.toList();
+    }
+    return out;
+  }
 
   Future<void> _restoreOrLoadFirst() async {
     final settings = ref.read(settingsProvider);
@@ -733,6 +750,12 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
           }
         });
       }
+      if (filtered.isNotEmpty) {
+        ShareFeedback.playSound(
+          ref.read(settingsProvider),
+          ShareFeedback.soundNewFeed,
+        );
+      }
       unawaited(_saveCacheSnapshot(offsetOverride: scrollToTopAfter ? 0.0 : null));
     } catch (e) {
       if (!mounted) return;
@@ -816,6 +839,8 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
   }
 
   Future<void> _toggleLike(Status status) async {
+    final settings = ref.read(settingsProvider);
+    ShareFeedback.vibrateLike(settings);
     final index = _items.indexWhere((e) => e.id == status.id);
     if (index < 0) return;
     final current = _items[index];
@@ -828,8 +853,10 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       await WeiboApi.instance.like(current.id, current.liked);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _items[index] = current);
-      _toast(_humanize(e));
+      if (settings.flag('show_like_status_error')) {
+        setState(() => _items[index] = current);
+        _toast(_humanize(e));
+      }
     }
   }
 
@@ -880,38 +907,56 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
         });
       }
     });
-    final fromLeft = ref.watch(settingsProvider).showDrawerFromLeft;
+    final settings = ref.watch(settingsProvider);
+    final fromLeft = settings.showDrawerFromLeft;
+    final showAppBar = settings.toolbarFixOnScroll || _toolbarVisible;
     final drawer = widget.onOpenDrawer == null
         ? ShareDrawer(onSelectTab: widget.onSelectTab ?? (_) {})
         : null;
+    final topPad = MediaQuery.paddingOf(context).top;
     return Scaffold(
       key: _scaffoldKey,
       drawer: fromLeft ? drawer : null,
       endDrawer: fromLeft ? null : drawer,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        leadingWidth: 50,
-        leading: _avatarButton(),
-        titleSpacing: 0,
-        title: _groupSelector(),
-        shape: Border(
-          bottom: BorderSide(color: ShareColors.divider.withValues(alpha: 0.7), width: 0.5),
+      appBar: PreferredSize(
+        preferredSize: Size.fromHeight(showAppBar ? 52 : 0),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          height: showAppBar ? (52 + topPad) : topPad,
+          color: ShareColors.toolbarBg,
+          clipBehavior: Clip.hardEdge,
+          child: showAppBar
+              ? AppBar(
+                  automaticallyImplyLeading: false,
+                  leadingWidth: 50,
+                  leading: _avatarButton(),
+                  titleSpacing: 0,
+                  title: _groupSelector(),
+                  shape: Border(
+                    bottom: BorderSide(
+                      color: ShareColors.divider.withValues(alpha: 0.7),
+                      width: 0.5,
+                    ),
+                  ),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.edit_outlined, size: 22),
+                      tooltip: '发微博',
+                      onPressed: () => openComposer(context),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.search, size: 22),
+                      tooltip: '搜索',
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const SearchPage()),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                )
+              : const SizedBox.shrink(),
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined, size: 22),
-            tooltip: '发微博',
-            onPressed: () => openComposer(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.search, size: 22),
-            tooltip: '搜索',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SearchPage()),
-            ),
-          ),
-          const SizedBox(width: 4),
-        ],
       ),
       body: _buildBody(),
     );
@@ -1156,10 +1201,37 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       },
     );
 
-    final scrollableChild = NotificationListener<ScrollStartNotification>(
+    final scrollableChild = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (_isRestoringScroll && notification.dragDetails != null) {
+        final s = ref.read(settingsProvider);
+        if (notification is ScrollStartNotification &&
+            _isRestoringScroll &&
+            notification.dragDetails != null) {
           _cancelRestore();
+        }
+        if (s.scrollIdleLoadPhoto && notification.metrics.axis == Axis.vertical) {
+          if (notification is ScrollUpdateNotification &&
+              (notification.scrollDelta?.abs() ?? 0) > 4.0) {
+            ScrollIdleController.instance.onScrollActive();
+          } else if (notification is ScrollEndNotification) {
+            ScrollIdleController.instance.markIdle();
+          }
+        }
+        if (!s.toolbarFixOnScroll && notification.metrics.axis == Axis.vertical) {
+          if (notification is ScrollUpdateNotification) {
+            if (notification.metrics.pixels <= 8 && !_toolbarVisible) {
+              setState(() => _toolbarVisible = true);
+            } else {
+              final d = notification.scrollDelta ?? 0;
+              if (d > 8 && _toolbarVisible) {
+                setState(() => _toolbarVisible = false);
+              } else if (d < -8 && !_toolbarVisible) {
+                setState(() => _toolbarVisible = true);
+              }
+            }
+          }
+        } else if (s.toolbarFixOnScroll && !_toolbarVisible) {
+          setState(() => _toolbarVisible = true);
         }
         return false;
       },
@@ -1229,7 +1301,15 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
   }
 
   void _openVideo(Status status) {
-    ShareActions.openStatusVideo(context, status);
+    final playlist = _items.where((s) => s.hasPlayableVideo).toList();
+    final idx = playlist.indexWhere((s) => s.id == status.id);
+    ShareActions.openStatusVideo(
+      context,
+      status,
+      settings: ref.read(settingsProvider),
+      playlist: playlist,
+      playlistIndex: idx < 0 ? 0 : idx,
+    );
   }
 
   Widget _footer() {

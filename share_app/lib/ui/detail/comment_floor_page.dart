@@ -719,6 +719,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
               pics,
               i,
               deduplicateName: settings.samePhotoName,
+              settings: settings,
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),

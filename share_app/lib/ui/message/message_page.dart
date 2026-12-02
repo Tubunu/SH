@@ -87,7 +87,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 icon: Icons.chat_bubble_outline,
                 title: '私信',
                 subtitle: '与好友的一对一会话',
-                badge: _hint.dm,
+                badge: _dmUnread(),
                 onTap: () => _open(const DmListPage()),
               ),
             ]),
@@ -132,6 +132,14 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     );
   }
 
+  int _dmUnread() {
+    final s = ref.watch(settingsProvider);
+    if (!s.notifyOpen) return 0;
+    final allowNotify = s.remindNotifyTypes;
+    if (allowNotify.isNotEmpty && !allowNotify.contains(3)) return 0;
+    return _hint.dm;
+  }
+
   /// 四个分类里被设置允许显示数字的那部分之和。
   int _noticeTotal() {
     var sum = 0;
@@ -142,9 +150,18 @@ class _MessagePageState extends ConsumerState<MessagePage> {
   }
 
   /// 数字红点提醒类型 (remind_unread_type): 1 评论 / 2 @我 / 3 点赞.
-  /// A kind that is switched off still lists its items — only the number goes.
+  /// 同时结合 `notify_open` 与 `remind_notify_type` (`1` 评论, `2` @我, `5` 点赞)。
   int _redDot(NoticeKind kind, int raw) {
-    final types = ref.read(settingsProvider).redDotTypes;
+    final settings = ref.watch(settingsProvider);
+    if (!settings.notifyOpen) return 0;
+    final allowNotify = settings.remindNotifyTypes;
+    final notifyCode = switch (kind) {
+      NoticeKind.comment => 1,
+      NoticeKind.atWeibo || NoticeKind.atComment => 2,
+      NoticeKind.like => 5,
+    };
+    if (allowNotify.isNotEmpty && !allowNotify.contains(notifyCode)) return 0;
+    final types = settings.redDotTypes;
     final need = switch (kind) {
       NoticeKind.comment => 1,
       NoticeKind.atWeibo || NoticeKind.atComment => 2,

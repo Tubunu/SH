@@ -8,7 +8,7 @@ import '../../core/stopic.dart';
 import '../profile/user_page.dart';
 import '../search/search_page.dart';
 import '../stopic/stopic_detail_page.dart';
-import 'in_app_web_page.dart';
+import 'share_actions.dart';
 
 /// Opens whatever a rich-text segment points at, handling:
 /// - `#超话名[超话]#` -> Super Topic detail
@@ -75,7 +75,12 @@ Future<void> openRichSegment(
         } catch (_) {}
       }
       if (!context.mounted) return;
-      _push(context, InAppWebPage(url: targetUrl, title: segment.text));
+      await ShareActions.openWebUrl(
+        context,
+        targetUrl,
+        title: segment.text,
+        settings: settings,
+      );
 
     case RichKind.emoji:
     case RichKind.text:

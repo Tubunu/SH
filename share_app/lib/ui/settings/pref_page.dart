@@ -7,7 +7,7 @@ import '../../core/settings.dart';
 import '../../core/settings_spec.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
-import '../common/in_app_web_page.dart';
+import '../common/share_actions.dart';
 import '../feed/status_card.dart';
 import 'about_page.dart';
 import 'history_page.dart';
@@ -206,9 +206,11 @@ class _Row extends StatelessWidget {
           onTap: () => _pickMulti(context),
         );
       case PrefKind.nav:
-        final navSummary = item.key == 'publish_source'
-            ? AppSettings.formatPublishTailLabel(settings.publishTail)
-            : null;
+        final navSummary = switch (item.key) {
+          'publish_source' => AppSettings.formatPublishTailLabel(settings.publishTail),
+          'version_code' => '1.6.7 (Share 4.0)',
+          _ => null,
+        };
         return ListTile(
           dense: true,
           title: Text(item.title, style: const TextStyle(fontSize: 15)),
@@ -433,14 +435,43 @@ Future<void> openRoute(
 }) async {
   final route = item.route ?? '';
   if (route.startsWith('http')) {
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => InAppWebPage(url: route, title: item.title),
-    ));
+    await ShareActions.openWebUrl(
+      context,
+      route,
+      title: item.title,
+      settings: settings,
+    );
     return;
   }
   if (!context.mounted) return;
 
   switch (route) {
+    case 'system_sound':
+      final opened = await ShareCore.instance.openNotificationSettings();
+      if (opened || !context.mounted) return;
+    case 'privacy_common':
+      await ShareActions.openWebUrl(
+        context,
+        'https://weibo.com/aj/f/setprivacy',
+        title: item.title,
+        settings: settings,
+      );
+      return;
+    case 'check_update':
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('检查更新'),
+          content: const Text('当前版本：1.6.7 (Share 4.0)\n所有模块已在本地离线构建就绪。'),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      );
+      return;
     case 'blacklist':
       await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => const KeywordPage(initialTab: 0),

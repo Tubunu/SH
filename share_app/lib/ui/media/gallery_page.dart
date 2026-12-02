@@ -108,7 +108,6 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
     );
   }
 
-  String get _currentUrl => _urlForIndex(_index);
   late final PageController _controller;
   late int _index;
   double _dragOffset = 0;
@@ -136,12 +135,14 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
     final origUrl = ShareActions.originalUrl(baseUrl);
     final isShowingOrig =
         _originalIndexes.contains(index) || _urlForIndex(index) == origUrl;
-    final dedup = ref.read(settingsProvider).samePhotoName;
+    final settings = ref.read(settingsProvider);
+    final dedup = settings.samePhotoName;
     await ShareActions.showPicLongPressMenu(
       context,
       widget.pics,
       index,
       deduplicateName: dedup,
+      settings: settings,
       onViewOriginal: isShowingOrig
           ? null
           : () {
@@ -213,6 +214,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                     fallbackUrl: fallbackUrl,
                     liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
                     autoPlayLive: settings.shouldAutoPlayMedia(),
+                    improveQuality: settings.bigImageImprove,
                     isActive: index == _index,
                     onTap: allowClickBack ? () => Navigator.of(context).maybePop() : null,
                     onLongPress: () => _showImageMenu(index),
@@ -255,9 +257,14 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                           _showImageMenu(_index);
                           return;
                         }
+                        final pic = widget.pics[_index];
+                        final resolved = ShareActions.downloadUrlForPic(
+                          pic,
+                          settings: settings,
+                        );
                         ShareActions.saveImage(
                           context,
-                          _currentUrl,
+                          resolved,
                           original: settings.saveImageOriginal,
                           deduplicateName: settings.samePhotoName,
                         );
@@ -497,6 +504,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
   final String fallbackUrl;
   final String? liveVideoUrl;
   final bool autoPlayLive;
+  final bool improveQuality;
   final bool isActive;
   final VoidCallback? onTap;
   final VoidCallback onLongPress;
@@ -508,6 +516,7 @@ class _ZoomableGalleryImage extends StatefulWidget {
     required this.fallbackUrl,
     this.liveVideoUrl,
     this.autoPlayLive = true,
+    this.improveQuality = false,
     this.isActive = true,
     required this.onTap,
     required this.onLongPress,
@@ -774,6 +783,9 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                         widget.imageUrl,
                         headers: _httpHeaders,
                         fit: BoxFit.contain,
+                        filterQuality: widget.improveQuality
+                            ? FilterQuality.high
+                            : FilterQuality.medium,
                         gaplessPlayback: true,
                         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
                           if (wasSynchronouslyLoaded || frame != null) {
@@ -788,6 +800,9 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                                     widget.fallbackUrl,
                                     headers: _httpHeaders,
                                     fit: BoxFit.contain,
+                                    filterQuality: widget.improveQuality
+                                        ? FilterQuality.high
+                                        : FilterQuality.medium,
                                     gaplessPlayback: true,
                                     errorBuilder: (_, _, _) => widget.thumbUrl.isNotEmpty
                                         ? const SizedBox.shrink()

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/dm.dart';
 import '../../core/session.dart';
+import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
 import '../login/login_page.dart';
@@ -118,6 +119,17 @@ class _DmListPageState extends ConsumerState<DmListPage> {
     );
   }
 
+  static bool _isSubscribeConversation(DmConversation item) {
+    final lower = item.name.toLowerCase();
+    return lower.contains('订阅') ||
+        lower.contains('服务号') ||
+        lower.contains('通知') ||
+        lower.contains('小助手') ||
+        lower.contains('客服') ||
+        lower.contains('微博会员') ||
+        lower.contains('粉丝服务');
+  }
+
   Widget _body(bool loggedIn) {
     if (!loggedIn) {
       return _messageState(
@@ -161,20 +173,41 @@ class _DmListPageState extends ConsumerState<DmListPage> {
         ),
       );
     }
-    if (_items.isEmpty) {
-      return _messageState(icon: Icons.forum_outlined, text: '还没有私信会话');
+    final ignoreSub = ref.watch(settingsProvider).remindDmSubscribeIgnore;
+    final visible = ignoreSub
+        ? _items.where((e) => !_isSubscribeConversation(e)).toList()
+        : _items;
+    final hiddenCount = _items.length - visible.length;
+    if (visible.isEmpty) {
+      return _messageState(
+        icon: Icons.forum_outlined,
+        text: hiddenCount > 0
+            ? '已屏蔽 $hiddenCount 个订阅类私信会话'
+            : '还没有私信会话',
+      );
     }
 
     return ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
-      itemCount: _items.length,
+      itemCount: visible.length + (hiddenCount > 0 ? 1 : 0),
       separatorBuilder: (_, _) => Container(
         height: 0.6,
         color: ShareColors.divider,
         margin: const EdgeInsets.only(left: 70),
       ),
       itemBuilder: (context, index) {
-        final item = _items[index];
+        if (hiddenCount > 0 && index == visible.length) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Center(
+              child: Text(
+                '已按设置屏蔽 $hiddenCount 个订阅类私信',
+                style: TextStyle(fontSize: 12, color: ShareColors.textHint),
+              ),
+            ),
+          );
+        }
+        final item = visible[index];
         return InkWell(
           onTap: () => _open(item),
           child: Container(

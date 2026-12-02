@@ -163,7 +163,9 @@ class ShareTheme {
         toolbarHeight: 52,
         centerTitle: false,
         systemOverlayStyle: SystemUiOverlayStyle(
-          statusBarColor: Colors.transparent,
+          statusBarColor: (settings?.flatStatusBar ?? true)
+              ? Colors.transparent
+              : (isDark ? const Color(0x55000000) : const Color(0x28000000)),
           statusBarIconBrightness:
               (isDark || toolbarIsDark) ? Brightness.light : Brightness.dark,
           statusBarBrightness:

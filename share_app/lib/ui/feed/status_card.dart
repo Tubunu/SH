@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/feedback.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
@@ -146,6 +147,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   /// 内部兜底：调用方没接 onLike 时，卡片自己完成点赞并翻转图标。
   Future<void> _internalLike() async {
     if (_liking) return;
+    final settings = ref.read(settingsProvider);
+    ShareFeedback.vibrateLike(settings);
     final wasLiked = _isLiked;
     final before = _attitudeCount;
     setState(() {
@@ -545,7 +548,12 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           settings: settings,
           allowVideo: effectiveRetweeted == null,
           imageTapHandler: onImageTap,
-          videoTapHandler: onVideoTap ?? () => ShareActions.openStatusVideo(context, status),
+          videoTapHandler: onVideoTap ??
+              () => ShareActions.openStatusVideo(
+                    context,
+                    status,
+                    settings: settings,
+                  ),
         ),
         if (widget.showRetweet && effectiveRetweeted != null) ...[
           const SizedBox(height: 8),
@@ -697,7 +705,11 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   }
 
   void _openRetweetVideo(BuildContext context, Status original) {
-    ShareActions.openStatusVideo(context, original);
+    ShareActions.openStatusVideo(
+      context,
+      original,
+      settings: ref.read(settingsProvider),
+    );
   }
 
   List<Widget> _mediaBlocks(
@@ -735,6 +747,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
             target.pics,
             i,
             deduplicateName: settings.samePhotoName,
+            settings: settings,
             onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
           ),
         ),
@@ -755,6 +768,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
             target.pics,
             i,
             deduplicateName: settings.samePhotoName,
+            settings: settings,
             onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
           ),
         ),
@@ -883,7 +897,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                   Icons.repeat_rounded,
                   status.reposts > 0 ? formatCount(status.reposts) : '',
                   onRepost,
-                  onLongPress: () => _quickRepost(context),
+                  onLongPress:
+                      settings.directRepost ? () => _quickRepost(context) : onRepost,
                 ),
               ),
               slot(
@@ -939,6 +954,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   Future<void> _quickRepost(BuildContext context) async {
     try {
       await WeiboApi.instance.repost(status.id, '转发微博');
+      ShareFeedback.vibrateSend(ref.read(settingsProvider));
       if (context.mounted) _toast(context, '已快转');
     } catch (e) {
       if (context.mounted) _toast(context, _humanize(e));
@@ -957,6 +973,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     if (text == null || text.isEmpty) return;
     try {
       await WeiboApi.instance.comment(status.id, text);
+      if (mounted) ShareFeedback.vibrateSend(ref.read(settingsProvider));
       if (context.mounted) _toast(context, '评论成功');
     } catch (e) {
       if (context.mounted) _toast(context, _humanize(e));

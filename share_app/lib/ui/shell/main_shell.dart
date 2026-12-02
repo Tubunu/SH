@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/feedback.dart';
+import '../../core/notice.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
@@ -30,7 +33,9 @@ class _MainShellState extends ConsumerState<MainShell> {
   DateTime? _lastHomeTapAt;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _feedKey = GlobalKey<FeedPageState>();
-  int _unread = 0;
+  UnreadHint _hint = const UnreadHint();
+  int _lastUnreadCount = -1;
+  DateTime? _lastBackPressAt;
   Timer? _unreadTimer;
 
   late final _pages = [
@@ -61,13 +66,26 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   Future<void> _loadUnread() async {
     if (!ref.read(sessionProvider).isLoggedIn) {
-      if (mounted && _unread != 0) setState(() => _unread = 0);
+      if (mounted && _hint.total != 0) {
+        setState(() {
+          _hint = const UnreadHint();
+          _lastUnreadCount = 0;
+        });
+      }
       return;
     }
     try {
       final hint = await WeiboApi.instance.unreadHint();
       if (!mounted) return;
-      setState(() => _unread = hint.total);
+      final settings = ref.read(settingsProvider);
+      final nextCount = settings.filteredUnreadCount(hint, applyRedDotFilter: true);
+      if (_lastUnreadCount >= 0 && nextCount > _lastUnreadCount) {
+        ShareFeedback.notifyNewUnread(settings);
+      }
+      setState(() {
+        _hint = hint;
+        _lastUnreadCount = nextCount;
+      });
     } catch (_) {}
   }
 
@@ -127,7 +145,10 @@ class _MainShellState extends ConsumerState<MainShell> {
       if (next.isLoggedIn) {
         _loadUnread();
       } else {
-        setState(() => _unread = 0);
+        setState(() {
+          _hint = const UnreadHint();
+          _lastUnreadCount = 0;
+        });
       }
       _syncUnreadPolling();
     });
@@ -136,14 +157,19 @@ class _MainShellState extends ConsumerState<MainShell> {
     final fab = _buildFab(settings);
     final fabLeft = settings.showFabFromLeft;
     final hideHotTab = settings.hideHotTab;
+    final unread = settings.filteredUnreadCount(_hint, applyRedDotFilter: true);
 
     final coloredNav =
         settings.navigationThemeColor && settings.toolBarColorTheme && !ShareColors.isDark;
     final navBg = coloredNav ? ShareColors.toolbarBg : ShareColors.cardBg;
+    final navAnimDuration =
+        settings.navigationAnim ? const Duration(milliseconds: 220) : Duration.zero;
 
     final bar = hideBottomNav
         ? null
-        : DecoratedBox(
+        : AnimatedContainer(
+            duration: navAnimDuration,
+            curve: Curves.easeOutCubic,
             decoration: BoxDecoration(
               color: navBg,
               border: Border(
@@ -172,7 +198,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                     Icons.chat_bubble,
                     Icons.chat_bubble_outline,
                     '消息',
-                    badge: _unread > 0 ? (_unread > 99 ? '99+' : '$_unread') : null,
+                    badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
                     onColoredBg: coloredNav,
                   ),
                   _tab(3, Icons.person, Icons.person_outline, '我', onColoredBg: coloredNav),
@@ -190,7 +216,36 @@ class _MainShellState extends ConsumerState<MainShell> {
     final fromLeft = settings.showDrawerFromLeft;
     final drawer = ShareDrawer(onSelectTab: _goToTab);
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_drawerOpen) {
+          Navigator.of(context).maybePop();
+          return;
+        }
+        if (_index != 0 && !settings.homeBack) {
+          _select(0);
+          return;
+        }
+        if (settings.confirmBeforeExit) {
+          final now = DateTime.now();
+          if (_lastBackPressAt == null ||
+              now.difference(_lastBackPressAt!) > const Duration(seconds: 2)) {
+            _lastBackPressAt = now;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('再按一次退出 Share'),
+                duration: Duration(seconds: 2),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+            return;
+          }
+        }
+        SystemNavigator.pop();
+      },
+      child: Scaffold(
       key: _scaffoldKey,
       drawer: fromLeft ? drawer : null,
       endDrawer: fromLeft ? null : drawer,
@@ -266,9 +321,15 @@ class _MainShellState extends ConsumerState<MainShell> {
       floatingActionButton: fab,
       floatingActionButtonLocation: fabLocation,
       extendBody: !hideBottomNav,
-      bottomNavigationBar: (!hideBottomNav && (_navVisible || fab == null))
-          ? bar
-          : const SizedBox.shrink(),
+      bottomNavigationBar: AnimatedSwitcher(
+        duration: navAnimDuration,
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: (!hideBottomNav && (_navVisible || fab == null))
+            ? (bar ?? const SizedBox.shrink())
+            : const SizedBox.shrink(),
+      ),
+    ),
     );
   }
 

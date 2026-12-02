@@ -1,11 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 import 'network_status.dart';
+import 'notice.dart';
 import 'settings_spec.dart';
 
 /// Custom / Transparent skin configuration serialized in `theme_custom_value`.
@@ -676,7 +678,7 @@ class AppSettings {
   Set<String> get drawerHiddenKeys =>
       stringListOf('drawer_menu_hidden').toSet();
 
-  // -- Messaging / Lab / Privacy --------------------------------------------
+  // -- Messaging / Lab / Privacy / Sound / Basic ----------------------------
 
   bool get dmEnterToSend => flag('direct_message_enter');
   bool get newDm2Mode => flag('new_dm_2_mode');
@@ -685,7 +687,88 @@ class AppSettings {
   bool get browserHttps => flag('browser_https');
   bool get textBoom => flag('text_boom');
   bool get soundOff => flag('sound_off');
-  bool get directRepost => flag('direct_repost');
+  List<int> get ringtoneTypes => multiOf('ringtone_type');
+  bool get vibrationOn => flag('vibration_on');
+  bool get vibrationFeedback => flag('vibration_feedback');
+  bool get directRepost => flag('direct_repost') && flag('repost_direct');
+
+  bool get homeBack => flag('home_back');
+  int get languageChoice => choiceOf('language');
+  Locale? get appLocale => switch (languageChoice) {
+        2 => const Locale('zh', 'CN'),
+        3 => const Locale('zh', 'TW'),
+        4 => const Locale('en', 'US'),
+        _ => null,
+      };
+  int get orientationMode => choiceOf('orientation_new');
+  List<DeviceOrientation> get preferredOrientations => switch (orientationMode) {
+        2 => const [
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ],
+        3 => const [
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.portraitDown,
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ],
+        _ => const [
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.portraitDown,
+          ],
+      };
+
+  Future<void> applyPreferredOrientation() =>
+      SystemChrome.setPreferredOrientations(preferredOrientations);
+
+  bool get internalAppBrowser => flag('internal_app_browser');
+  bool get customTabsUi => flag('custom_tabs_ui');
+
+  bool get notifyOpen => flag('notify_open');
+  bool get remindDmSubscribeIgnore => flag('remind_dm_subscribe_ignore');
+  bool get specialFollowRemind => flag('special_follow_remind');
+  List<int> get remindNotifyTypes => multiOf('remind_notify_type');
+  bool get remindByVibration => flag('remind_by_vibration');
+
+  bool get readVerseOrder => flag('read_verse_order');
+  bool get showRecommendStatus => flag('show_recommend_status');
+  bool get videoPlayList => flag('video_play_list');
+  bool get autoFullscreenVideo => flag('auto_fullscreen_video');
+  bool get floatingVideo => flag('floating_video');
+  bool get floatingVideoMove => flag('floating_video_move');
+  bool get scrollIdleLoadPhoto => flag('scroll_idle_load_photo');
+
+  bool get flatStatusBar => flag('flat_status_bar');
+  bool get showVideoCloseFromLeft => flag('show_video_close_from_left');
+  bool get hideShareFriendList => flag('hide_share_friend_list');
+  bool get navigationAnim => flag('navigation_anim');
+  bool get httpDns => flag('http_dns');
+  bool get videoDns => flag('video_dns');
+  bool get bigImageImprove => flag('big_image_improve');
+
+  /// Computes filtered unread notice count respecting `notify_open`,
+  /// `remind_notify_type` (`1`评论 `2`@我 `3`私信 `5`点赞), and `remind_unread_type`.
+  int filteredUnreadCount(UnreadHint hint, {bool applyRedDotFilter = true}) {
+    if (!notifyOpen) return 0;
+    final allowNotify = remindNotifyTypes;
+    bool notifyAllowed(int code) => allowNotify.isEmpty || allowNotify.contains(code);
+
+    var sum = 0;
+    final commentAllowed = notifyAllowed(1) &&
+        (!applyRedDotFilter || redDotTypes.contains(1));
+    final atAllowed = notifyAllowed(2) &&
+        (!applyRedDotFilter || redDotTypes.contains(2));
+    final likeAllowed = notifyAllowed(5) &&
+        (!applyRedDotFilter || redDotTypes.contains(3));
+
+    if (commentAllowed) sum += hint.countFor(NoticeKind.comment);
+    if (atAllowed) {
+      sum += hint.countFor(NoticeKind.atWeibo) + hint.countFor(NoticeKind.atComment);
+    }
+    if (likeAllowed) sum += hint.countFor(NoticeKind.like);
+    if (notifyAllowed(3)) sum += hint.dm;
+    return sum;
+  }
 
   String get publishTail => (prefs['publish_source'] as String?) ?? '';
 
@@ -849,12 +932,201 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
 
     if (key == 'vibration_feedback' && value is bool) {
       state = state.copyWith(vibrateOnLike: value);
+      _persist('vibrate_like', value);
+    }
+    if (key == 'direct_repost' && value is bool && next['repost_direct'] != value) {
+      next['repost_direct'] = value;
+      state = state.copyWith(prefs: Map<String, Object?>.from(next));
+      _persist('repost_direct', value);
+    } else if (key == 'repost_direct' && value is bool && next['direct_repost'] != value) {
+      next['direct_repost'] = value;
+      state = state.copyWith(prefs: Map<String, Object?>.from(next));
+      _persist('direct_repost', value);
+    }
+    if (key == 'orientation_new') {
+      state.applyPreferredOrientation();
     }
     if (key == 'night_theme' && value is int) {
       if (ShareThemePreset.byKey(state.themeKey).dark) {
         setTheme(state.nightThemeKey);
       }
     }
+  }
+
+  /// Serializes the full user configuration (theme, custom theme, top-level
+  /// toggles, and all `prefs` keys) to a portable Share JSON string.
+  String exportConfigJson({bool pretty = true}) {
+    final mergedPrefs = <String, Object?>{};
+    for (final entry in prefIndex.entries) {
+      mergedPrefs[entry.key] = state.pref(entry.key);
+    }
+    for (final entry in state.prefs.entries) {
+      if (entry.value != null) {
+        mergedPrefs[entry.key] = entry.value;
+      }
+    }
+    final payload = <String, Object?>{
+      'format': 'share_config_v1',
+      'app_version': '4.0',
+      'exported_at': DateTime.now().toIso8601String(),
+      'settings': {
+        'theme': state.themeKey,
+        'follow_system_dark': state.followSystemDark,
+        'show_source': state.showSource,
+        'show_verified': state.showVerified,
+        'confirm_exit': state.confirmBeforeExit,
+        'vibrate_like': state.vibrateOnLike,
+        'custom_theme': state.customTheme.toJson(),
+        'prefs': mergedPrefs,
+      },
+    };
+    return pretty
+        ? const JsonEncoder.withIndent('  ').convert(payload)
+        : jsonEncode(payload);
+  }
+
+  /// Validates and imports a Share configuration JSON string, persisting all
+  /// entries into [SharedPreferences] and applying them live. Returns the count
+  /// of imported preference entries.
+  Future<int> importConfigJson(String raw) async {
+    final decoded = jsonDecode(raw.trim());
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('配置格式无效：根节点必须是 JSON 对象');
+    }
+    final format = '${decoded['format'] ?? ''}'.trim();
+    if (format.isNotEmpty && format != 'share_config_v1') {
+      throw FormatException('不支持的配置版本：$format');
+    }
+    final body = decoded['settings'] is Map<String, dynamic>
+        ? decoded['settings'] as Map<String, dynamic>
+        : decoded;
+
+    final nextPrefs = Map<String, Object?>.from(state.prefs);
+    var importedCount = 0;
+
+    Future<void> saveRaw(String key, Object value) async {
+      await _persist(key, value);
+    }
+
+    final rawTheme = body['theme'];
+    var nextThemeKey = state.themeKey;
+    if (rawTheme is String && rawTheme.isNotEmpty) {
+      nextThemeKey = ShareThemePreset.byKey(rawTheme).key;
+      await saveRaw('theme', nextThemeKey);
+      importedCount++;
+    }
+
+    var nextFollowSys = state.followSystemDark;
+    if (body['follow_system_dark'] is bool) {
+      nextFollowSys = body['follow_system_dark'] as bool;
+      await saveRaw('follow_system_dark', nextFollowSys);
+      importedCount++;
+    }
+
+    var nextShowSource = state.showSource;
+    if (body['show_source'] is bool) {
+      nextShowSource = body['show_source'] as bool;
+      await saveRaw('show_source', nextShowSource);
+      importedCount++;
+    }
+
+    var nextShowVerified = state.showVerified;
+    if (body['show_verified'] is bool) {
+      nextShowVerified = body['show_verified'] as bool;
+      await saveRaw('show_verified', nextShowVerified);
+      importedCount++;
+    }
+
+    var nextConfirmExit = state.confirmBeforeExit;
+    if (body['confirm_exit'] is bool) {
+      nextConfirmExit = body['confirm_exit'] as bool;
+      await saveRaw('confirm_exit', nextConfirmExit);
+      importedCount++;
+    }
+
+    var nextVibrateLike = state.vibrateOnLike;
+    if (body['vibrate_like'] is bool) {
+      nextVibrateLike = body['vibrate_like'] as bool;
+      await saveRaw('vibrate_like', nextVibrateLike);
+      importedCount++;
+    }
+
+    var nextCustom = state.customTheme;
+    if (body['custom_theme'] is Map) {
+      final rawCustom = jsonEncode(body['custom_theme']);
+      nextCustom = CustomThemeConfig.fromJsonString(rawCustom);
+      nextPrefs['theme_custom_value'] = rawCustom;
+      nextPrefs['theme_transparent_font_color'] = nextCustom.lightFont;
+      await saveRaw('theme_custom_value', rawCustom);
+      await saveRaw('theme_transparent_font_color', nextCustom.lightFont);
+      importedCount++;
+    }
+
+    final rawPrefs = body['prefs'];
+    if (rawPrefs is Map) {
+      for (final entry in rawPrefs.entries) {
+        final key = '${entry.key}';
+        final val = entry.value;
+        if (val == null) continue;
+        final spec = prefIndex[key];
+        if (spec != null) {
+          switch (spec.kind) {
+            case PrefKind.toggle:
+              if (val is bool) {
+                nextPrefs[key] = val;
+                await saveRaw(key, val);
+                importedCount++;
+              }
+            case PrefKind.choice:
+            case PrefKind.slider:
+              if (val is num) {
+                final intVal = val.round();
+                nextPrefs[key] = intVal;
+                await saveRaw(key, intVal);
+                importedCount++;
+              }
+            case PrefKind.multi:
+              if (val is List) {
+                final ints = val.whereType<num>().map((e) => e.round()).toList();
+                nextPrefs[key] = ints;
+                await saveRaw(key, ints);
+                importedCount++;
+              }
+            case PrefKind.nav:
+              break;
+          }
+        } else if (val is bool || val is int || val is double || val is String) {
+          nextPrefs[key] = val;
+          await saveRaw(key, val);
+          importedCount++;
+        } else if (val is List) {
+          final strs = val.map((e) => '$e').toList();
+          nextPrefs[key] = strs;
+          await saveRaw(key, strs);
+          importedCount++;
+        }
+      }
+    }
+
+    if (importedCount == 0) {
+      throw const FormatException('配置中没有可导入的有效字段');
+    }
+
+    nextPrefs.remove('night_manual_light_trigger');
+    await _removePref('night_manual_light_trigger');
+
+    state = AppSettings(
+      themeKey: nextThemeKey,
+      followSystemDark: nextFollowSys,
+      showSource: nextShowSource,
+      showVerified: nextShowVerified,
+      confirmBeforeExit: nextConfirmExit,
+      vibrateOnLike: nextVibrateLike,
+      customTheme: nextCustom,
+      prefs: nextPrefs,
+    );
+    await state.applyPreferredOrientation();
+    return importedCount;
   }
 
   void toggleThemeDark(

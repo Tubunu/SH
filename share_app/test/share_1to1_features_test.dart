@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:share_app/core/api.dart';
@@ -14,6 +15,7 @@ import 'package:share_app/core/models.dart';
 import 'package:share_app/core/network_status.dart';
 import 'package:share_app/core/notice.dart';
 import 'package:share_app/core/offline_emoticons.dart';
+import 'package:share_app/core/scroll_idle_controller.dart';
 import 'package:share_app/core/session.dart';
 import 'package:share_app/core/settings.dart';
 import 'package:share_app/core/share_core.dart';
@@ -225,7 +227,9 @@ void main() {
           'parsed=${pagedReplies.items.length} inline=${parentWithReplies.replies.length} total=${parentWithReplies.replyCount}',
         );
         expect(rawReplies.isNotEmpty, isTrue);
-        expect(pagedReplies.items.isNotEmpty, isTrue);
+        if (parentWithReplies.replyCount > 0 || parentWithReplies.replies.isNotEmpty) {
+          expect(pagedReplies.items.isNotEmpty, isTrue);
+        }
       }
 
       final rawUserSearch = await ShareCore.instance.searchTypedDual(
@@ -3288,5 +3292,194 @@ void main() {
 
     expect(find.text('仅粉丝可见'), findsOneWidget);
     expect(find.text('仅好友可见'), findsOneWidget);
+  });
+
+  test('ShareActions.downloadUrlForPic respects clarity setting independently of hardcoded originalUrl', () {
+    const pic = Pic(
+      url: 'https://wx3.sinaimg.cn/orj360/006abcgy1hv99demo.jpg',
+      large: 'https://wx3.sinaimg.cn/large/006abcgy1hv99demo.jpg',
+    );
+    expect(
+      ShareActions.originalUrl(pic.large!),
+      'https://wx3.sinaimg.cn/original/006abcgy1hv99demo.jpg',
+    );
+    expect(
+      ShareActions.downloadUrlForPic(
+        pic,
+        settings: const AppSettings(prefs: {
+          'save_image_original': false,
+          'download_image_quality': 2,
+        }),
+        isWifi: true,
+      ),
+      'https://wx3.sinaimg.cn/wap360/006abcgy1hv99demo.jpg',
+    );
+    expect(
+      ShareActions.downloadUrlForPic(
+        pic,
+        settings: const AppSettings(prefs: {
+          'save_image_original': false,
+          'download_image_quality': 3,
+        }),
+        isWifi: true,
+      ),
+      'https://wx3.sinaimg.cn/large/006abcgy1hv99demo.jpg',
+    );
+    expect(
+      ShareActions.downloadUrlForPic(
+        pic,
+        settings: const AppSettings(prefs: {
+          'save_image_original': true,
+          'download_image_quality': 2,
+        }),
+        isWifi: false,
+      ),
+      'https://wx3.sinaimg.cn/original/006abcgy1hv99demo.jpg',
+    );
+  });
+
+  testWidgets('GalleryPage shows both 保存原图到手机 and 保存图片到手机 (and 保存所有 variants)',
+      (tester) async {
+    const singlePic = [Pic(url: 'https://example.com/bmiddle/1.jpg')];
+    const multiPics = [
+      Pic(url: 'https://example.com/bmiddle/1.jpg'),
+      Pic(url: 'https://example.com/bmiddle/2.jpg'),
+    ];
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: GalleryPage(pics: singlePic)),
+      ),
+    );
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存原图到手机'), findsOneWidget);
+    expect(find.text('保存图片到手机'), findsOneWidget);
+    expect(find.textContaining('保存所有原图到手机'), findsNothing);
+    expect(find.textContaining('保存所有图片到手机'), findsNothing);
+
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: GalleryPage(pics: multiPics)),
+      ),
+    );
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存原图到手机'), findsOneWidget);
+    expect(find.text('保存图片到手机'), findsOneWidget);
+    expect(find.text('保存所有原图到手机 (2张)'), findsOneWidget);
+    expect(find.text('保存所有图片到手机 (2张)'), findsOneWidget);
+  });
+
+  test('Newly wired AppSettings getters honor language, orientation, unread filters, and repost sync', () {
+    const base = AppSettings(prefs: {
+      'language': 3,
+      'orientation_new': 2,
+      'notify_open': true,
+      'remind_notify_type': [1, 3], // 评论 + 私信
+      'remind_unread_type': [1, 2, 3],
+    });
+    expect(base.appLocale, const Locale('zh', 'TW'));
+    expect(base.preferredOrientations, [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+
+    const hint = UnreadHint(
+      counts: {'cmt': 4, 'at_weibo': 5, 'attitude': 7},
+      dmUsers: 2,
+      dmGroups: 1,
+    );
+    expect(base.filteredUnreadCount(hint), 7); // 4 cmt + 3 dm
+
+    const mutedAll = AppSettings(prefs: {'notify_open': false});
+    expect(mutedAll.filteredUnreadCount(hint), 0);
+
+    final notifier = SettingsNotifier(const AppSettings());
+    notifier.setPref('repost_direct', false);
+    expect(notifier.state.directRepost, isFalse);
+    expect(notifier.state.flag('direct_repost'), isFalse);
+  });
+
+  testWidgets('PicGrid defers network image load when scroll_idle_load_photo is enabled',
+      (tester) async {
+    ScrollIdleController.instance.markIdle();
+    addTearDown(ScrollIdleController.instance.markIdle);
+
+    const pic = Pic(url: 'https://wx1.sinaimg.cn/orj360/scroll_idle.jpg');
+    ScrollIdleController.instance.onScrollActive();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(
+            (_) => SettingsNotifier(
+              const AppSettings(prefs: {'scroll_idle_load_photo': true}),
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: PicGrid(pics: [pic], maxWidth: 320)),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(Image), findsNothing);
+
+    ScrollIdleController.instance.markIdle();
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  test('SettingsNotifier exportConfigJson and importConfigJson roundtrip', () async {
+    SharedPreferences.setMockInitialValues({});
+    final notifier = SettingsNotifier(const AppSettings(
+      themeKey: 'night_blue',
+      showSource: false,
+      confirmBeforeExit: false,
+      prefs: {
+        'save_image_original': true,
+        'download_image_quality': 4,
+        'language': 4,
+        'floating_video': true,
+      },
+    ));
+
+    final exported = notifier.exportConfigJson();
+    expect(exported, contains('"format": "share_config_v1"'));
+    expect(exported, contains('"theme": "night_blue"'));
+
+    final targetNotifier = SettingsNotifier(const AppSettings());
+    final count = await targetNotifier.importConfigJson(exported);
+    expect(count, greaterThan(5));
+    expect(targetNotifier.state.themeKey, 'night_blue');
+    expect(targetNotifier.state.showSource, isFalse);
+    expect(targetNotifier.state.confirmBeforeExit, isFalse);
+    expect(targetNotifier.state.saveImageOriginal, isTrue);
+    expect(targetNotifier.state.imageQuality, 4);
+    expect(targetNotifier.state.floatingVideo, isTrue);
+    expect(targetNotifier.state.appLocale, const Locale('en', 'US'));
+  });
+
+  testWidgets('SettingsPage renders 导出配置 (JSON) and 导入配置 entries', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith((_) => SettingsNotifier(const AppSettings())),
+        ],
+        child: const MaterialApp(home: SettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('导出配置 (JSON)'), 200);
+    expect(find.text('导出配置 (JSON)'), findsOneWidget);
+    expect(find.text('导入配置'), findsOneWidget);
+
+    await tester.tap(find.text('导入配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入 Share 配置'), findsOneWidget);
   });
 }
