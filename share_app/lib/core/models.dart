@@ -564,6 +564,91 @@ class Pic {
     return pics;
   }
 
+  /// Indexes pictures inside `url_struct[]` by `short_url`, `ori_url`, `long_url`,
+  /// `h5_target_url`, and fallback `url_title` so clicking inline `查看图片` links
+  /// opens the native gallery immediately without hitting Tengine 403.
+  static Map<String, List<Pic>> parseUrlStructLinks(dynamic rawUrlStruct) {
+    if (rawUrlStruct is! List) return const {};
+    final map = <String, List<Pic>>{};
+    final titleCounts = <String, int>{};
+
+    for (final rawEntry in rawUrlStruct) {
+      final entry = jsonMap(rawEntry);
+      if (entry == null) continue;
+      final pics = parseFromMapList(entry);
+      if (pics.isEmpty) continue;
+      for (final keyField in const [
+        'short_url',
+        'ori_url',
+        'long_url',
+        'h5_target_url',
+        'url',
+      ]) {
+        final rawKey = jsonStr(entry[keyField]).trim();
+        if (rawKey.isEmpty) continue;
+        map[rawKey] = pics;
+        final stripped = _stripUrlForLookup(rawKey);
+        if (stripped.isNotEmpty) map.putIfAbsent(stripped, () => pics);
+      }
+      final title = jsonStr(entry['url_title']).trim();
+      if (title.isNotEmpty) {
+        final tKey = '__title:$title';
+        titleCounts[tKey] = (titleCounts[tKey] ?? 0) + 1;
+        if (titleCounts[tKey] == 1) {
+          map[tKey] = pics;
+        } else {
+          map.remove(tKey);
+        }
+      }
+    }
+    return map;
+  }
+
+  static List<Pic>? resolveUrlStructPics(
+    Map<String, List<Pic>> map,
+    String? href, {
+    String? linkText,
+  }) {
+    if (map.isEmpty) return null;
+    if (href != null && href.trim().isNotEmpty) {
+      final trimmed = href.trim();
+      final direct = map[trimmed] ?? map[_stripUrlForLookup(trimmed)];
+      if (direct != null && direct.isNotEmpty) return direct;
+      final uri = Uri.tryParse(trimmed);
+      final uParam = uri?.queryParameters['u'] ??
+          uri?.queryParameters['url'] ??
+          uri?.queryParameters['toasturl'];
+      if (uParam != null && uParam.trim().isNotEmpty) {
+        final decoded = uParam.trim();
+        final unwrapped = map[decoded] ?? map[_stripUrlForLookup(decoded)];
+        if (unwrapped != null && unwrapped.isNotEmpty) return unwrapped;
+      }
+    }
+    final label = linkText?.trim() ?? '';
+    if (label.isNotEmpty) {
+      final byTitle = map['__title:$label'];
+      if (byTitle != null && byTitle.isNotEmpty) return byTitle;
+    }
+    return null;
+  }
+
+  static String _stripUrlForLookup(String url) {
+    var s = url.trim();
+    if (s.startsWith('http://')) {
+      s = s.substring(7);
+    } else if (s.startsWith('https://')) {
+      s = s.substring(8);
+    } else if (s.startsWith('//')) {
+      s = s.substring(2);
+    }
+    final q = s.indexOf('?');
+    if (q > 0) s = s.substring(0, q);
+    while (s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+
   Map<String, dynamic> toJson() => {
         'url': url,
         if (large != null) 'large': {'url': large},
@@ -607,6 +692,7 @@ class Status {
   final int? videoMixIndex;
   final String? topic;
   final Comment? hotComment;
+  final Map<String, List<Pic>> inlineLinkPics;
 
   const Status({
     required this.id,
@@ -637,6 +723,7 @@ class Status {
     this.videoMixIndex,
     this.topic,
     this.hotComment,
+    this.inlineLinkPics = const {},
   });
 
   factory Status.fromJson(Map<String, dynamic> json) {
@@ -856,6 +943,7 @@ class Status {
       videoMixIndex: effectiveVideoMixIndex,
       topic: _topicTitle(json['topic_struct']),
       hotComment: (hotComment != null && hotComment.textHtml.isNotEmpty) ? hotComment : null,
+      inlineLinkPics: Pic.parseUrlStructLinks(json['url_struct']),
     );
   }
 
@@ -958,6 +1046,11 @@ class Status {
     return text;
   }
 
+  List<Pic>? resolveLinkPics(String? href, {String? linkText}) {
+    return Pic.resolveUrlStructPics(inlineLinkPics, href, linkText: linkText) ??
+        retweeted?.resolveLinkPics(href, linkText: linkText);
+  }
+
   Status copyWith({
     int? reposts,
     int? comments,
@@ -1007,6 +1100,7 @@ class Status {
       videoMixIndex: videoMixIndex ?? this.videoMixIndex,
       topic: topic,
       hotComment: hotComment,
+      inlineLinkPics: inlineLinkPics,
     );
   }
 
@@ -1073,6 +1167,7 @@ class Comment {
   final bool likedByMe;
   final List<Comment> replies;
   final List<Pic> pics;
+  final Map<String, List<Pic>> inlineLinkPics;
 
   const Comment({
     required this.id,
@@ -1088,6 +1183,7 @@ class Comment {
     this.likedByMe = false,
     this.replies = const [],
     this.pics = const [],
+    this.inlineLinkPics = const {},
   });
 
   factory Comment.fromJson(Map<String, dynamic> json) {
@@ -1141,7 +1237,17 @@ class Comment {
       likedByMe: likeFlag,
       replies: parsedReplies,
       pics: Pic.parseFromMapList(json),
+      inlineLinkPics: Pic.parseUrlStructLinks(json['url_struct']),
     );
+  }
+
+  List<Pic>? resolveLinkPics(String? href, {String? linkText}) {
+    final direct = Pic.resolveUrlStructPics(inlineLinkPics, href, linkText: linkText);
+    if (direct != null && direct.isNotEmpty) return direct;
+    return pics.isNotEmpty &&
+            (linkText?.contains('图片') == true || (href?.contains('compic_id') ?? false))
+        ? pics
+        : null;
   }
 
   Comment copyWith({
@@ -1164,6 +1270,7 @@ class Comment {
         likedByMe: likedByMe ?? this.likedByMe,
         replies: replies ?? this.replies,
         pics: pics,
+        inlineLinkPics: inlineLinkPics,
       );
 }
 

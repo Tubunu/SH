@@ -485,6 +485,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
             context,
             segment,
             settings: settings,
+            resolveLinkPics: (href, text) =>
+                status.resolveLinkPics(href, linkText: text),
           ),
         ),
         if (showExpandHint)
@@ -852,6 +854,9 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                   context,
                   segment,
                   settings: settings,
+                  resolveLinkPics: (href, text) =>
+                      original.resolveLinkPics(href, linkText: text) ??
+                      status.resolveLinkPics(href, linkText: text),
                 ),
               ),
               ..._mediaBlocks(

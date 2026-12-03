@@ -3,9 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../core/api.dart';
+import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
+import '../media/gallery_page.dart';
+import 'segment_actions.dart';
+import 'share_actions.dart';
 
 /// A thin in-app browser that reuses the session the native layer already
 /// holds, so pages that require the signed-in account work without a second
@@ -37,6 +41,20 @@ class _InAppWebPageState extends ConsumerState<InAppWebPage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(ShareColors.cardBg)
       ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (req) {
+          if (req.isMainFrame) {
+            final unwrapped = unwrapSinaRedirectUrl(req.url);
+            if (isDirectImageUrl(unwrapped) && mounted) {
+              final normalized = upgradeSinaImgHttps(unwrapped);
+              GalleryPage.open(
+                context,
+                pics: [Pic(url: normalized, large: ShareActions.originalUrl(normalized))],
+              );
+              return NavigationDecision.prevent;
+            }
+          }
+          return NavigationDecision.navigate;
+        },
         onPageFinished: (_) {
           _injectNightMode();
           if (mounted) setState(() => _ready = true);
@@ -97,7 +115,22 @@ class _InAppWebPageState extends ConsumerState<InAppWebPage> {
     } catch (_) {
       // Cookie seeding is best effort — the page may still work anonymously.
     }
-    await _controller.loadRequest(Uri.parse(widget.url));
+    final unwrapped = unwrapSinaRedirectUrl(widget.url);
+    if (isDirectImageUrl(unwrapped) && mounted) {
+      final normalized = upgradeSinaImgHttps(unwrapped);
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => GalleryPage(
+            pics: [Pic(url: normalized, large: ShareActions.originalUrl(normalized))],
+          ),
+        ),
+      );
+      return;
+    }
+    await _controller.loadRequest(
+      Uri.parse(unwrapped),
+      headers: const {'Referer': 'https://weibo.com/'},
+    );
   }
 
   @override

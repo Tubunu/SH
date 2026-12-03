@@ -783,7 +783,13 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                   html: comment.textHtml,
                   fontSize: 15,
                   color: ShareColors.textPrimary,
-                  onTapSegment: (segment) => openRichSegment(context, segment),
+                  onTapSegment: (segment) => openRichSegment(
+                    context,
+                    segment,
+                    settings: settings,
+                    resolveLinkPics: (href, text) =>
+                        comment.resolveLinkPics(href, linkText: text),
+                  ),
                 ),
                 if (allowCommentPics && comment.pics.isNotEmpty) ...[
                   const SizedBox(height: 6),
@@ -980,7 +986,12 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       fontSize: 13,
       maxLines: 3,
       color: ShareColors.textPrimary,
-      onTapSegment: (segment) => openRichSegment(context, segment, settings: settings),
+      onTapSegment: (segment) => openRichSegment(
+        context,
+        segment,
+        settings: settings,
+        resolveLinkPics: (href, text) => reply.resolveLinkPics(href, linkText: text),
+      ),
     );
     if (!settings.shouldShowCommentPhotos() || reply.pics.isEmpty) {
       return rich;

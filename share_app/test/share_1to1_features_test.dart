@@ -22,7 +22,9 @@ import 'package:share_app/core/share_core.dart';
 import 'package:share_app/src/rust/api/share_api.dart';
 import 'package:share_app/src/rust/frb_generated.dart';
 import 'package:share_app/ui/app_theme.dart';
+import 'package:share_app/ui/common/in_app_web_page.dart';
 import 'package:share_app/ui/common/long_image_page.dart';
+import 'package:share_app/ui/common/segment_actions.dart';
 import 'package:share_app/ui/common/share_actions.dart';
 import 'package:share_app/ui/common/status_action_sheet.dart';
 import 'package:share_app/ui/common/text_boom_dialog.dart';
@@ -3775,5 +3777,97 @@ void main() {
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pump();
     expect(drawerOpened, 1);
+  });
+
+  test('segment_actions unwraps sinaurl, detects direct sinaimg URLs, and parses compic HTML',
+      () {
+    expect(
+      unwrapSinaRedirectUrl(
+        'https://weibo.cn/sinaurl?u=https%3A%2F%2Fwx4.sinaimg.cn%2Flarge%2F004ajdf7.jpg',
+      ),
+      'https://wx4.sinaimg.cn/large/004ajdf7.jpg',
+    );
+    expect(isDirectImageUrl('https://wx4.sinaimg.cn/large/004ajdf7.jpg'), isTrue);
+    expect(isDirectImageUrl('http://wx2.sinaimg.cn/bmiddle/abc'), isTrue);
+    expect(isDirectImageUrl('https://weibo.com/123456'), isFalse);
+    expect(upgradeSinaImgHttps('http://wx4.sinaimg.cn/large/abc.jpg'),
+        'https://wx4.sinaimg.cn/large/abc.jpg');
+    expect(
+      isCommentPicPageUrl(
+        'https://photo.weibo.com/h5/comment/compic_id/1022:2329755370',
+      ),
+      isTrue,
+    );
+
+    final compicPics = extractImagesFromCompicHtml('''
+      <div class="wrap-box-imgs">
+        <div class="img-box"><img src="https://wx4.sinaimg.cn/bmiddle/pid_one.jpg"></div>
+        <div class="img-box"><img src="http://wx2.sinaimg.cn/bmiddle/pid_two.jpg"></div>
+        <img src="https://img.t.sinajs.cn/expression/heart.png">
+      </div>
+    ''');
+    expect(compicPics.length, 2);
+    expect(compicPics[0].url, 'https://wx4.sinaimg.cn/large/pid_one.jpg');
+    expect(compicPics[0].large, 'https://wx4.sinaimg.cn/original/pid_one.jpg');
+    expect(compicPics[1].url, 'https://wx2.sinaimg.cn/large/pid_two.jpg');
+  });
+
+  testWidgets('Tapping 查看图片 link inside repost opens native GalleryPage instead of 403 InAppWebPage',
+      (tester) async {
+    final repost = Status.fromJson({
+      'idstr': '88001',
+      'mblogid': 'M88001',
+      'created_at': '',
+      'text': '回复@测试:哈哈哈//@测试:你们要的图片来了 <a href="http://t.cn/AXPicTest">查看图片</a>',
+      'url_struct': [
+        {
+          'short_url': 'http://t.cn/AXPicTest',
+          'url_title': '查看图片',
+          'ori_url': 'https://photo.weibo.com/h5/comment/compic_id/1022:88001',
+          'pic_ids': ['pid_inline_1'],
+          'pic_infos': {
+            'pid_inline_1': {
+              'large': {'url': 'http://wx4.sinaimg.cn/large/pid_inline_1.jpg', 'width': 800, 'height': 600},
+              'woriginal': {'url': 'http://wx4.sinaimg.cn/woriginal/pid_inline_1.jpg'},
+            },
+          },
+        },
+      ],
+    });
+
+    final directResolved = repost.resolveLinkPics('http://t.cn/AXPicTest', linkText: '查看图片');
+    expect(directResolved, isNotNull);
+    expect(directResolved!.single.url, 'https://wx4.sinaimg.cn/large/pid_inline_1.jpg');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => openRichSegment(
+                  ctx,
+                  const RichSegment(
+                    RichKind.link,
+                    '查看图片',
+                    href: 'http://t.cn/AXPicTest',
+                  ),
+                  resolveLinkPics: (href, text) =>
+                      repost.resolveLinkPics(href, linkText: text),
+                ),
+                child: const Text('TapInlinePic'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('TapInlinePic'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byType(GalleryPage), findsOneWidget);
+    expect(find.byType(InAppWebPage), findsNothing);
   });
 }

@@ -559,7 +559,13 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
                     html: _root.textHtml,
                     fontSize: 15,
                     color: ShareColors.textPrimary,
-                    onTapSegment: (seg) => openRichSegment(context, seg, settings: settings),
+                    onTapSegment: (seg) => openRichSegment(
+                      context,
+                      seg,
+                      settings: settings,
+                      resolveLinkPics: (href, text) =>
+                          _root.resolveLinkPics(href, linkText: text),
+                    ),
                   ),
                   if (allowPics && _root.pics.isNotEmpty) ...[
                     const SizedBox(height: 8),
@@ -664,7 +670,13 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
                     html: displayHtml,
                     fontSize: 14,
                     color: ShareColors.textPrimary,
-                    onTapSegment: (seg) => openRichSegment(context, seg, settings: settings),
+                    onTapSegment: (seg) => openRichSegment(
+                      context,
+                      seg,
+                      settings: settings,
+                      resolveLinkPics: (href, text) =>
+                          c.resolveLinkPics(href, linkText: text),
+                    ),
                   ),
                   if (allowPics && c.pics.isNotEmpty) ...[
                     const SizedBox(height: 6),
