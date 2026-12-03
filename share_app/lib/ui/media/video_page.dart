@@ -740,68 +740,83 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                 _scheduleChromeHide();
               },
         child: Stack(
+          fit: StackFit.expand,
           alignment: Alignment.center,
           children: [
             if (_error != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _error!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white70, fontSize: 13.5),
-                    ),
-                    const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Colors.white54),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+                      ),
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white54),
+                            ),
+                            onPressed: _init,
+                            child: const Text('重试'),
                           ),
-                          onPressed: _init,
-                          child: const Text('重试'),
-                        ),
-                        if (_fallbackWebUrl != null)
-                          FilledButton(
-                            onPressed: () {
-                              Navigator.of(context).pushReplacement(
-                                MaterialPageRoute(
-                                  builder: (_) => InAppWebPage(
-                                    url: _fallbackWebUrl!,
-                                    title: (widget.title ?? '').isNotEmpty
-                                        ? widget.title!
-                                        : '视频播放',
+                          if (_fallbackWebUrl != null)
+                            FilledButton(
+                              onPressed: () {
+                                Navigator.of(context).pushReplacement(
+                                  MaterialPageRoute(
+                                    builder: (_) => InAppWebPage(
+                                      url: _fallbackWebUrl!,
+                                      title: (widget.title ?? '').isNotEmpty
+                                          ? widget.title!
+                                          : '视频播放',
+                                    ),
                                   ),
-                                ),
-                              );
-                            },
-                            child: const Text('在网页中播放'),
-                          ),
-                      ],
-                    ),
-                  ],
+                                );
+                              },
+                              child: const Text('在网页中播放'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               )
             else if (!_ready)
-              Stack(
-                alignment: Alignment.center,
-                children: [
-                  if (_activeCover != null)
-                    Positioned.fill(
-                      child: Image.network(_activeCover!, fit: BoxFit.contain),
+              Positioned.fill(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (_activeCover != null && _activeCover!.isNotEmpty)
+                      Positioned.fill(
+                        child: Image.network(
+                          _activeCover!,
+                          fit: BoxFit.contain,
+                          headers: _httpHeaders,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    const Center(
+                      child: SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: Colors.white70,
+                        ),
+                      ),
                     ),
-                  const SizedBox(
-                    width: 26,
-                    height: 26,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white70),
-                  ),
-                ],
+                  ],
+                ),
               )
             else
               Center(
@@ -813,26 +828,42 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                 ),
               ),
 
-            // 暂停时的大播放按钮
-            if (_ready && !_controller!.value.isPlaying && _hud == null)
-              GestureDetector(
-                onTap: _togglePlay,
-                child: Container(
-                  width: 64,
-                  height: 64,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    shape: BoxShape.circle,
+            if (_ready && controller!.value.isBuffering)
+              const Center(
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: Colors.white70,
                   ),
-                  child: const Icon(Icons.play_arrow_rounded,
-                      color: Colors.white, size: 40),
                 ),
               ),
 
-            if (_hud != null) _hudPill(_hud!),
+            // 暂停时的大播放按钮
+            if (_ready && !controller!.value.isPlaying && _hud == null)
+              Center(
+                child: GestureDetector(
+                  onTap: _togglePlay,
+                  child: Container(
+                    width: 64,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.play_arrow_rounded,
+                        color: Colors.white, size: 40),
+                  ),
+                ),
+              ),
+
+            if (_hud != null) Center(child: _hudPill(_hud!)),
             if (_seekPreview != null)
-              _hudPill(
-                '${_fmt(Duration(milliseconds: _seekPreview!.round()))} / ${_fmt(Duration(milliseconds: _durationMs))}',
+              Center(
+                child: _hudPill(
+                  '${_fmt(Duration(milliseconds: _seekPreview!.round()))} / ${_fmt(Duration(milliseconds: _durationMs))}',
+                ),
               ),
 
             if (_showChrome) ...[

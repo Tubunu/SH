@@ -3870,4 +3870,36 @@ void main() {
     expect(find.byType(GalleryPage), findsOneWidget);
     expect(find.byType(InAppWebPage), findsNothing);
   });
+
+  testWidgets('VideoPage loading spinner centers on screen instead of shrinking to top-left corner',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: VideoPage(
+            url: 'https://f.video.weibocdn.com/sample.mp4',
+            title: '测试视频',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final spinnerFinder = find.byType(CircularProgressIndicator);
+    expect(spinnerFinder, findsOneWidget);
+    final spinnerCenter = tester.getCenter(spinnerFinder);
+    expect((spinnerCenter.dx - 200).abs(), lessThan(1.0));
+    expect((spinnerCenter.dy - 400).abs(), lessThan(1.0));
+
+    // Top chrome bar spans full width instead of shrinking into 28x28 bounds.
+    final backCenter = tester.getCenter(find.byIcon(Icons.arrow_back));
+    final pipCenter = tester.getCenter(find.byIcon(Icons.picture_in_picture_alt_rounded));
+    expect(pipCenter.dx - backCenter.dx, greaterThan(280.0));
+  });
 }
