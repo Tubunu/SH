@@ -393,17 +393,51 @@ class Pic {
     return url;
   }
 
+  static String _normalizeImageUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('//')) return 'https:$trimmed';
+    if (trimmed.startsWith('http://')) {
+      final uri = Uri.tryParse(trimmed);
+      final host = uri?.host.toLowerCase() ?? '';
+      if (host.endsWith('sinaimg.cn') || host.endsWith('sinaimg.com')) {
+        return 'https://${trimmed.substring(7)}';
+      }
+    }
+    return trimmed;
+  }
+
+  static String? _normalizeNullableUrl(String? raw) {
+    if (raw == null) return null;
+    final normalized = _normalizeImageUrl(raw);
+    return normalized.isEmpty ? null : normalized;
+  }
+
   static Pic? _fromPicInfoEntry(String id, dynamic rawInfo) {
     if (rawInfo is! Map) return null;
-    final large = rawInfo['large'] ?? rawInfo['bmiddle'] ?? rawInfo['thumbnail'];
+    final large = rawInfo['large'] ??
+        rawInfo['bmiddle'] ??
+        rawInfo['thumbnail'] ??
+        rawInfo['woriginal'] ??
+        rawInfo['original'] ??
+        rawInfo['largest'] ??
+        rawInfo['mw2000'];
     if (large is! Map) return null;
-    final origUrl = (rawInfo['original'] is Map ? rawInfo['original']['url'] : null) ??
-        large['url'];
-    final urlStr = jsonStr(large['url']);
+    Map<dynamic, dynamic>? origMap;
+    for (final k in const ['woriginal', 'original', 'largest', 'mw2000']) {
+      if (rawInfo[k] is Map && jsonStr((rawInfo[k] as Map)['url']).isNotEmpty) {
+        origMap = rawInfo[k] as Map;
+        break;
+      }
+    }
+    final origUrl = _normalizeNullableUrl(
+      jsonNullableStr(origMap != null ? origMap['url'] : large['url']),
+    );
+    final urlStr = _normalizeImageUrl(jsonStr(large['url']));
     if (urlStr.isEmpty) return null;
     return Pic(
       url: urlStr,
-      large: jsonNullableStr(origUrl),
+      large: origUrl,
       width: jsonInt(large['width']),
       height: jsonInt(large['height']),
       videoUrl: _extractLiveVideoUrl(rawInfo, urlStr),
@@ -411,61 +445,122 @@ class Pic {
     );
   }
 
+  static Pic? _fromSinglePicMap(Map<dynamic, dynamic> raw) {
+    final geo = raw['geo'];
+    final largeMap = raw['large'];
+    final largeGeo = largeMap is Map ? largeMap['geo'] : null;
+    final largeUrl = _normalizeNullableUrl(
+      largeMap is Map ? jsonNullableStr(largeMap['url']) : null,
+    );
+    final thumbUrl = _normalizeImageUrl(jsonStr(raw['url']));
+    final resolvedUrl = thumbUrl.isNotEmpty ? thumbUrl : (largeUrl ?? '');
+    if (resolvedUrl.isNotEmpty) {
+      return Pic(
+        url: resolvedUrl,
+        large: largeUrl,
+        width: jsonInt(raw['width'] ??
+            (geo is Map ? geo['width'] : null) ??
+            (largeGeo is Map ? largeGeo['width'] : null)),
+        height: jsonInt(raw['height'] ??
+            (geo is Map ? geo['height'] : null) ??
+            (largeGeo is Map ? largeGeo['height'] : null)),
+        videoUrl: _extractLiveVideoUrl(raw, largeUrl ?? resolvedUrl),
+        pid: jsonNullableStr(raw['pid']) ?? extractPid(largeUrl ?? resolvedUrl),
+      );
+    }
+    // Nested { thumbnail, bmiddle, large, original, woriginal } without top-level url.
+    return _fromPicInfoEntry(jsonStr(raw['pid']), raw);
+  }
+
   static List<Pic> parseFromMapList(Map<String, dynamic> json) {
     final pics = <Pic>[];
-    final infoMap = json['pic_infos'];
-    if (infoMap is Map) {
-      final ids = (json['pic_ids'] as List?)?.map((e) => '$e').toList() ??
-          infoMap.keys.map((e) => '$e').toList();
-      for (final id in ids) {
-        final pic = _fromPicInfoEntry(id, infoMap[id]);
-        if (pic != null) pics.add(pic);
+    final seen = <String>{};
+
+    void addPic(Pic? pic) {
+      if (pic == null || pic.url.isEmpty) return;
+      final key = (pic.pid != null && pic.pid!.isNotEmpty) ? pic.pid! : pic.url;
+      if (seen.add(key)) {
+        pics.add(pic);
       }
-      if (pics.isNotEmpty) return pics;
     }
+
+    final infoMap = jsonMap(json['pic_infos']) ??
+        (json['pic_info'] is Map &&
+                !(json['pic_info'] as Map).containsKey('url') &&
+                !(json['pic_info'] as Map).containsKey('large') &&
+                !(json['pic_info'] as Map).containsKey('bmiddle') &&
+                !(json['pic_info'] as Map).containsKey('thumbnail')
+            ? jsonMap(json['pic_info'])
+            : null);
+    if (infoMap != null) {
+      final rawIds = (json['pic_ids'] as List?)?.map((e) => '$e').toList() ??
+          const <String>[];
+      final orderedKeys = <String>[
+        ...rawIds,
+        for (final k in infoMap.keys)
+          if (!rawIds.contains(k)) k,
+      ];
+      for (final id in orderedKeys) {
+        addPic(_fromPicInfoEntry(id, infoMap[id]));
+      }
+    }
+
+    final picInfoSingle = json['pic_info'];
+    if (picInfoSingle is Map &&
+        ((picInfoSingle).containsKey('url') ||
+            picInfoSingle.containsKey('large') ||
+            picInfoSingle.containsKey('bmiddle') ||
+            picInfoSingle.containsKey('thumbnail'))) {
+      addPic(_fromSinglePicMap(picInfoSingle));
+    }
+
     final singlePic = json['pic'];
     if (singlePic is Map) {
-      final geo = singlePic['geo'];
-      final largeMap = singlePic['large'];
-      final largeUrl = largeMap is Map ? jsonStr(largeMap['url']) : '';
-      final thumbUrl = jsonStr(singlePic['url']);
-      final resolvedUrl = thumbUrl.isNotEmpty ? thumbUrl : largeUrl;
-      if (resolvedUrl.isNotEmpty) {
-        pics.add(Pic(
-          url: resolvedUrl,
-          large: largeUrl.isNotEmpty ? largeUrl : null,
-          width: jsonInt(singlePic['width'] ?? (geo is Map ? geo['width'] : null)),
-          height: jsonInt(singlePic['height'] ?? (geo is Map ? geo['height'] : null)),
-          videoUrl: _extractLiveVideoUrl(singlePic, resolvedUrl),
-          pid: jsonNullableStr(singlePic['pid']) ??
-              extractPid(largeUrl.isNotEmpty ? largeUrl : thumbUrl),
-        ));
-      }
-      if (pics.isNotEmpty) return pics;
+      addPic(_fromSinglePicMap(singlePic));
+    } else if (singlePic is String && singlePic.trim().isNotEmpty) {
+      final u = _normalizeImageUrl(singlePic);
+      if (u.isNotEmpty) addPic(Pic(url: u, pid: extractPid(u)));
     }
-    if (json['pics'] is List) {
-      for (final p in (json['pics'] as List)) {
+
+    for (final listKey in const ['pics', 'comment_pics']) {
+      if (json[listKey] is List) {
+        for (final p in (json[listKey] as List)) {
+          if (p is Map) {
+            addPic(_fromSinglePicMap(p));
+          } else if (p is String && p.trim().isNotEmpty) {
+            final u = _normalizeImageUrl(p);
+            if (u.isNotEmpty) addPic(Pic(url: u, pid: extractPid(u)));
+          }
+        }
+      }
+    }
+
+    // Web `/ajax/statuses/buildComments` & mobile `/2/comments/build_comments`
+    // often attach comment pictures inside `url_struct[].pic_infos`.
+    if (json['url_struct'] is List) {
+      for (final rawStruct in (json['url_struct'] as List)) {
+        final structMap = jsonMap(rawStruct);
+        if (structMap == null) continue;
+        for (final p in parseFromMapList(structMap)) {
+          addPic(p);
+        }
+      }
+    }
+
+    if (pics.isEmpty && json['pic_urls'] is List) {
+      for (final p in (json['pic_urls'] as List)) {
         if (p is! Map) continue;
-        final geo = p['geo'];
-        final largeMap = p['large'];
-        final largeGeo = largeMap is Map ? largeMap['geo'] : null;
-        final u = jsonStr(p['url']);
-        if (u.isEmpty) continue;
-        final largeUrl = largeMap is Map ? jsonNullableStr(largeMap['url']) : null;
-        pics.add(Pic(
-          url: u,
-          large: largeUrl,
-          width: jsonInt(p['width'] ??
-              (geo is Map ? geo['width'] : null) ??
-              (largeGeo is Map ? largeGeo['width'] : null)),
-          height: jsonInt(p['height'] ??
-              (geo is Map ? geo['height'] : null) ??
-              (largeGeo is Map ? largeGeo['height'] : null)),
-          videoUrl: _extractLiveVideoUrl(p, largeUrl ?? u),
-          pid: jsonNullableStr(p['pid']) ?? extractPid(largeUrl ?? u),
-        ));
+        final thumb = _normalizeImageUrl(jsonStr(p['thumbnail_pic']));
+        if (thumb.isNotEmpty) {
+          addPic(Pic(
+            url: thumb.replaceFirst('/thumbnail/', '/bmiddle/'),
+            large: thumb.replaceFirst('/thumbnail/', '/large/'),
+            pid: extractPid(thumb),
+          ));
+        }
       }
     }
+
     return pics;
   }
 

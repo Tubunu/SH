@@ -42,6 +42,9 @@ class Notice {
   /// When someone replied to one of *my* comments, `reply_comment` carries it.
   final String? myComment;
 
+  /// Comment attachments parsed from `pic`, `pic_infos`, or `url_struct`.
+  final List<Pic> pics;
+
   /// `heart` / `like` / ... for [NoticeKind.like].
   final String attitude;
 
@@ -53,6 +56,7 @@ class Notice {
     this.textHtml = '',
     this.status,
     this.myComment,
+    this.pics = const [],
     this.attitude = 'heart',
   });
 }
@@ -155,6 +159,7 @@ class NoticeFeed {
         textHtml: jsonStr(item['text']),
         status: statusMap != null ? Status.fromJson(statusMap) : null,
         myComment: reply != null ? jsonNullableStr(reply['text']) : null,
+        pics: Pic.parseFromMapList(item),
       ));
     }
     return NoticeFeed(

@@ -48,9 +48,21 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
       onOpenDrawer: _openDrawer,
     ),
     const DiscoverPage(),
-    const MessagePage(),
+    MessagePage(
+      onOpenDrawer: _openDrawer,
+      onUnreadUpdated: _loadUnread,
+      onClearUnread: _clearLocalUnread,
+    ),
     const ProfilePage(),
   ];
+
+  void _clearLocalUnread() {
+    if (!mounted) return;
+    setState(() {
+      _hint = const UnreadHint();
+      _lastUnreadCount = 0;
+    });
+  }
 
   @override
   void initState() {

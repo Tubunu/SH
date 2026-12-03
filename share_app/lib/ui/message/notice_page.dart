@@ -539,6 +539,42 @@ class _NoticeTile extends ConsumerWidget {
                       onTapSegment: (segment) => openRichSegment(context, segment),
                     ),
                   ],
+                  if (settings.shouldShowCommentPhotos() && notice.pics.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (int i = 0; i < notice.pics.length; i++)
+                          GestureDetector(
+                            onTap: () => GalleryPage.open(
+                              context,
+                              pics: notice.pics,
+                              initialIndex: i,
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: Image.network(
+                                notice.pics[i].url,
+                                width: 72,
+                                height: 72,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => Container(
+                                  width: 72,
+                                  height: 72,
+                                  color: ShareColors.placeholder,
+                                  child: Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 18,
+                                    color: ShareColors.textHint,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   if (notice.myComment != null && notice.myComment!.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Container(

@@ -23,6 +23,7 @@ class DmConversation {
   final int unread;
   final String conversationId;
   final bool isGroup;
+  final bool verified;
 
   const DmConversation({
     required this.uid,
@@ -33,6 +34,7 @@ class DmConversation {
     this.unread = 0,
     this.conversationId = '',
     this.isGroup = false,
+    this.verified = false,
   });
 
   static List<DmConversation> parseList(String raw) {
@@ -148,6 +150,7 @@ class DmConversation {
         unread: _int(item, const ['unread_count', 'unread', 'new_message_count']),
         conversationId: _str(item, const ['id', 'idstr', 'conversation_id']),
         isGroup: isGroup,
+        verified: user['verified'] == true || user['verified'] == 1,
       ));
     }
     // Newest conversation first — the server usually already orders them.
@@ -342,8 +345,12 @@ String formatDmTime(int ms) {
   String two(int v) => v.toString().padLeft(2, '0');
   if (dayDiff == 0) return '${two(time.hour)}:${two(time.minute)}';
   if (dayDiff == 1) return '昨天';
-  if (time.year == now.year) return '${two(time.month)}-${two(time.day)}';
-  return '${time.year}-${two(time.month)}-${two(time.day)}';
+  if (dayDiff > 1 && dayDiff < 7) {
+    const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+    return weekdays[(time.weekday - 1).clamp(0, 6)];
+  }
+  if (time.year == now.year) return '${two(time.month)}/${two(time.day)}';
+  return '${time.year}/${two(time.month)}/${two(time.day)}';
 }
 
 /// `HH:mm` used as the timestamp inside a chat bubble row.

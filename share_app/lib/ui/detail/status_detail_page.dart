@@ -975,12 +975,62 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         ? (hasExplicitTarget ? '回复 @$replyTo：' : '')
         : (hasExplicitTarget ? '@$author 回复 @$replyTo：' : '@$author：');
 
-    return WeiboRichText(
+    final rich = WeiboRichText(
       html: '$prefix${reply.textHtml}',
       fontSize: 13,
       maxLines: 3,
       color: ShareColors.textPrimary,
       onTapSegment: (segment) => openRichSegment(context, segment, settings: settings),
+    );
+    if (!settings.shouldShowCommentPhotos() || reply.pics.isEmpty) {
+      return rich;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        rich,
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (int i = 0; i < reply.pics.length; i++)
+              GestureDetector(
+                onTap: () => GalleryPage.open(
+                  context,
+                  pics: reply.pics,
+                  initialIndex: i,
+                ),
+                onLongPress: () => ShareActions.showPicLongPressMenu(
+                  context,
+                  reply.pics,
+                  i,
+                  deduplicateName: settings.samePhotoName,
+                  settings: settings,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: Image.network(
+                    reply.pics[i].url,
+                    width: 56,
+                    height: 56,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 56,
+                      height: 56,
+                      color: ShareColors.placeholder,
+                      child: Icon(
+                        Icons.broken_image_outlined,
+                        size: 16,
+                        color: ShareColors.textHint,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 

@@ -36,6 +36,7 @@ import 'package:share_app/ui/feed/status_card.dart';
 import 'package:share_app/ui/login/login_page.dart';
 import 'package:share_app/ui/media/gallery_page.dart';
 import 'package:share_app/ui/media/video_page.dart';
+import 'package:share_app/ui/message/message_page.dart';
 import 'package:share_app/ui/profile/user_page.dart';
 import 'package:share_app/ui/search/search_page.dart';
 import 'package:share_app/ui/settings/about_page.dart';
@@ -3656,5 +3657,123 @@ void main() {
     await tester.fling(find.byType(PageView), const Offset(-260, 0), 900);
     await tester.pumpAndSettle();
     expect(pageView.controller!.page?.round(), 1);
+  });
+
+  test('Comment.fromJson and NoticeFeed.parse extract comment photos from url_struct.pic_infos and pic_info',
+      () {
+    // Matches real weibo.com/ajax/statuses/buildComments response shape for "图片评论".
+    final webComment = Comment.fromJson({
+      'id': 5370195373720302,
+      'idstr': '5370195373720302',
+      'rootid': 5370195373720302,
+      'text': '图片评论',
+      'url_struct': [
+        {
+          'url_title': '查看图片',
+          'url_type': 39,
+          'pic_ids': ['pid_a', 'pid_b'],
+          'pic_infos': {
+            'pid_a': {
+              'thumbnail': {'url': 'http://wx4.sinaimg.cn/thumbnail/pid_a.jpg', 'width': 90, 'height': 120},
+              'bmiddle': {'url': 'http://wx4.sinaimg.cn/bmiddle/pid_a.jpg', 'width': 440, 'height': 586},
+              'large': {'url': 'http://wx4.sinaimg.cn/large/pid_a.jpg', 'width': 2048, 'height': 2730},
+              'woriginal': {'url': 'http://wx4.sinaimg.cn/woriginal/pid_a.jpg', 'width': 2048, 'height': 2730},
+            },
+            'pid_b': {
+              'large': {'url': 'http://wx2.sinaimg.cn/large/pid_b.jpg', 'width': 1000, 'height': 1000},
+            },
+          },
+        },
+        // Duplicate entry inside url_struct must deduplicate cleanly.
+        {
+          'url_title': '查看图片',
+          'pic_ids': ['pid_a'],
+          'pic_infos': {
+            'pid_a': {
+              'large': {'url': 'http://wx4.sinaimg.cn/large/pid_a.jpg'},
+            },
+          },
+        },
+      ],
+    });
+    expect(webComment.pics.length, 2);
+    expect(webComment.pics[0].url, 'https://wx4.sinaimg.cn/large/pid_a.jpg');
+    expect(webComment.pics[0].large, 'https://wx4.sinaimg.cn/woriginal/pid_a.jpg');
+    expect(webComment.pics[1].url, 'https://wx2.sinaimg.cn/large/pid_b.jpg');
+
+    // Singular pic_info & nested pic object without top-level url also parse cleanly.
+    final nestedComment = Comment.fromJson({
+      'id': '99',
+      'text': 'pic_info shape',
+      'pic_info': {
+        'bmiddle': {'url': 'https://wx1.sinaimg.cn/bmiddle/p99.jpg', 'width': 440, 'height': 330},
+        'original': {'url': 'https://wx1.sinaimg.cn/original/p99.jpg', 'width': 1200, 'height': 900},
+      },
+    });
+    expect(nestedComment.pics.length, 1);
+    expect(nestedComment.pics.first.url, 'https://wx1.sinaimg.cn/bmiddle/p99.jpg');
+    expect(nestedComment.pics.first.large, 'https://wx1.sinaimg.cn/original/p99.jpg');
+
+    // NoticeFeed also extracts comment attachment pics on received comments.
+    final feed = NoticeFeed.parse(
+      jsonEncode({
+        'ok': 1,
+        'data': {
+          'total_number': 1,
+          'comments': [
+            {
+              'id': '77',
+              'created_at': 'Thu Dec 03 08:40:00 +0800 2026',
+              'text': '图片评论',
+              'user': {'id': 1, 'screen_name': '测试用户'},
+              'url_struct': [
+                {
+                  'pic_ids': ['pid_c'],
+                  'pic_infos': {
+                    'pid_c': {
+                      'large': {'url': 'http://wx3.sinaimg.cn/large/pid_c.jpg'},
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      NoticeKind.comment,
+    );
+    expect(feed.notices.length, 1);
+    expect(feed.notices.first.pics.length, 1);
+    expect(feed.notices.first.pics.first.url, 'https://wx3.sinaimg.cn/large/pid_c.jpg');
+  });
+
+  testWidgets('MessagePage renders Share 4.0 layout with search pill, 3 circular notice rows, and drawer trigger',
+      (tester) async {
+    var drawerOpened = 0;
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: MessagePage(
+            onOpenDrawer: () => drawerOpened++,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('消息'), findsOneWidget);
+    expect(find.byIcon(Icons.cleaning_services_outlined), findsOneWidget);
+    expect(find.text('搜索'), findsOneWidget);
+    expect(find.text('@我的微博和评论'), findsOneWidget);
+    expect(find.text('收到的评论'), findsOneWidget);
+    expect(find.text('收到的赞'), findsOneWidget);
+    expect(find.byIcon(Icons.alternate_email), findsOneWidget);
+    expect(find.byIcon(Icons.chat_bubble), findsOneWidget);
+    expect(find.byIcon(Icons.favorite), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pump();
+    expect(drawerOpened, 1);
   });
 }
