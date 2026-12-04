@@ -14,9 +14,12 @@ import '../dm/dm_list_page.dart';
 import '../favorites/favorites_page.dart';
 import '../group/group_page.dart';
 import '../login/login_page.dart';
+import '../profile/liked_page.dart';
+import '../profile/new_followers_page.dart';
 import '../profile/social_manage_page.dart';
 import '../profile/user_page.dart';
 import '../search/search_page.dart';
+import '../settings/about_page.dart';
 import '../settings/accounts_page.dart';
 import '../settings/history_page.dart';
 import '../settings/keyword_page.dart';
@@ -74,6 +77,18 @@ class ShareDrawer extends ConsumerWidget {
             for (final key in orderedKeys) _buildMenuItem(context, ref, key),
             Divider(height: 12, thickness: 6, color: ShareColors.pageBg),
             _nightSwitch(context, ref, settings, isDark),
+            if (session.isLoggedIn)
+              _item(
+                Icons.logout_outlined,
+                '退出登录',
+                () async {
+                  final container =
+                      ProviderScope.containerOf(context, listen: false);
+                  Navigator.pop(context);
+                  await container.read(sessionProvider.notifier).logout();
+                },
+                color: const Color(0xFFE64545),
+              ),
             const SizedBox(height: 16),
           ],
         ),
@@ -91,19 +106,12 @@ class ShareDrawer extends ConsumerWidget {
       case 'hot':
         return _item(Icons.local_fire_department_outlined, '热门', () {
           Navigator.pop(context);
-          onSelectTab(1);
+          onSelectTab(2);
         });
       case 'friends':
         return _item(Icons.people_outline, '我的关注', () {
-          final session = ref.read(sessionProvider);
-          final uid = session.account?.uid ?? '';
-          Navigator.pop(context);
-          if (!session.isLoggedIn || uid.isEmpty) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('请先登录后查看关注列表')),
-            );
-            return;
-          }
+          final uid = _requireLoginUid(context, ref, '请先登录后查看关注列表');
+          if (uid == null) return;
           _push(context, MyFriendPage(uid: uid, showFollowers: false));
         });
       case 'topic':
@@ -115,6 +123,12 @@ class ShareDrawer extends ConsumerWidget {
         return _item(Icons.search, '搜索', () {
           Navigator.pop(context);
           _push(context, const SearchPage());
+        });
+      case 'liked':
+        return _item(Icons.favorite_border, '赞过的微博', () {
+          final uid = _requireLoginUid(context, ref);
+          if (uid == null) return;
+          _push(context, LikedPage(uid: uid));
         });
       case 'favorites':
         return _item(Icons.star_border, '收藏', () {
@@ -129,7 +143,7 @@ class ShareDrawer extends ConsumerWidget {
       case 'message':
         return _item(Icons.mark_email_unread_outlined, '消息', () {
           Navigator.pop(context);
-          onSelectTab(2);
+          onSelectTab(1);
         });
       case 'dm':
         return _item(Icons.chat_bubble_outline, '私信', () {
@@ -141,20 +155,71 @@ class ShareDrawer extends ConsumerWidget {
           Navigator.pop(context);
           _push(context, const GroupPage());
         });
+      case 'new_followers':
+        return _item(Icons.person_add_alt_1_outlined, '新增粉丝', () {
+          final uid = _requireLoginUid(context, ref, '新增粉丝需要登录后查看');
+          if (uid == null) return;
+          _push(context, NewFollowersPage(uid: uid));
+        });
+      case 'edit_profile':
+        return _item(Icons.edit_outlined, '编辑资料', () async {
+          final session = ref.read(sessionProvider);
+          final uid = session.account?.uid ?? '';
+          if (!session.isLoggedIn || uid.isEmpty) {
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            Navigator.pop(context);
+            messenger?.showSnackBar(
+              const SnackBar(content: Text('请先登录微博账号')),
+            );
+            return;
+          }
+          final container = ProviderScope.containerOf(context, listen: false);
+          final navigator = Navigator.of(context);
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          var user = ref.read(meProfileProvider).valueOrNull;
+          navigator.pop();
+          if (user == null) {
+            try {
+              user = await WeiboApi.instance.profile(uid);
+            } catch (e) {
+              messenger?.showSnackBar(
+                SnackBar(content: Text('获取资料失败: $e')),
+              );
+              return;
+            }
+          }
+          if (!navigator.mounted) return;
+          final changed = await navigator.push<bool>(
+            MaterialPageRoute(builder: (_) => EditProfilePage(user: user!)),
+          );
+          if (changed == true) {
+            container.invalidate(meProfileProvider);
+          }
+        });
       case 'blacklist':
         return _item(Icons.block_outlined, '黑名单与屏蔽', () {
           Navigator.pop(context);
           _push(context, const KeywordPage(initialTab: 0));
         });
       case 'history':
-        return _item(Icons.history, '浏览记录', () {
+        return _item(Icons.history, '浏览记录与常访', () {
           Navigator.pop(context);
           _push(context, const HistoryPage());
         });
       case 'theme':
-        return _item(Icons.palette_outlined, '主题', () {
+        return _item(Icons.palette_outlined, '主题外观', () {
           Navigator.pop(context);
           _push(context, const ThemePage());
+        });
+      case 'accounts':
+        return _item(Icons.switch_account_outlined, '账号管理', () {
+          Navigator.pop(context);
+          _push(context, const AccountsPage());
+        });
+      case 'about':
+        return _item(Icons.info_outline, '关于 Share', () {
+          Navigator.pop(context);
+          _push(context, const AboutPage());
         });
       case 'settings':
       default:
@@ -163,6 +228,40 @@ class ShareDrawer extends ConsumerWidget {
           _push(context, const SettingsPage());
         });
     }
+  }
+
+  /// Validates login state, closes the drawer, and returns the current uid or null.
+  String? _requireLoginUid(
+    BuildContext context,
+    WidgetRef ref, [
+    String tip = '请先登录微博账号',
+  ]) {
+    final session = ref.read(sessionProvider);
+    final uid = session.account?.uid ?? '';
+    Navigator.pop(context);
+    if (!session.isLoggedIn || uid.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(tip)),
+      );
+      return null;
+    }
+    return uid;
+  }
+
+  void _openSelfProfile(BuildContext context, SessionAccount? account) {
+    Navigator.pop(context);
+    if (account == null || account.isGuest || account.uid.isEmpty) {
+      _push(context, const LoginPage());
+      return;
+    }
+    _push(
+      context,
+      UserPage(
+        uid: account.uid,
+        initialName: account.screenName,
+        initialAvatar: account.avatar,
+      ),
+    );
   }
 
   void _push(BuildContext context, Widget page) {
@@ -272,43 +371,47 @@ class ShareDrawer extends ConsumerWidget {
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w600,
-                                    shadows: [Shadow(color: Colors.black26, blurRadius: 3)],
+                      child: InkWell(
+                        onTap: () => _openSelfProfile(context, account),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w600,
+                                      shadows: [Shadow(color: Colors.black26, blurRadius: 3)],
+                                    ),
                                   ),
                                 ),
-                              ),
-                              if (profile?.verified ?? false) ...[
-                                const SizedBox(width: 4),
-                                Icon(Icons.verified, size: 14, color: Colors.amber.shade300),
+                                if (profile?.verified ?? false) ...[
+                                  const SizedBox(width: 4),
+                                  Icon(Icons.verified, size: 14, color: Colors.amber.shade300),
+                                ],
                               ],
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            profile?.description.isNotEmpty == true
-                                ? profile!.description
-                                : (account?.isGuest ?? true ? '访客模式 · 点击头像登录' : ''),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.85),
-                              fontSize: 11.5,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 3),
+                            Text(
+                              profile?.description.isNotEmpty == true
+                                  ? profile!.description
+                                  : (account?.isGuest ?? true ? '访客模式 · 点击头像登录' : ''),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.85),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -316,9 +419,29 @@ class ShareDrawer extends ConsumerWidget {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    _stat('关注', profile?.friends ?? 0),
-                    _stat('粉丝', profile?.followers ?? 0),
-                    _stat('微博', profile?.statuses ?? 0),
+                    _stat(
+                      '关注',
+                      profile?.friends ?? 0,
+                      onTap: () {
+                        final uid = _requireLoginUid(context, ref, '请先登录后查看关注列表');
+                        if (uid == null) return;
+                        _push(context, MyFriendPage(uid: uid, showFollowers: false));
+                      },
+                    ),
+                    _stat(
+                      '粉丝',
+                      profile?.followers ?? 0,
+                      onTap: () {
+                        final uid = _requireLoginUid(context, ref, '请先登录后查看粉丝列表');
+                        if (uid == null) return;
+                        _push(context, MyFriendPage(uid: uid, showFollowers: true));
+                      },
+                    ),
+                    _stat(
+                      '微博',
+                      profile?.statuses ?? 0,
+                      onTap: () => _openSelfProfile(context, account),
+                    ),
                   ],
                 ),
               ],
@@ -345,22 +468,29 @@ class ShareDrawer extends ConsumerWidget {
     );
   }
 
-  Widget _stat(String label, int value) {
+  Widget _stat(String label, int value, {VoidCallback? onTap}) {
     return Expanded(
-      child: Row(
-        children: [
-          Text(
-            formatCount(value),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-            ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            children: [
+              Text(
+                formatCount(value),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(label,
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12)),
+            ],
           ),
-          const SizedBox(width: 4),
-          Text(label,
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12)),
-        ],
+        ),
       ),
     );
   }
@@ -450,7 +580,7 @@ class ShareDrawer extends ConsumerWidget {
     );
   }
 
-  Widget _item(IconData icon, String label, VoidCallback onTap) {
+  Widget _item(IconData icon, String label, VoidCallback onTap, {Color? color}) {
     return InkWell(
       onTap: onTap,
       child: SizedBox(
@@ -458,9 +588,12 @@ class ShareDrawer extends ConsumerWidget {
         child: Row(
           children: [
             const SizedBox(width: 18),
-            Icon(icon, size: 20, color: ShareColors.textSecondary),
+            Icon(icon, size: 20, color: color ?? ShareColors.textSecondary),
             const SizedBox(width: 14),
-            Text(label, style: TextStyle(fontSize: 15, color: ShareColors.textPrimary)),
+            Text(
+              label,
+              style: TextStyle(fontSize: 15, color: color ?? ShareColors.textPrimary),
+            ),
           ],
         ),
       ),

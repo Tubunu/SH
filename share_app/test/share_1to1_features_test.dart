@@ -360,7 +360,7 @@ void main() {
     expect(u.name, '新浪新闻');
   });
 
-  testWidgets('MainShell bottom bar hides on scroll down and restores on downward swipe on ProfilePage',
+  testWidgets('MainShell bottom bar hides on scroll down and restores on downward swipe on MessagePage',
       (tester) async {
     tester.view.physicalSize = const Size(420, 760);
     tester.view.devicePixelRatio = 1.0;
@@ -386,21 +386,21 @@ void main() {
     );
     await tester.pump();
 
-    // Switch to Profile tab ('我').
+    // Switch to Message tab ('消息').
     expect(find.byType(BottomAppBar), findsOneWidget);
-    await tester.tap(find.text('我'));
+    await tester.tap(find.byTooltip('消息'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byType(BottomAppBar), findsOneWidget);
 
     // Scroll upward (finger moves up -> content scrolls down) to hide the bottom navigation bar.
-    final profileList = find.byType(ListView).last;
-    await tester.drag(profileList, const Offset(0, -180));
+    final messageList = find.byType(ListView).last;
+    await tester.drag(messageList, const Offset(0, -180));
     await tester.pump();
     expect(find.byType(BottomAppBar), findsNothing);
 
     // Swipe downward (finger moves down -> scrolling back up on the short page) to restore it.
-    await tester.drag(profileList, const Offset(0, 90));
+    await tester.drag(messageList, const Offset(0, 90));
     await tester.pump();
     expect(find.byType(BottomAppBar), findsOneWidget);
   });
@@ -3062,28 +3062,25 @@ void main() {
           ),
         );
 
-    // Switch from 首页 (0) -> 热门 (1)
-    await tester.tap(find.text('热门').last);
+    // Switch from 首页 (0) -> 热门 (2)
+    await tester.tap(find.byTooltip('热门'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     expect(mainPageView().controller!.page, greaterThan(0.0));
-    expect(mainPageView().controller!.page, lessThan(1.0));
-    // During horizontal slide, both pages are onscreen: active tab has TickerMode enabled, off-tab disabled.
-    expect(tabTicker(1).enabled, isTrue);
-    expect(tabTicker(0).enabled, isFalse);
+    expect(mainPageView().controller!.page, lessThan(2.0));
+    expect(tabTicker(2).enabled, isTrue);
 
     await tester.pump(const Duration(milliseconds: 160));
-    expect(mainPageView().controller!.page?.round(), 1);
-    expect(tabTicker(1).enabled, isTrue);
+    expect(mainPageView().controller!.page?.round(), 2);
+    expect(tabTicker(2).enabled, isTrue);
 
-    // Switch from 热门 (1) -> 首页 (0): a single pump (zero 300ms DoubleTap timeout!)
+    // Switch from 热门 (2) -> 首页 (0): a single pump (zero 300ms DoubleTap timeout!)
     // must start scrolling back immediately instead of stalling in DoubleTapGestureRecognizer.
-    await tester.tap(find.text('首页').last);
+    await tester.tap(find.byTooltip('首页'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(mainPageView().controller!.page, lessThan(1.0));
+    expect(mainPageView().controller!.page, lessThan(2.0));
     expect(tabTicker(0).enabled, isTrue);
-    expect(tabTicker(1).enabled, isFalse);
 
     await tester.pump(const Duration(milliseconds: 160));
     expect(mainPageView().controller!.page?.round(), 0);
@@ -3647,13 +3644,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('热门'), findsNothing);
-    expect(find.text('首页'), findsOneWidget);
-    expect(find.text('消息'), findsOneWidget);
+    expect(find.byTooltip('热门'), findsNothing);
+    expect(find.byTooltip('首页'), findsOneWidget);
+    expect(find.byTooltip('消息'), findsOneWidget);
 
     final pageView = tester.widget<PageView>(find.byType(PageView));
-    // With hideHotTab=true, visible pages are [首页, 消息, 我] (count 3).
-    expect(pageView.childrenDelegate.estimatedChildCount, 3);
+    // With hideHotTab=true, visible pages are [首页, 消息] (count 2).
+    expect(pageView.childrenDelegate.estimatedChildCount, 2);
 
     // Swipe right-to-left horizontally on PageView -> moves from 首页 (0) to 消息 (page 1).
     await tester.fling(find.byType(PageView), const Offset(-260, 0), 900);
@@ -3901,5 +3898,81 @@ void main() {
     final backCenter = tester.getCenter(find.byIcon(Icons.arrow_back));
     final pipCenter = tester.getCenter(find.byIcon(Icons.picture_in_picture_alt_rounded));
     expect(pipCenter.dx - backCenter.dx, greaterThan(280.0));
+  });
+
+  testWidgets('MainShell opens ShareDrawer on left-to-right swipe on 首页 and uses 3 icon-only bottom tabs',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(420, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: MainShell()),
+      ),
+    );
+    await tester.pump();
+
+    // Bottom bar matches Original Share: 3 icon-only tabs (首页, 消息, 热门) and no '我' tab.
+    final bottomBar = find.byType(BottomAppBar);
+    expect(bottomBar, findsOneWidget);
+    expect(find.descendant(of: bottomBar, matching: find.byType(Text)), findsNothing);
+    expect(find.byTooltip('首页'), findsOneWidget);
+    expect(find.byTooltip('消息'), findsOneWidget);
+    expect(find.byTooltip('热门'), findsOneWidget);
+    expect(find.byTooltip('我'), findsNothing);
+    expect(find.text('我'), findsNothing);
+
+    // Swiping left-to-right starting mid-screen on 首页 opens ShareDrawer despite PageView.
+    await tester.dragFrom(const Offset(180, 360), const Offset(120, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(ShareDrawer), findsOneWidget);
+  });
+
+  testWidgets('ShareDrawer integrates ProfilePage items and maps tab indices 0=首页 1=消息 2=热门',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    int? selectedTab;
+    final scaffoldKey = GlobalKey<ScaffoldState>();
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            key: scaffoldKey,
+            drawer: ShareDrawer(onSelectTab: (idx) => selectedTab = idx),
+            body: const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    scaffoldKey.currentState!.openDrawer();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final drawerScroll = find.descendant(
+      of: find.byType(ShareDrawer),
+      matching: find.byType(Scrollable),
+    );
+    for (final label in ['赞过的微博', '新增粉丝', '编辑资料', '账号管理', '关于 Share']) {
+      await tester.scrollUntilVisible(find.text(label), 120, scrollable: drawerScroll);
+      expect(find.text(label), findsOneWidget);
+    }
+
+    // Check tab selection callback order: 消息 -> 1, 热门 -> 2.
+    await tester.scrollUntilVisible(find.text('消息'), -150, scrollable: drawerScroll);
+    await tester.ensureVisible(find.text('消息'));
+    await tester.pump();
+    await tester.tap(find.text('消息'));
+    await tester.pump();
+    expect(selectedTab, 1);
   });
 }

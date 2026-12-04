@@ -657,19 +657,24 @@ class AppSettings {
 
   static const defaultDrawerOrder = <String>[
     'home',
+    'message',
     'hot',
     'friends',
     'topic',
     'search',
+    'liked',
     'favorites',
     'drafts',
-    'message',
     'dm',
     'groups',
+    'new_followers',
+    'edit_profile',
     'blacklist',
     'history',
     'theme',
+    'accounts',
     'settings',
+    'about',
   ];
 
   List<String> get drawerMenuOrder =>

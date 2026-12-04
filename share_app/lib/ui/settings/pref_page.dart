@@ -208,7 +208,7 @@ class _Row extends StatelessWidget {
       case PrefKind.nav:
         final navSummary = switch (item.key) {
           'publish_source' => AppSettings.formatPublishTailLabel(settings.publishTail),
-          'version_code' => '1.6.14 (Share 4.0)',
+          'version_code' => '1.6.15 (Share 4.0)',
           _ => null,
         };
         return ListTile(
@@ -462,7 +462,7 @@ Future<void> openRoute(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('检查更新'),
-          content: const Text('当前版本：1.6.14 (Share 4.0)\n所有模块已在本地离线构建就绪。'),
+          content: const Text('当前版本：1.6.15 (Share 4.0)\n所有模块已在本地离线构建就绪。'),
           actions: [
             FilledButton(
               onPressed: () => Navigator.pop(ctx),
@@ -575,19 +575,24 @@ Future<void> _openDrawerMenuEditor(
 ) async {
   const labels = {
     'home': '首页',
+    'message': '消息',
     'hot': '热门',
     'friends': '我的关注',
     'topic': '超话',
     'search': '搜索',
+    'liked': '赞过的微博',
     'favorites': '收藏',
     'drafts': '草稿箱',
-    'message': '消息',
     'dm': '私信',
     'groups': '分组管理',
-    'blacklist': '黑名单与过滤',
-    'history': '浏览历史',
-    'theme': '主题',
+    'new_followers': '新增粉丝',
+    'edit_profile': '编辑资料',
+    'blacklist': '黑名单与屏蔽',
+    'history': '浏览记录与常访',
+    'theme': '主题外观',
+    'accounts': '账号管理',
     'settings': '设置',
+    'about': '关于 Share',
   };
   final order = [...settings.drawerMenuOrder];
   for (final k in AppSettings.defaultDrawerOrder) {

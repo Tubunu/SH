@@ -15,7 +15,6 @@ import '../compose/compose_page.dart';
 import '../discover/discover_page.dart';
 import '../feed/feed_page.dart';
 import '../message/message_page.dart';
-import '../profile/profile_page.dart';
 import 'share_drawer.dart';
 
 class MainShell extends ConsumerStatefulWidget {
@@ -32,6 +31,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
   bool _drawerOpen = false;
   bool _lastHideHotTab = false;
   Offset? _dragStart;
+  bool _drawerSwipeHandled = false;
   DateTime? _lastHomeTapAt;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _feedKey = GlobalKey<FeedPageState>();
@@ -47,13 +47,12 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
       onSelectTab: _goToTab,
       onOpenDrawer: _openDrawer,
     ),
-    const DiscoverPage(),
     MessagePage(
       onOpenDrawer: _openDrawer,
       onUnreadUpdated: _loadUnread,
       onClearUnread: _clearLocalUnread,
     ),
-    const ProfilePage(),
+    const DiscoverPage(),
   ];
 
   void _clearLocalUnread() {
@@ -90,7 +89,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
     }
   }
 
-  List<int> _visibleTabs(bool hideHotTab) => [0, if (!hideHotTab) 1, 2, 3];
+  List<int> _visibleTabs(bool hideHotTab) => [0, 1, if (!hideHotTab) 2];
 
   int _pageIndexForTab(int tab, bool hideHotTab) {
     final visible = _visibleTabs(hideHotTab);
@@ -124,7 +123,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
   }
 
   void _tickUnread() {
-    if (!mounted || _index != 2) return;
+    if (!mounted || _index != 1) return;
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return;
     _loadUnread();
@@ -133,21 +132,21 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
   void _syncUnreadPolling() {
     _unreadTimer?.cancel();
     _unreadTimer = null;
-    if (_index != 2) return;
+    if (_index != 1) return;
     _unreadTimer = Timer.periodic(const Duration(seconds: 60), (_) => _tickUnread());
   }
 
   void _select(int index) {
     final hideHotTab = ref.read(settingsProvider).hideHotTab;
     var target = index.clamp(0, _pages.length - 1);
-    if (hideHotTab && target == 1) target = 0;
+    if (hideHotTab && target == 2) target = 0;
     final prev = _index;
     if (target != prev) {
       setState(() {
         _index = target;
         _navVisible = true;
       });
-      if (target == 2 || target == 0 || prev == 2) _loadUnread();
+      if (target == 1 || target == 0 || prev == 1) _loadUnread();
       _syncUnreadPolling();
       final targetPage = _pageIndexForTab(target, hideHotTab);
       if (_pageController.hasClients) {
@@ -183,7 +182,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
         _index = tab;
         _navVisible = true;
       });
-      if (tab == 2 || tab == 0 || prev == 2) _loadUnread();
+      if (tab == 1 || tab == 0 || prev == 1) _loadUnread();
       _syncUnreadPolling();
     }
   }
@@ -206,6 +205,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
     setState(() {
       _drawerOpen = isOpened;
       _dragStart = null;
+      _drawerSwipeHandled = false;
     });
   }
 
@@ -239,7 +239,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
     final visibleTabs = _visibleTabs(hideHotTab);
     if (_lastHideHotTab != hideHotTab) {
       _lastHideHotTab = hideHotTab;
-      if (hideHotTab && _index == 1) {
+      if (hideHotTab && _index == 2) {
         _index = 0;
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -272,30 +272,57 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
                   width: 0.5,
                 ),
               ),
+              boxShadow: coloredNav || ShareColors.isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.04),
+                        blurRadius: 4,
+                        offset: const Offset(0, -1),
+                      ),
+                    ],
             ),
             child: BottomAppBar(
-              height: 52,
+              height: 48,
               padding: EdgeInsets.zero,
               color: Colors.transparent,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               child: Row(
                 children: [
-                  _tab(0, Icons.home_filled, Icons.home_outlined, '首页',
-                      onColoredBg: coloredNav),
-                  if (!hideHotTab)
-                    _tab(1, Icons.local_fire_department, Icons.local_fire_department_outlined,
-                        '热门',
-                        onColoredBg: coloredNav),
                   _tab(
-                    2,
-                    Icons.chat_bubble,
-                    Icons.chat_bubble_outline,
-                    '消息',
+                    0,
+                    label: '首页',
+                    onColoredBg: coloredNav,
+                    iconBuilder: (selected, color) => _TimelinePulseIcon(
+                      color: color,
+                      selected: selected,
+                    ),
+                  ),
+                  _tab(
+                    1,
+                    label: '消息',
                     badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
                     onColoredBg: coloredNav,
+                    iconBuilder: (selected, color) => Icon(
+                      selected ? Icons.mail : Icons.mail_outline,
+                      size: 22,
+                      color: color,
+                    ),
                   ),
-                  _tab(3, Icons.person, Icons.person_outline, '我', onColoredBg: coloredNav),
+                  if (!hideHotTab)
+                    _tab(
+                      2,
+                      label: '热门',
+                      onColoredBg: coloredNav,
+                      iconBuilder: (selected, color) => Icon(
+                        selected
+                            ? Icons.local_fire_department
+                            : Icons.local_fire_department_outlined,
+                        size: 22,
+                        color: color,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -343,6 +370,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
       key: _scaffoldKey,
       drawer: fromLeft ? drawer : null,
       endDrawer: fromLeft ? null : drawer,
+      drawerEdgeDragWidth: 80,
       drawerEnableOpenDragGesture: _index == 0,
       endDrawerEnableOpenDragGesture: _index == 0,
       onDrawerChanged: fromLeft ? _onDrawerChanged : null,
@@ -352,22 +380,41 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
         onPointerDown: (e) {
           if (_drawerOpen) return;
           _dragStart = e.position;
+          _drawerSwipeHandled = false;
         },
         onPointerMove: (e) {
           if (_drawerOpen) return;
           final start = _dragStart;
-          if (start == null || _navVisible) return;
-          if (!ref.read(settingsProvider).navHideOnScroll) return;
+          if (start == null) return;
+          final dx = e.position.dx - start.dx;
           final dy = e.position.dy - start.dy;
-          final dx = (e.position.dx - start.dx).abs();
+          // Match Original Share: swiping left-to-right anywhere on 首页 opens the drawer even inside PageView.
+          if (_index == 0 &&
+              fromLeft &&
+              !_drawerSwipeHandled &&
+              dx > 28 &&
+              dx > dy.abs() * 1.4) {
+            _drawerSwipeHandled = true;
+            _dragStart = null;
+            _openDrawer();
+            return;
+          }
+          if (_navVisible) return;
+          if (!ref.read(settingsProvider).navHideOnScroll) return;
           // Dragging finger downward (scrolling back up) restores the bar even on short non-scrollable pages.
-          if (dy > 14 && dy > dx * 1.2) {
+          if (dy > 14 && dy > dx.abs() * 1.2) {
             _dragStart = null;
             setState(() => _navVisible = true);
           }
         },
-        onPointerUp: (_) => _dragStart = null,
-        onPointerCancel: (_) => _dragStart = null,
+        onPointerUp: (_) {
+          _dragStart = null;
+          _drawerSwipeHandled = false;
+        },
+        onPointerCancel: (_) {
+          _dragStart = null;
+          _drawerSwipeHandled = false;
+        },
         child: NotificationListener<ScrollNotification>(
           onNotification: (notification) {
             if (_drawerOpen || !ref.read(settingsProvider).navHideOnScroll) {
@@ -402,7 +449,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
           },
           child: PageView.builder(
             controller: _pageController,
-            physics: const PageScrollPhysics(),
+            physics: const ClampingScrollPhysics(parent: PageScrollPhysics()),
             itemCount: visibleTabs.length,
             onPageChanged: (pageIndex) => _onPageChanged(pageIndex, hideHotTab),
             itemBuilder: (_, pageIndex) {
@@ -479,10 +526,9 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
   }
 
   Widget _tab(
-    int index,
-    IconData active,
-    IconData inactive,
-    String label, {
+    int index, {
+    required String label,
+    required Widget Function(bool selected, Color color) iconBuilder,
     String? badge,
     bool onColoredBg = false,
   }) {
@@ -490,57 +536,51 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
     final color = onColoredBg
         ? (selected ? Colors.white : Colors.white.withValues(alpha: 0.72))
         : (selected ? ShareColors.accent : ShareColors.textSecondary);
+    final iconWidget = _badgedWidget(iconBuilder(selected, color), badge);
     return Expanded(
-      child: InkWell(
-        onTap: () {
-          if (_index == index) {
-            if (index == 0) {
-              final now = DateTime.now();
-              final last = _lastHomeTapAt;
-              if (ref.read(settingsProvider).reselectRefresh) {
-                _lastHomeTapAt = null;
-                _feedKey.currentState?.scrollToTopAndRefresh();
-              } else if (last != null &&
-                  now.difference(last) <= const Duration(milliseconds: 300)) {
-                _lastHomeTapAt = null;
-                _feedKey.currentState?.scrollToTopAndRefresh();
-              } else {
-                _lastHomeTapAt = now;
-                _feedKey.currentState?.toggleTopOrLastPosition();
+      child: Tooltip(
+        message: label,
+        child: Semantics(
+          label: label,
+          selected: selected,
+          button: true,
+          child: InkWell(
+            onTap: () {
+              if (_index == index) {
+                if (index == 0) {
+                  final now = DateTime.now();
+                  final last = _lastHomeTapAt;
+                  if (ref.read(settingsProvider).reselectRefresh) {
+                    _lastHomeTapAt = null;
+                    _feedKey.currentState?.scrollToTopAndRefresh();
+                  } else if (last != null &&
+                      now.difference(last) <= const Duration(milliseconds: 300)) {
+                    _lastHomeTapAt = null;
+                    _feedKey.currentState?.scrollToTopAndRefresh();
+                  } else {
+                    _lastHomeTapAt = now;
+                    _feedKey.currentState?.toggleTopOrLastPosition();
+                  }
+                }
+                return;
               }
-            }
-            return;
-          }
-          _lastHomeTapAt = null;
-          _select(index);
-        },
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _badgedIcon(selected ? active : inactive, color, badge),
-            const SizedBox(height: 1.5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
-                color: color,
-              ),
-            ),
-          ],
+              _lastHomeTapAt = null;
+              _select(index);
+            },
+            child: Center(child: iconWidget),
+          ),
         ),
       ),
     );
   }
 
-  Widget _badgedIcon(IconData data, Color color, String? badge) {
-    final icon = Icon(data, size: 21, color: color);
+  Widget _badgedWidget(Widget icon, String? badge) {
     if (badge == null) return icon;
     return Stack(
       clipBehavior: Clip.none,
       children: [
         icon,
-        Positioned(top: -3, right: -9, child: _badge(badge)),
+        Positioned(top: -4, right: -9, child: _badge(badge)),
       ],
     );
   }
@@ -590,4 +630,58 @@ class _KeepAliveTabPageState extends State<_KeepAliveTabPage>
       child: RepaintBoundary(child: widget.child),
     );
   }
+}
+
+class _TimelinePulseIcon extends StatelessWidget {
+  final Color color;
+  final bool selected;
+
+  const _TimelinePulseIcon({required this.color, required this.selected});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(22, 18),
+      painter: _TimelinePulsePainter(color: color, selected: selected),
+    );
+  }
+}
+
+class _TimelinePulsePainter extends CustomPainter {
+  final Color color;
+  final bool selected;
+
+  const _TimelinePulsePainter({required this.color, required this.selected});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final points = [
+      Offset(size.width * 0.10, size.height * 0.76),
+      Offset(size.width * 0.36, size.height * 0.32),
+      Offset(size.width * 0.62, size.height * 0.64),
+      Offset(size.width * 0.90, size.height * 0.20),
+    ];
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = selected ? 2.2 : 1.7
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final path = Path()..moveTo(points[0].dx, points[0].dy);
+    for (final p in points.skip(1)) {
+      path.lineTo(p.dx, p.dy);
+    }
+    canvas.drawPath(path, stroke);
+
+    final fill = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    final radius = selected ? 2.0 : 1.5;
+    canvas.drawCircle(points.first, radius, fill);
+    canvas.drawCircle(points.last, radius, fill);
+  }
+
+  @override
+  bool shouldRepaint(_TimelinePulsePainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.selected != selected;
 }
