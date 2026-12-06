@@ -33,6 +33,7 @@ import 'package:share_app/ui/detail/comment_floor_page.dart';
 import 'package:share_app/ui/detail/likers_list.dart';
 import 'package:share_app/ui/detail/repost_list_page.dart';
 import 'package:share_app/ui/detail/status_detail_page.dart';
+import 'package:share_app/ui/dm/dm_chat_page.dart';
 import 'package:share_app/ui/feed/feed_page.dart';
 import 'package:share_app/ui/feed/status_card.dart';
 import 'package:share_app/ui/login/login_page.dart';
@@ -393,15 +394,31 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byType(BottomAppBar), findsOneWidget);
 
-    // Scroll upward (finger moves up -> content scrolls down) to hide the bottom navigation bar.
+    // Scroll upward (finger moves up -> content scrolls down) to hide the bottom navigation bar smoothly.
     final messageList = find.byType(ListView).last;
     await tester.drag(messageList, const Offset(0, -180));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    // Mid-animation: BottomAppBar is still mounted and partially clipped while sliding out.
+    expect(find.byType(BottomAppBar), findsOneWidget);
+    final midNavClip = find.ancestor(
+      of: find.byType(BottomAppBar),
+      matching: find.byType(ClipRect),
+    );
+    expect(midNavClip, findsOneWidget);
+    final midHeight = tester.getSize(midNavClip.first).height;
+    expect(midHeight, greaterThan(0));
+    expect(midHeight, lessThan(48.0));
+
+    await tester.pump(const Duration(milliseconds: 180));
     expect(find.byType(BottomAppBar), findsNothing);
 
-    // Swipe downward (finger moves down -> scrolling back up on the short page) to restore it.
+    // Swipe downward (finger moves down -> scrolling back up on the short page) to restore it smoothly.
     await tester.drag(messageList, const Offset(0, 90));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byType(BottomAppBar), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 180));
     expect(find.byType(BottomAppBar), findsOneWidget);
   });
 
@@ -3974,5 +3991,75 @@ void main() {
     await tester.tap(find.text('消息'));
     await tester.pump();
     expect(selectedTab, 1);
+  });
+
+  testWidgets('DmChatPage renders clickable rich links and opens UserPage on group avatar/name tap',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final parsedFromSenderInfo = DmMessage.fromJson({
+      'id': '9001',
+      'text': 'http://t.cn/RgFEAgk',
+      'time': 1796550000,
+      'sender_info': {'uid': 123456, 'screen_name': '清扬-Carol'},
+    }, myUid: '999');
+    expect(parsedFromSenderInfo.senderId, '123456');
+    expect(parsedFromSenderInfo.senderName, '清扬-Carol');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: DmChatPage(
+            uid: 'group_888',
+            peerName: '家里的菜园子',
+            peerAvatar: '',
+            isGroup: true,
+            initialMessages: [
+              const DmMessage(
+                id: '1',
+                text: 'http://t.cn/RgFEAgk',
+                timeMs: 1796550000000,
+                senderId: '123456',
+                senderName: '清扬-Carol',
+              ),
+              const DmMessage(
+                id: '2',
+                text: '恭喜清扬-Carol今日获得标识',
+                timeMs: 1796550060000,
+                senderId: '0',
+                senderName: '粉丝群',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Link inside chat bubble uses WeiboRichText with an active TapGestureRecognizer.
+    final richTexts = tester.widgetList<WeiboRichText>(find.byType(WeiboRichText)).toList();
+    expect(richTexts.length, greaterThanOrEqualTo(2));
+    final richTextRender = tester.widget<Text>(
+      find.descendant(
+        of: find.byType(WeiboRichText).first,
+        matching: find.byType(Text),
+      ),
+    );
+    final rootSpan = richTextRender.textSpan! as TextSpan;
+    final linkSpan = rootSpan.children!
+        .whereType<TextSpan>()
+        .firstWhere((s) => s.text == 'http://t.cn/RgFEAgk');
+    expect(linkSpan.recognizer, isNotNull);
+
+    // Tapping system sender ('粉丝群', senderId='0') stays on DmChatPage.
+    await tester.tap(find.text('粉丝群'));
+    await tester.pump();
+    expect(find.byType(UserPage), findsNothing);
+
+    // Tapping real member sender name ('清扬-Carol', senderId='123456') opens UserPage.
+    await tester.tap(find.text('清扬-Carol'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(UserPage), findsOneWidget);
+    expect(tester.widget<UserPage>(find.byType(UserPage)).uid, '123456');
   });
 }

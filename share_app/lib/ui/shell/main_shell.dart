@@ -24,10 +24,21 @@ class MainShell extends ConsumerStatefulWidget {
   ConsumerState<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserver {
+class _MainShellState extends ConsumerState<MainShell>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   int _index = 0;
   int? _animatingTargetTab;
   bool _navVisible = true;
+  late final AnimationController _navController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+    value: 1.0,
+  );
+  late final Animation<double> _navCurve = CurvedAnimation(
+    parent: _navController,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
   bool _drawerOpen = false;
   bool _lastHideHotTab = false;
   Offset? _dragStart;
@@ -78,8 +89,19 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _unreadTimer?.cancel();
+    _navController.dispose();
     _pageController.dispose();
     super.dispose();
+  }
+
+  void _setNavVisible(bool visible) {
+    if (_navVisible == visible) return;
+    _navVisible = visible;
+    if (visible) {
+      _navController.forward();
+    } else {
+      _navController.reverse();
+    }
   }
 
   @override
@@ -144,8 +166,8 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
     if (target != prev) {
       setState(() {
         _index = target;
-        _navVisible = true;
       });
+      _setNavVisible(true);
       if (target == 1 || target == 0 || prev == 1) _loadUnread();
       _syncUnreadPolling();
       final targetPage = _pageIndexForTab(target, hideHotTab);
@@ -180,8 +202,8 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
       final prev = _index;
       setState(() {
         _index = tab;
-        _navVisible = true;
       });
+      _setNavVisible(true);
       if (tab == 1 || tab == 0 || prev == 1) _loadUnread();
       _syncUnreadPolling();
     }
@@ -233,6 +255,11 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
     });
 
     final hideBottomNav = settings.navigationPosition == 3;
+    if (!settings.navHideOnScroll && (!_navVisible || _navController.value < 1.0)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _setNavVisible(true);
+      });
+    }
     final fab = _buildFab(settings);
     final fabLeft = settings.showFabFromLeft;
     final hideHotTab = settings.hideHotTab;
@@ -404,7 +431,7 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
           // Dragging finger downward (scrolling back up) restores the bar even on short non-scrollable pages.
           if (dy > 14 && dy > dx.abs() * 1.2) {
             _dragStart = null;
-            setState(() => _navVisible = true);
+            _setNavVisible(true);
           }
         },
         onPointerUp: (_) {
@@ -425,24 +452,24 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
               if (notification.metrics.outOfRange &&
                   notification.metrics.pixels <=
                       notification.metrics.minScrollExtent) {
-                if (!_navVisible) setState(() => _navVisible = true);
+                if (!_navVisible) _setNavVisible(true);
                 return false;
               }
               final delta = notification.scrollDelta ?? 0;
               if (delta > 1.2 && _navVisible) {
-                setState(() => _navVisible = false);
+                _setNavVisible(false);
               } else if (delta < -1.2 && !_navVisible) {
-                setState(() => _navVisible = true);
+                _setNavVisible(true);
               }
             } else if (notification is OverscrollNotification) {
               if (notification.overscroll < -1.5 && !_navVisible) {
-                setState(() => _navVisible = true);
+                _setNavVisible(true);
               } else if (notification.overscroll > 1.5 && _navVisible) {
-                setState(() => _navVisible = false);
+                _setNavVisible(false);
               }
             } else if (notification is UserScrollNotification) {
               if (notification.direction == ScrollDirection.forward && !_navVisible) {
-                setState(() => _navVisible = true);
+                _setNavVisible(true);
               }
             }
             return false;
@@ -466,14 +493,23 @@ class _MainShellState extends ConsumerState<MainShell> with WidgetsBindingObserv
       floatingActionButton: fab,
       floatingActionButtonLocation: fabLocation,
       extendBody: !hideBottomNav,
-      bottomNavigationBar: AnimatedSwitcher(
-        duration: navAnimDuration,
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        child: (!hideBottomNav && (_navVisible || fab == null))
-            ? (bar ?? const SizedBox.shrink())
-            : const SizedBox.shrink(),
-      ),
+      bottomNavigationBar: hideBottomNav
+          ? null
+          : AnimatedBuilder(
+              animation: _navCurve,
+              builder: (context, child) {
+                final t = _navCurve.value;
+                if (t <= 0.001) return const SizedBox.shrink();
+                return ClipRect(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: t.clamp(0.0, 1.0),
+                    child: child,
+                  ),
+                );
+              },
+              child: bar,
+            ),
     ),
     );
   }

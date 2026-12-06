@@ -190,10 +190,15 @@ class DmMessage {
         ? src['sender'] as Map<String, dynamic>
         : (src['from_user'] is Map<String, dynamic>
             ? src['from_user'] as Map<String, dynamic>
-            : (src['user'] is Map<String, dynamic>
-                ? src['user'] as Map<String, dynamic>
-                : null));
-    final directSender = _str(src, const ['sender_id', 'from_uid', 'uid']);
+            : (src['sender_info'] is Map<String, dynamic>
+                ? src['sender_info'] as Map<String, dynamic>
+                : (src['user'] is Map<String, dynamic>
+                    ? src['user'] as Map<String, dynamic>
+                    : null)));
+    final directSender = _str(
+      src,
+      const ['sender_id', 'from_uid', 'sender_uid', 'fuid', 'from_id', 'uid'],
+    );
     final sender = directSender.isNotEmpty
         ? directSender
         : (senderMap != null ? _str(senderMap, const ['idstr', 'id', 'uid']) : '');

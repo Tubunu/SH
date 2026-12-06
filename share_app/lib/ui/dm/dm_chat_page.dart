@@ -8,6 +8,9 @@ import '../../core/dm.dart';
 import '../../core/session.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
+import '../common/segment_actions.dart';
+import '../profile/user_page.dart';
+import '../widgets/weibo_rich_text.dart';
 
 /// 私信 / 群聊对话 — the original `DirectMessageChatActivity`.
 ///
@@ -19,6 +22,7 @@ class DmChatPage extends ConsumerStatefulWidget {
   final String peerAvatar;
   final bool isGroup;
   final String? initialDraftText;
+  final List<DmMessage>? initialMessages;
 
   const DmChatPage({
     super.key,
@@ -27,6 +31,7 @@ class DmChatPage extends ConsumerStatefulWidget {
     required this.peerAvatar,
     this.isGroup = false,
     this.initialDraftText,
+    this.initialMessages,
   });
 
   @override
@@ -54,7 +59,12 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
     if (draft != null && draft.isNotEmpty) {
       _input.text = draft;
     }
-    _load();
+    if (widget.initialMessages != null) {
+      _messages.addAll(widget.initialMessages!);
+      _loading = false;
+    } else {
+      _load();
+    }
   }
 
   @override
@@ -198,16 +208,40 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
     return text;
   }
 
+  void _openUser(String uid, {String name = '', String avatar = ''}) {
+    final trimmed = uid.trim();
+    if (trimmed.isEmpty || trimmed == '0') return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => UserPage(
+          uid: trimmed,
+          initialName: name,
+          initialAvatar: avatar,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final canOpenPeer = !widget.isGroup && widget.uid.isNotEmpty && widget.uid != '0';
     return Scaffold(
       backgroundColor: ShareColors.pageBg,
       appBar: AppBar(
         titleSpacing: 0,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
+        title: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: canOpenPeer
+              ? () => _openUser(
+                    widget.uid,
+                    name: widget.peerName,
+                    avatar: widget.peerAvatar,
+                  )
+              : null,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: SizedBox(
                 width: 28,
@@ -265,6 +299,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
               ),
             ),
           ],
+          ),
         ),
         actions: [
           IconButton(
@@ -389,6 +424,11 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
     final mine = message.fromMe;
     final newMode = ref.watch(settingsProvider).newDm2Mode;
     final avatarUrl = widget.isGroup ? message.senderAvatar : widget.peerAvatar;
+    final senderUid = widget.isGroup
+        ? message.senderId.trim()
+        : (message.senderId.trim().isNotEmpty ? message.senderId.trim() : widget.uid);
+    final senderName = widget.isGroup ? message.senderName : widget.peerName;
+    final canOpenProfile = !mine && senderUid.isNotEmpty && senderUid != '0';
     return Padding(
       padding: EdgeInsets.symmetric(vertical: newMode ? 6 : 4),
       child: Row(
@@ -396,25 +436,34 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (!mine) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(newMode ? 16 : 6),
-              child: SizedBox(
-                width: 32,
-                height: 32,
-                child: avatarUrl.isNotEmpty
-                    ? Image.network(
-                        avatarUrl,
-                        fit: BoxFit.cover,
-                        cacheWidth: 100,
-                        errorBuilder: (_, _, _) => ColoredBox(
+            GestureDetector(
+              onTap: canOpenProfile
+                  ? () => _openUser(
+                        senderUid,
+                        name: senderName,
+                        avatar: avatarUrl,
+                      )
+                  : null,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(newMode ? 16 : 6),
+                child: SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: avatarUrl.isNotEmpty
+                      ? Image.network(
+                          avatarUrl,
+                          fit: BoxFit.cover,
+                          cacheWidth: 100,
+                          errorBuilder: (_, _, _) => ColoredBox(
+                            color: ShareColors.placeholder,
+                            child: Icon(Icons.person, size: 16, color: ShareColors.textHint),
+                          ),
+                        )
+                      : ColoredBox(
                           color: ShareColors.placeholder,
                           child: Icon(Icons.person, size: 16, color: ShareColors.textHint),
                         ),
-                      )
-                    : ColoredBox(
-                        color: ShareColors.placeholder,
-                        child: Icon(Icons.person, size: 16, color: ShareColors.textHint),
-                      ),
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -425,15 +474,24 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                   mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
               children: [
                 if (widget.isGroup && !mine && message.senderName.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(left: 2, bottom: 3),
-                    child: Text(
-                      message.senderName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: ShareColors.textSecondary,
+                  GestureDetector(
+                    onTap: canOpenProfile
+                        ? () => _openUser(
+                              senderUid,
+                              name: message.senderName,
+                              avatar: avatarUrl,
+                            )
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 2, bottom: 3),
+                      child: Text(
+                        message.senderName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: ShareColors.textSecondary,
+                        ),
                       ),
                     ),
                   ),
@@ -468,12 +526,16 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        message.text,
-                        style: TextStyle(
-                          fontSize: 15,
-                          height: 1.35,
-                          color: mine ? Colors.white : ShareColors.textPrimary,
+                      WeiboRichText(
+                        html: message.text,
+                        fontSize: 15,
+                        height: 1.35,
+                        color: mine ? Colors.white : ShareColors.textPrimary,
+                        linkColor: mine ? Colors.white : ShareColors.link,
+                        onTapSegment: (seg) => openRichSegment(
+                          context,
+                          seg,
+                          settings: ref.read(settingsProvider),
                         ),
                       ),
                       const SizedBox(height: 3),
