@@ -39,9 +39,18 @@ class _MainShellState extends ConsumerState<MainShell>
     curve: Curves.easeOutCubic,
     reverseCurve: Curves.easeInCubic,
   );
+  late final Animation<Offset> _navSlide = Tween<Offset>(
+    begin: const Offset(0, 1),
+    end: Offset.zero,
+  ).animate(_navCurve);
+  late final Animation<Offset> _fabSlide = Tween<Offset>(
+    begin: const Offset(0, 48 / 52),
+    end: Offset.zero,
+  ).animate(_navCurve);
   bool _drawerOpen = false;
   bool _lastHideHotTab = false;
   Offset? _dragStart;
+  double _scrollAccum = 0;
   bool _drawerSwipeHandled = false;
   DateTime? _lastHomeTapAt;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -97,6 +106,7 @@ class _MainShellState extends ConsumerState<MainShell>
   void _setNavVisible(bool visible) {
     if (_navVisible == visible) return;
     _navVisible = visible;
+    _scrollAccum = 0;
     if (visible) {
       _navController.forward();
     } else {
@@ -279,87 +289,89 @@ class _MainShellState extends ConsumerState<MainShell>
       });
     }
     final unread = settings.filteredUnreadCount(_hint, applyRedDotFilter: true);
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     final coloredNav =
         settings.navigationThemeColor && settings.toolBarColorTheme && !ShareColors.isDark;
     final navBg = coloredNav ? ShareColors.toolbarBg : ShareColors.cardBg;
     final navAnimDuration =
         settings.navigationAnim ? const Duration(milliseconds: 220) : Duration.zero;
+    final barDecor = BoxDecoration(
+      color: navBg,
+      border: Border(
+        top: BorderSide(
+          color: coloredNav ? Colors.transparent : ShareColors.divider,
+          width: 0.5,
+        ),
+      ),
+      boxShadow: coloredNav || ShareColors.isDark
+          ? null
+          : [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 4,
+                offset: const Offset(0, -1),
+              ),
+            ],
+    );
+    final barContent = BottomAppBar(
+      height: 48,
+      padding: EdgeInsets.zero,
+      color: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      child: Row(
+        children: [
+          _tab(
+            0,
+            label: '首页',
+            onColoredBg: coloredNav,
+            iconBuilder: (selected, color) => _TimelinePulseIcon(
+              color: color,
+              selected: selected,
+            ),
+          ),
+          _tab(
+            1,
+            label: '消息',
+            badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
+            onColoredBg: coloredNav,
+            iconBuilder: (selected, color) => Icon(
+              selected ? Icons.mail : Icons.mail_outline,
+              size: 22,
+              color: color,
+            ),
+          ),
+          if (!hideHotTab)
+            _tab(
+              2,
+              label: '热门',
+              onColoredBg: coloredNav,
+              iconBuilder: (selected, color) => Icon(
+                selected
+                    ? Icons.local_fire_department
+                    : Icons.local_fire_department_outlined,
+                size: 22,
+                color: color,
+              ),
+            ),
+        ],
+      ),
+    );
 
     final bar = hideBottomNav
         ? null
-        : AnimatedContainer(
-            duration: navAnimDuration,
-            curve: Curves.easeOutCubic,
-            decoration: BoxDecoration(
-              color: navBg,
-              border: Border(
-                top: BorderSide(
-                  color: coloredNav ? Colors.transparent : ShareColors.divider,
-                  width: 0.5,
-                ),
-              ),
-              boxShadow: coloredNav || ShareColors.isDark
-                  ? null
-                  : [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.04),
-                        blurRadius: 4,
-                        offset: const Offset(0, -1),
-                      ),
-                    ],
-            ),
-            child: BottomAppBar(
-              height: 48,
-              padding: EdgeInsets.zero,
-              color: Colors.transparent,
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-              child: Row(
-                children: [
-                  _tab(
-                    0,
-                    label: '首页',
-                    onColoredBg: coloredNav,
-                    iconBuilder: (selected, color) => _TimelinePulseIcon(
-                      color: color,
-                      selected: selected,
-                    ),
-                  ),
-                  _tab(
-                    1,
-                    label: '消息',
-                    badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
-                    onColoredBg: coloredNav,
-                    iconBuilder: (selected, color) => Icon(
-                      selected ? Icons.mail : Icons.mail_outline,
-                      size: 22,
-                      color: color,
-                    ),
-                  ),
-                  if (!hideHotTab)
-                    _tab(
-                      2,
-                      label: '热门',
-                      onColoredBg: coloredNav,
-                      iconBuilder: (selected, color) => Icon(
-                        selected
-                            ? Icons.local_fire_department
-                            : Icons.local_fire_department_outlined,
-                        size: 22,
-                        color: color,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          );
-
-    final fabLocation = fab == null
-        ? null
-        : (fabLeft
-            ? FloatingActionButtonLocation.startFloat
-            : FloatingActionButtonLocation.endFloat);
+        : (navAnimDuration > Duration.zero
+            ? AnimatedContainer(
+                duration: navAnimDuration,
+                curve: Curves.easeOutCubic,
+                decoration: barDecor,
+                child: barContent,
+              )
+            : DecoratedBox(
+                decoration: barDecor,
+                child: barContent,
+              ));
 
     final fromLeft = settings.showDrawerFromLeft;
     final drawer = ShareDrawer(onSelectTab: _goToTab);
@@ -402,114 +414,127 @@ class _MainShellState extends ConsumerState<MainShell>
       endDrawerEnableOpenDragGesture: _index == 0,
       onDrawerChanged: fromLeft ? _onDrawerChanged : null,
       onEndDrawerChanged: fromLeft ? null : _onDrawerChanged,
-      body: Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: (e) {
-          if (_drawerOpen) return;
-          _dragStart = e.position;
-          _drawerSwipeHandled = false;
-        },
-        onPointerMove: (e) {
-          if (_drawerOpen) return;
-          final start = _dragStart;
-          if (start == null) return;
-          final dx = e.position.dx - start.dx;
-          final dy = e.position.dy - start.dy;
-          // Match Original Share: swiping left-to-right anywhere on 首页 opens the drawer even inside PageView.
-          if (_index == 0 &&
-              fromLeft &&
-              !_drawerSwipeHandled &&
-              dx > 28 &&
-              dx > dy.abs() * 1.4) {
-            _drawerSwipeHandled = true;
-            _dragStart = null;
-            _openDrawer();
-            return;
-          }
-          if (_navVisible) return;
-          if (!ref.read(settingsProvider).navHideOnScroll) return;
-          // Dragging finger downward (scrolling back up) restores the bar even on short non-scrollable pages.
-          if (dy > 14 && dy > dx.abs() * 1.2) {
-            _dragStart = null;
-            _setNavVisible(true);
-          }
-        },
-        onPointerUp: (_) {
-          _dragStart = null;
-          _drawerSwipeHandled = false;
-        },
-        onPointerCancel: (_) {
-          _dragStart = null;
-          _drawerSwipeHandled = false;
-        },
-        child: NotificationListener<ScrollNotification>(
-          onNotification: (notification) {
-            if (_drawerOpen || !ref.read(settingsProvider).navHideOnScroll) {
-              return false;
-            }
-            if (notification.metrics.axis != Axis.vertical) return false;
-            if (notification is ScrollUpdateNotification) {
-              if (notification.metrics.outOfRange &&
-                  notification.metrics.pixels <=
-                      notification.metrics.minScrollExtent) {
-                if (!_navVisible) _setNavVisible(true);
-                return false;
-              }
-              final delta = notification.scrollDelta ?? 0;
-              if (delta > 1.2 && _navVisible) {
-                _setNavVisible(false);
-              } else if (delta < -1.2 && !_navVisible) {
-                _setNavVisible(true);
-              }
-            } else if (notification is OverscrollNotification) {
-              if (notification.overscroll < -1.5 && !_navVisible) {
-                _setNavVisible(true);
-              } else if (notification.overscroll > 1.5 && _navVisible) {
-                _setNavVisible(false);
-              }
-            } else if (notification is UserScrollNotification) {
-              if (notification.direction == ScrollDirection.forward && !_navVisible) {
-                _setNavVisible(true);
-              }
-            }
-            return false;
-          },
-          child: PageView.builder(
-            controller: _pageController,
-            physics: const ClampingScrollPhysics(parent: PageScrollPhysics()),
-            itemCount: visibleTabs.length,
-            onPageChanged: (pageIndex) => _onPageChanged(pageIndex, hideHotTab),
-            itemBuilder: (_, pageIndex) {
-              final tabIndex = visibleTabs[pageIndex];
-              return _KeepAliveTabPage(
-                key: ValueKey('main_tab_$tabIndex'),
-                active: _index == tabIndex,
-                child: _pages[tabIndex],
-              );
-            },
-          ),
-        ),
-      ),
-      floatingActionButton: fab,
-      floatingActionButtonLocation: fabLocation,
-      extendBody: !hideBottomNav,
-      bottomNavigationBar: hideBottomNav
-          ? null
-          : AnimatedBuilder(
-              animation: _navCurve,
-              builder: (context, child) {
-                final t = _navCurve.value;
-                if (t <= 0.001) return const SizedBox.shrink();
-                return ClipRect(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    heightFactor: t.clamp(0.0, 1.0),
-                    child: child,
-                  ),
-                );
+      body: Stack(
+        children: [
+          RepaintBoundary(
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (e) {
+                if (_drawerOpen) return;
+                _dragStart = e.position;
+                _drawerSwipeHandled = false;
               },
-              child: bar,
+              onPointerMove: (e) {
+                if (_drawerOpen) return;
+                final start = _dragStart;
+                if (start == null) return;
+                final dx = e.position.dx - start.dx;
+                final dy = e.position.dy - start.dy;
+                // Match Original Share: swiping left-to-right anywhere on 首页 opens the drawer even inside PageView.
+                if (_index == 0 &&
+                    fromLeft &&
+                    !_drawerSwipeHandled &&
+                    dx > 28 &&
+                    dx > dy.abs() * 1.4) {
+                  _drawerSwipeHandled = true;
+                  _dragStart = null;
+                  _openDrawer();
+                  return;
+                }
+                if (_navVisible) return;
+                if (!ref.read(settingsProvider).navHideOnScroll) return;
+                // Dragging finger downward (scrolling back up) restores the bar even on short non-scrollable pages.
+                if (dy > 14 && dy > dx.abs() * 1.2) {
+                  _dragStart = null;
+                  _setNavVisible(true);
+                }
+              },
+              onPointerUp: (_) {
+                _dragStart = null;
+                _drawerSwipeHandled = false;
+              },
+              onPointerCancel: (_) {
+                _dragStart = null;
+                _drawerSwipeHandled = false;
+              },
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (_drawerOpen || !ref.read(settingsProvider).navHideOnScroll) {
+                    return false;
+                  }
+                  if (notification.metrics.axis != Axis.vertical) return false;
+                  if (notification is ScrollUpdateNotification) {
+                    if (notification.metrics.outOfRange &&
+                        notification.metrics.pixels <=
+                            notification.metrics.minScrollExtent) {
+                      if (!_navVisible) _setNavVisible(true);
+                      return false;
+                    }
+                    final delta = notification.scrollDelta ?? 0;
+                    if (delta != 0 && (delta > 0) != (_scrollAccum > 0)) {
+                      _scrollAccum = 0;
+                    }
+                    _scrollAccum += delta;
+                    if (_scrollAccum > 10.0 && _navVisible) {
+                      _setNavVisible(false);
+                    } else if (_scrollAccum < -10.0 && !_navVisible) {
+                      _setNavVisible(true);
+                    }
+                  } else if (notification is OverscrollNotification) {
+                    if (notification.overscroll < -1.5 && !_navVisible) {
+                      _setNavVisible(true);
+                    } else if (notification.overscroll > 1.5 && _navVisible) {
+                      _setNavVisible(false);
+                    }
+                  } else if (notification is UserScrollNotification) {
+                    if (notification.direction == ScrollDirection.forward && !_navVisible) {
+                      _setNavVisible(true);
+                    }
+                  }
+                  return false;
+                },
+                child: PageView.builder(
+                  controller: _pageController,
+                  physics: const ClampingScrollPhysics(parent: PageScrollPhysics()),
+                  itemCount: visibleTabs.length,
+                  onPageChanged: (pageIndex) => _onPageChanged(pageIndex, hideHotTab),
+                  itemBuilder: (_, pageIndex) {
+                    final tabIndex = visibleTabs[pageIndex];
+                    return _KeepAliveTabPage(
+                      key: ValueKey('main_tab_$tabIndex'),
+                      active: _index == tabIndex,
+                      child: _pages[tabIndex],
+                    );
+                  },
+                ),
+              ),
             ),
+          ),
+          if (fab != null)
+            Positioned(
+              bottom: (hideBottomNav ? bottomInset : 48.0 + bottomInset) + 16.0,
+              left: fabLeft ? 16.0 : null,
+              right: fabLeft ? null : 16.0,
+              child: hideBottomNav
+                  ? RepaintBoundary(child: fab)
+                  : SlideTransition(
+                      position: _fabSlide,
+                      child: RepaintBoundary(child: fab),
+                    ),
+            ),
+          if (!hideBottomNav && bar != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _AnimatedBottomNavHost(
+                controller: _navController,
+                slide: _navSlide,
+                child: bar,
+              ),
+            ),
+        ],
+      ),
     ),
     );
   }
@@ -720,4 +745,80 @@ class _TimelinePulsePainter extends CustomPainter {
   @override
   bool shouldRepaint(_TimelinePulsePainter oldDelegate) =>
       oldDelegate.color != color || oldDelegate.selected != selected;
+}
+
+/// Hosts the bottom navigation bar in a pure GPU [SlideTransition] layer so
+/// hiding/showing it on scroll never triggers [Scaffold] relayout or [MediaQuery]
+/// invalidation inside the scrollable feed.
+class _AnimatedBottomNavHost extends StatefulWidget {
+  final AnimationController controller;
+  final Animation<Offset> slide;
+  final Widget child;
+
+  const _AnimatedBottomNavHost({
+    required this.controller,
+    required this.slide,
+    required this.child,
+  });
+
+  @override
+  State<_AnimatedBottomNavHost> createState() => _AnimatedBottomNavHostState();
+}
+
+class _AnimatedBottomNavHostState extends State<_AnimatedBottomNavHost> {
+  late bool _dismissed = widget.controller.isDismissed;
+  late bool _ignoring = widget.controller.isDismissed ||
+      widget.controller.status == AnimationStatus.reverse;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addStatusListener(_onStatus);
+  }
+
+  @override
+  void didUpdateWidget(_AnimatedBottomNavHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeStatusListener(_onStatus);
+      widget.controller.addStatusListener(_onStatus);
+    }
+    _syncFlags();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeStatusListener(_onStatus);
+    super.dispose();
+  }
+
+  void _syncFlags() {
+    _dismissed = widget.controller.isDismissed;
+    _ignoring = widget.controller.isDismissed ||
+        widget.controller.status == AnimationStatus.reverse;
+  }
+
+  void _onStatus(AnimationStatus _) {
+    final nextDismissed = widget.controller.isDismissed;
+    final nextIgnoring = widget.controller.isDismissed ||
+        widget.controller.status == AnimationStatus.reverse;
+    if (nextDismissed != _dismissed || nextIgnoring != _ignoring) {
+      setState(() {
+        _dismissed = nextDismissed;
+        _ignoring = nextIgnoring;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_dismissed) return const SizedBox.shrink();
+    return IgnorePointer(
+      ignoring: _ignoring,
+      child: SlideTransition(
+        position: widget.slide,
+        child: RepaintBoundary(child: widget.child),
+      ),
+    );
+  }
 }

@@ -395,20 +395,16 @@ void main() {
     expect(find.byType(BottomAppBar), findsOneWidget);
 
     // Scroll upward (finger moves up -> content scrolls down) to hide the bottom navigation bar smoothly.
+    final startTopY = tester.getTopLeft(find.byType(BottomAppBar)).dy;
     final messageList = find.byType(ListView).last;
     await tester.drag(messageList, const Offset(0, -180));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    // Mid-animation: BottomAppBar is still mounted and partially clipped while sliding out.
+    // Mid-animation: BottomAppBar slides downward on the GPU SlideTransition layer without relayouting Feed/Scaffold.
     expect(find.byType(BottomAppBar), findsOneWidget);
-    final midNavClip = find.ancestor(
-      of: find.byType(BottomAppBar),
-      matching: find.byType(ClipRect),
-    );
-    expect(midNavClip, findsOneWidget);
-    final midHeight = tester.getSize(midNavClip.first).height;
-    expect(midHeight, greaterThan(0));
-    expect(midHeight, lessThan(48.0));
+    final midTopY = tester.getTopLeft(find.byType(BottomAppBar)).dy;
+    expect(midTopY, greaterThan(startTopY));
+    expect(midTopY, lessThan(760.0));
 
     await tester.pump(const Duration(milliseconds: 180));
     expect(find.byType(BottomAppBar), findsNothing);
@@ -420,6 +416,7 @@ void main() {
     expect(find.byType(BottomAppBar), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 180));
     expect(find.byType(BottomAppBar), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(BottomAppBar)).dy, startTopY);
   });
 
   testWidgets('Pushed LoginPage shows BackButton so it can pop back', (tester) async {
