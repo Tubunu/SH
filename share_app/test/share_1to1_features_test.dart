@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -4148,5 +4149,45 @@ void main() {
     expect(find.byType(UserPage), findsOneWidget);
     expect(tester.widget<UserPage>(find.byType(UserPage)).uid, '1642591402');
     expect(find.byType(InAppWebPage), findsNothing);
+  });
+
+  testWidgets('openDeepLinkTarget keeps navigation working after programmatic loading dialog pop',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final completer = Completer<String?>();
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => openDeepLinkTarget(
+                  ctx,
+                  const DeepLinkTarget(
+                    kind: DeepLinkKind.userName,
+                    keyword: '测试用户',
+                  ),
+                  showLoading: true,
+                  resolveUserId: (_) => completer.future,
+                ),
+                child: const Text('TapUserNameLink'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('TapUserNameLink'));
+    await tester.pump();
+    // Loading dialog opens immediately while resolving.
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    completer.complete('777888');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Programmatic dialog pop must NOT mark cancelled=true: UserPage pushes cleanly.
+    expect(find.byType(UserPage), findsOneWidget);
+    expect(tester.widget<UserPage>(find.byType(UserPage)).uid, '777888');
   });
 }

@@ -469,7 +469,17 @@ class WeiboApi {
     final raw = _useDual
         ? await ShareCore.instance.statusShowDual(id)
         : await rust.statusShow(id: id);
-    final parsed = Status.fromJson(decodeObject(raw));
+    final obj = decodeObject(raw);
+    final payload = (obj['data'] is Map<String, dynamic> &&
+            obj['idstr'] == null &&
+            obj['id'] == null)
+        ? obj['data'] as Map<String, dynamic>
+        : obj;
+    final parsed = Status.fromJson(payload);
+    if (parsed.id.isEmpty && parsed.mblogid.isEmpty) {
+      final msg = '${obj['msg'] ?? obj['error'] ?? obj['errmsg'] ?? ''}'.trim();
+      throw FormatException(msg.isNotEmpty ? msg : '未能解析微博详情');
+    }
     return expandStatusLongText(parsed);
   }
 

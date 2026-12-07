@@ -208,7 +208,7 @@ class _Row extends StatelessWidget {
       case PrefKind.nav:
         final navSummary = switch (item.key) {
           'publish_source' => AppSettings.formatPublishTailLabel(settings.publishTail),
-          'version_code' => '1.6.20 (Share 4.0)',
+          'version_code' => '1.6.21 (Share 4.0)',
           _ => null,
         };
         return ListTile(
@@ -462,7 +462,7 @@ Future<void> openRoute(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('检查更新'),
-          content: const Text('当前版本：1.6.20 (Share 4.0)\n所有模块已在本地离线构建就绪。'),
+          content: const Text('当前版本：1.6.21 (Share 4.0)\n所有模块已在本地离线构建就绪。'),
           actions: [
             FilledButton(
               onPressed: () => Navigator.pop(ctx),

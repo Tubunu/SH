@@ -289,6 +289,8 @@ Future<void> openDeepLinkTarget(
   String title = '链接',
   AppSettings? settings,
   bool showLoading = true,
+  Future<Status> Function(String id)? fetchStatus,
+  Future<String?> Function(String name)? resolveUserId,
 }) async {
   final navigator = Navigator.of(context);
   final messenger = ScaffoldMessenger.maybeOf(context);
@@ -309,17 +311,21 @@ Future<void> openDeepLinkTarget(
     case DeepLinkKind.userName:
       var cancelled = false;
       var dialogOpen = false;
+      var dismissingProgrammatically = false;
       if (showLoading) {
         dialogOpen = true;
         showDialog<void>(
           context: context,
+          useRootNavigator: false,
           barrierDismissible: true,
           barrierColor: Colors.black26,
           builder: (_) => PopScope(
             onPopInvokedWithResult: (didPop, _) {
               if (didPop) {
                 dialogOpen = false;
-                cancelled = true;
+                if (!dismissingProgrammatically) {
+                  cancelled = true;
+                }
               }
             },
             child: Center(
@@ -350,20 +356,21 @@ Future<void> openDeepLinkTarget(
       void closeDialog() {
         if (dialogOpen && navigator.canPop()) {
           dialogOpen = false;
+          dismissingProgrammatically = true;
           navigator.pop();
         }
       }
 
       try {
         if (target.kind == DeepLinkKind.status) {
-          final status = await WeiboApi.instance.status(target.value);
+          final status = await (fetchStatus ?? WeiboApi.instance.status)(target.value);
           closeDialog();
           if (cancelled || !context.mounted) return;
           navigator.push(MaterialPageRoute(
             builder: (_) => StatusDetailPage(status: status),
           ));
         } else {
-          final uid = await WeiboApi.instance.userIdByName(target.keyword);
+          final uid = await (resolveUserId ?? WeiboApi.instance.userIdByName)(target.keyword);
           closeDialog();
           if (cancelled || !context.mounted) return;
           if (uid == null || uid.isEmpty) {
