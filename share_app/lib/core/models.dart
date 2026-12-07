@@ -31,7 +31,8 @@ class RichSegment {
 }
 
 class RichTextParser {
-  static const int _maxParseCache = 400;
+  static const int _maxParseCache = 2000;
+  static int _cachedEmotionVersion = -1;
   static final LinkedHashMap<String, List<RichSegment>> _parseCache =
       LinkedHashMap<String, List<RichSegment>>();
 
@@ -44,11 +45,25 @@ class RichTextParser {
     caseSensitive: false,
   );
 
+  static RegExp _compileAttrRe(String name) => RegExp(
+        '\\b$name\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))',
+        caseSensitive: false,
+      );
+  static final _attrSrcRe = _compileAttrRe('src');
+  static final _attrAltRe = _compileAttrRe('alt');
+  static final _attrHrefRe = _compileAttrRe('href');
+  static final _stripTagsRe = RegExp(r'<[^>]+>');
+
   static String? _extractAttr(String attrs, String name) {
-    final re = RegExp(
-      '\\b${RegExp.escape(name)}\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))',
-      caseSensitive: false,
-    );
+    final re = switch (name) {
+      'src' => _attrSrcRe,
+      'alt' => _attrAltRe,
+      'href' => _attrHrefRe,
+      _ => RegExp(
+          '\\b${RegExp.escape(name)}\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))',
+          caseSensitive: false,
+        ),
+    };
     final m = re.firstMatch(attrs);
     if (m == null) return null;
     final raw = m.group(1) ?? m.group(2) ?? m.group(3) ?? '';
@@ -63,17 +78,21 @@ class RichTextParser {
   );
 
   static List<RichSegment> parse(String html) {
-    final cacheKey = '${EmoticonRegistry.instance.version.value}|$html';
-    final cached = _parseCache.remove(cacheKey);
+    final version = EmoticonRegistry.instance.version.value;
+    if (_cachedEmotionVersion != version) {
+      _cachedEmotionVersion = version;
+      _parseCache.clear();
+    }
+    final cached = _parseCache.remove(html);
     if (cached != null) {
-      _parseCache[cacheKey] = cached;
+      _parseCache[html] = cached;
       return cached;
     }
     final segments = _parseUncached(html);
     if (_parseCache.length >= _maxParseCache) {
       _parseCache.remove(_parseCache.keys.first);
     }
-    _parseCache[cacheKey] = segments;
+    _parseCache[html] = segments;
     return segments;
   }
 
@@ -179,7 +198,7 @@ class RichTextParser {
     return out;
   }
 
-  static String _stripTags(String input) => input.replaceAll(RegExp(r'<[^>]+>'), '');
+  static String _stripTags(String input) => input.replaceAll(_stripTagsRe, '');
 
   static String _decodeEntities(String input) {
     if (!input.contains('&')) return input;

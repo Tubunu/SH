@@ -34,3 +34,31 @@ GlobalKey? statusCardShotKeyOrNull(String statusId) {
 
 GlobalKey statusCardShotKey(String statusId) =>
     statusCardShotKeyOrNull(statusId) ?? GlobalKey();
+
+/// Locates a mounted [StatusCard]'s [RenderBox] inside [ancestor] using the
+/// card's existing [_shotKeys] registry so feed lists don't need a duplicate
+/// [GlobalKey] per row.
+RenderBox? findStatusCardRenderBox(String statusId, {RenderObject? ancestor}) {
+  final list = _shotKeys[statusId];
+  if (list == null || list.isEmpty) return null;
+  for (var i = list.length - 1; i >= 0; i--) {
+    final ctx = list[i].currentContext;
+    if (ctx == null) continue;
+    final ro = ctx.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) continue;
+    if (ancestor != null) {
+      var found = false;
+      Object? p = ro.parent;
+      while (p != null) {
+        if (identical(p, ancestor)) {
+          found = true;
+          break;
+        }
+        p = p is RenderObject ? p.parent : null;
+      }
+      if (!found) continue;
+    }
+    return ro;
+  }
+  return null;
+}

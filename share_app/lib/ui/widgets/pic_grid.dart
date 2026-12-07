@@ -156,7 +156,8 @@ class _PicGridState extends ConsumerState<PicGrid> {
     final video = widget.video;
     if (pics.isEmpty && video == null) return const SizedBox.shrink();
 
-    final loadImages = ref.watch(settingsProvider).loadImageOnMobile;
+    final settings = ref.watch(settingsProvider);
+    final loadImages = settings.loadImageOnMobile;
     if (!loadImages && !_revealed) {
       final label = video != null && pics.isNotEmpty
           ? '${pics.length} 张图片 · 1 个视频 · 点击加载'
@@ -187,129 +188,143 @@ class _PicGridState extends ConsumerState<PicGrid> {
     }
 
     final entries = _buildEntries();
+    if (widget.maxWidth.isFinite) {
+      return _buildGridForWidth(widget.maxWidth, entries, settings);
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final effectiveMaxWidth = constraints.hasBoundedWidth
-            ? (widget.maxWidth.isFinite
-                ? math.min(widget.maxWidth, constraints.maxWidth)
-                : constraints.maxWidth)
-            : (widget.maxWidth.isFinite ? widget.maxWidth : 300.0);
-        if (effectiveMaxWidth <= 0) return const SizedBox.shrink();
+            ? constraints.maxWidth
+            : 300.0;
+        return _buildGridForWidth(effectiveMaxWidth, entries, settings);
+      },
+    );
+  }
 
-        if (entries.length == 1 && entries.first.pic != null) {
-          final pic = entries.first.pic!;
-          final ratio = pic.aspectRatio.clamp(0.6, 1.9);
-          final badge = _badgeLabel(pic);
-          final singleWidth =
-              (effectiveMaxWidth * 0.72).clamp(120.0, effectiveMaxWidth).toDouble();
-          return Align(
-            alignment: Alignment.centerLeft,
-            child: SizedBox(
-              width: singleWidth,
-              child: GestureDetector(
-                key: _keyForPic(0),
-                onTap: () => _handlePicTap(0),
-                onLongPress: widget.onLongPress == null
-                    ? null
-                    : () {
-                        GallerySourceRects.register(widget.pics, _rectForPic);
-                        widget.onLongPress!(0);
-                      },
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: AspectRatio(
-                    aspectRatio: ratio,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        _image(
-                          pic.url,
-                          fit: BoxFit.cover,
-                          width: 720,
-                          isGif: pic.isGif,
-                        ),
-                        if (badge != null) _badgeOverlay(badge),
-                      ],
+  Widget _buildGridForWidth(
+    double effectiveMaxWidth,
+    List<_GridEntry> entries,
+    AppSettings settings,
+  ) {
+    if (effectiveMaxWidth <= 0) return const SizedBox.shrink();
+
+    if (entries.length == 1 && entries.first.pic != null) {
+      final pic = entries.first.pic!;
+      final ratio = pic.aspectRatio.clamp(0.6, 1.9);
+      final badge = _badgeLabel(pic);
+      final singleWidth =
+          (effectiveMaxWidth * 0.72).clamp(120.0, effectiveMaxWidth).toDouble();
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: singleWidth,
+          child: GestureDetector(
+            key: _keyForPic(0),
+            onTap: () => _handlePicTap(0),
+            onLongPress: widget.onLongPress == null
+                ? null
+                : () {
+                    GallerySourceRects.register(widget.pics, _rectForPic);
+                    widget.onLongPress!(0);
+                  },
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: AspectRatio(
+                aspectRatio: ratio,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _image(
+                      pic.url,
+                      settings: settings,
+                      fit: BoxFit.cover,
+                      width: 720,
+                      isGif: pic.isGif,
                     ),
-                  ),
+                    if (badge != null) _badgeOverlay(badge),
+                  ],
                 ),
               ),
             ),
-          );
-        }
-
-        final displayCount =
-            widget.expandAll ? entries.length : math.min(entries.length, 9);
-        final totalEntries = math.max(
-          entries.length,
-          (widget.totalCount ?? 0) + (video != null ? 1 : 0),
-        );
-        final overflowCount =
-            widget.expandAll ? 0 : math.max(0, totalEntries - 9);
-        final isTwoColumn = displayCount == 2 || displayCount == 4;
-        final columns = isTwoColumn ? 2 : 3;
-        const spacing = 4.5;
-        final double totalWidth = isTwoColumn
-            ? (effectiveMaxWidth * 0.72)
-                .clamp(math.min(effectiveMaxWidth, 160.0), effectiveMaxWidth)
-                .toDouble()
-            : effectiveMaxWidth;
-        final cellSize = (totalWidth - spacing * (columns - 1)) / columns;
-        final rows = (displayCount / columns).ceil();
-
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: SizedBox(
-            width: totalWidth,
-            child: Column(
-              children: List.generate(rows, (row) {
-                final children = <Widget>[];
-                for (var col = 0; col < columns; col++) {
-                  if (col > 0) children.add(const SizedBox(width: spacing));
-                  final cellIndex = row * columns + col;
-                  if (cellIndex >= displayCount) {
-                    children.add(
-                      Expanded(
-                        child: SizedBox(height: cellSize),
-                      ),
-                    );
-                    continue;
-                  }
-                  final entry = entries[cellIndex];
-                  final showOverflow = overflowCount > 0 && cellIndex == 8;
-                  children.add(
-                    Expanded(
-                      child: SizedBox(
-                        height: cellSize,
-                        child: entry.video != null
-                            ? _buildVideoCell(
-                                entry.video!,
-                                overflowCount: showOverflow ? overflowCount : 0,
-                              )
-                            : _buildPicCell(
-                                entry.pic!,
-                                picIndex: entry.picIndex!,
-                                overflowCount: showOverflow ? overflowCount : 0,
-                              ),
-                      ),
-                    ),
-                  );
-                }
-                return Padding(
-                  padding: EdgeInsets.only(bottom: row == rows - 1 ? 0 : spacing),
-                  child: Row(children: children),
-                );
-              }),
-            ),
           ),
-        );
-      },
+        ),
+      );
+    }
+
+    final video = widget.video;
+    final displayCount =
+        widget.expandAll ? entries.length : math.min(entries.length, 9);
+    final totalEntries = math.max(
+      entries.length,
+      (widget.totalCount ?? 0) + (video != null ? 1 : 0),
+    );
+    final overflowCount =
+        widget.expandAll ? 0 : math.max(0, totalEntries - 9);
+    final isTwoColumn = displayCount == 2 || displayCount == 4;
+    final columns = isTwoColumn ? 2 : 3;
+    const spacing = 4.5;
+    final double totalWidth = isTwoColumn
+        ? (effectiveMaxWidth * 0.72)
+            .clamp(math.min(effectiveMaxWidth, 160.0), effectiveMaxWidth)
+            .toDouble()
+        : effectiveMaxWidth;
+    final cellSize = (totalWidth - spacing * (columns - 1)) / columns;
+    final rows = (displayCount / columns).ceil();
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SizedBox(
+        width: totalWidth,
+        child: Column(
+          children: List.generate(rows, (row) {
+            final children = <Widget>[];
+            for (var col = 0; col < columns; col++) {
+              if (col > 0) children.add(const SizedBox(width: spacing));
+              final cellIndex = row * columns + col;
+              if (cellIndex >= displayCount) {
+                children.add(
+                  Expanded(
+                    child: SizedBox(height: cellSize),
+                  ),
+                );
+                continue;
+              }
+              final entry = entries[cellIndex];
+              final showOverflow = overflowCount > 0 && cellIndex == 8;
+              children.add(
+                Expanded(
+                  child: SizedBox(
+                    height: cellSize,
+                    child: entry.video != null
+                        ? _buildVideoCell(
+                            entry.video!,
+                            settings: settings,
+                            overflowCount: showOverflow ? overflowCount : 0,
+                          )
+                        : _buildPicCell(
+                            entry.pic!,
+                            picIndex: entry.picIndex!,
+                            settings: settings,
+                            overflowCount: showOverflow ? overflowCount : 0,
+                          ),
+                  ),
+                ),
+              );
+            }
+            return Padding(
+              padding: EdgeInsets.only(bottom: row == rows - 1 ? 0 : spacing),
+              child: Row(children: children),
+            );
+          }),
+        ),
+      ),
     );
   }
 
   Widget _buildPicCell(
     Pic pic, {
     required int picIndex,
+    required AppSettings settings,
     required int overflowCount,
   }) {
     final badge = _badgeLabel(pic);
@@ -328,7 +343,13 @@ class _PicGridState extends ConsumerState<PicGrid> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _image(pic.url, fit: BoxFit.cover, width: 360, isGif: pic.isGif),
+            _image(
+              pic.url,
+              settings: settings,
+              fit: BoxFit.cover,
+              width: 360,
+              isGif: pic.isGif,
+            ),
             if (badge != null && !showOverflow) _badgeOverlay(badge),
             if (showOverflow) _overflowScrim(overflowCount),
           ],
@@ -339,6 +360,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
 
   Widget _buildVideoCell(
     PicGridVideo video, {
+    required AppSettings settings,
     required int overflowCount,
   }) {
     final showOverflow = overflowCount > 0;
@@ -351,7 +373,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
           fit: StackFit.expand,
           children: [
             if (cover != null && cover.isNotEmpty)
-              _image(cover, fit: BoxFit.cover, width: 360)
+              _image(cover, settings: settings, fit: BoxFit.cover, width: 360)
             else
               const ColoredBox(color: Color(0xFF1E1E22)),
             const DecoratedBox(
@@ -455,11 +477,11 @@ class _PicGridState extends ConsumerState<PicGrid> {
 
   Widget _image(
     String url, {
+    required AppSettings settings,
     BoxFit fit = BoxFit.cover,
     int width = 360,
     bool isGif = false,
   }) {
-    final settings = ref.read(settingsProvider);
     final isWifi = NetworkStatus.instance.isWifi;
     final spec = PicGrid.cachedSpecFor(
       url,
@@ -470,13 +492,18 @@ class _PicGridState extends ConsumerState<PicGrid> {
     );
     final resolvedUrl = spec.url;
     final decodeWidth = spec.cacheWidth;
+    final staticGifWidth = width >= 720 ? 540 : 360;
 
     final pauseGif = isGif && !settings.shouldAutoPlayMedia(isWifi: isWifi);
     final filter = ShareColors.activeImageFilter;
 
     Widget buildNetImage() {
       final img = pauseGif
-          ? _StaticGifFrameImage(url: resolvedUrl, fit: fit)
+          ? _StaticGifFrameImage(
+              url: resolvedUrl,
+              fit: fit,
+              decodeWidth: staticGifWidth,
+            )
           : Image.network(
               resolvedUrl,
               cacheWidth: decodeWidth,
@@ -516,8 +543,13 @@ class _PicGridState extends ConsumerState<PicGrid> {
 class _StaticGifFrameImage extends StatefulWidget {
   final String url;
   final BoxFit fit;
+  final int? decodeWidth;
 
-  const _StaticGifFrameImage({required this.url, required this.fit});
+  const _StaticGifFrameImage({
+    required this.url,
+    required this.fit,
+    this.decodeWidth,
+  });
 
   @override
   State<_StaticGifFrameImage> createState() => _StaticGifFrameImageState();
@@ -538,7 +570,7 @@ class _StaticGifFrameImageState extends State<_StaticGifFrameImage> {
   @override
   void didUpdateWidget(covariant _StaticGifFrameImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.url != oldWidget.url) {
+    if (widget.url != oldWidget.url || widget.decodeWidth != oldWidget.decodeWidth) {
       _disposeStream();
       _firstFrame?.dispose();
       _firstFrame = null;
@@ -564,18 +596,25 @@ class _StaticGifFrameImageState extends State<_StaticGifFrameImage> {
   }
 
   void _resolve() {
-    final provider = NetworkImage(
-      widget.url,
-      headers: const {'Referer': 'https://weibo.com/'},
+    final ImageProvider provider = ResizeImage.resizeIfNeeded(
+      widget.decodeWidth,
+      null,
+      NetworkImage(widget.url, headers: PicGrid.imageHttpHeaders),
     );
     final stream = provider.resolve(const ImageConfiguration());
     _stream = stream;
+    var resolving = true;
     _listener = ImageStreamListener(
       (info, _) {
         final cloned = info.clone();
         _disposeStream();
         if (!mounted) {
           cloned.dispose();
+          return;
+        }
+        if (resolving) {
+          _firstFrame?.dispose();
+          _firstFrame = cloned;
           return;
         }
         setState(() {
@@ -585,10 +624,16 @@ class _StaticGifFrameImageState extends State<_StaticGifFrameImage> {
       },
       onError: (_, _) {
         _disposeStream();
-        if (mounted) setState(() => _failed = true);
+        if (!mounted) return;
+        if (resolving) {
+          _failed = true;
+          return;
+        }
+        setState(() => _failed = true);
       },
     );
     stream.addListener(_listener!);
+    resolving = false;
   }
 
   @override

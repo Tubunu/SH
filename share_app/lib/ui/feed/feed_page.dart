@@ -24,6 +24,7 @@ import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
 import '../search/search_page.dart';
 import '../shell/share_drawer.dart';
+import 'card_shot.dart';
 import 'status_card.dart';
 
 class FeedPage extends ConsumerStatefulWidget {
@@ -42,7 +43,8 @@ class FeedPage extends ConsumerStatefulWidget {
 /// 首页两个固定时间线（其余分组统一走 [WeiboGroup]）。
 enum FeedGroup { follow, hot }
 
-class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver {
+class FeedPageState extends ConsumerState<FeedPage>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final List<Status> _items = [];
   final ScrollController _controller = ScrollController();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -64,21 +66,38 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
   bool _isRestoringScroll = false;
   int _restoreToken = 0;
   Timer? _saveDebounce;
-  final Map<String, GlobalKey> _itemKeys = <String, GlobalKey>{};
   String _lastSavedSig = '';
+  String _lastSavedItemsSig = '';
   bool _toolbarVisible = true;
+  double _toolbarScrollAccum = 0;
+  late final AnimationController _toolbarController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 200),
+    value: 1.0,
+  );
+  late final Animation<Offset> _toolbarSlide = Tween<Offset>(
+    begin: const Offset(0, -1),
+    end: Offset.zero,
+  ).animate(CurvedAnimation(
+    parent: _toolbarController,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  ));
 
   /// 当前分组；`null` = 全部关注。
   WeiboGroup? _group;
   List<WeiboGroup> _groups = const [];
   bool _groupsLoaded = false;
 
-  GlobalKey _keyForStatus(String id) => _itemKeys.putIfAbsent(id, GlobalKey.new);
-
-  void _pruneItemKeys() {
-    if (_itemKeys.length <= _items.length + 16) return;
-    final activeIds = _items.map((e) => e.id).toSet();
-    _itemKeys.removeWhere((id, _) => !activeIds.contains(id));
+  void _setToolbarVisible(bool visible) {
+    if (_toolbarVisible == visible) return;
+    _toolbarVisible = visible;
+    _toolbarScrollAccum = 0;
+    if (visible) {
+      _toolbarController.forward();
+    } else {
+      _toolbarController.reverse();
+    }
   }
 
   RenderBox? _viewportBox() {
@@ -94,8 +113,8 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     if (viewportBox == null) return null;
 
     for (final status in _items) {
-      final ro = _itemKeys[status.id]?.currentContext?.findRenderObject();
-      if (ro is! RenderBox || !ro.attached || !ro.hasSize) continue;
+      final ro = findStatusCardRenderBox(status.id, ancestor: viewportBox);
+      if (ro == null) continue;
       final top = ro.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
       final bottom = top + ro.size.height;
       if (bottom <= 0.5 || top > viewportBox.size.height) continue;
@@ -174,6 +193,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       unawaited(_saveCacheSnapshot());
     }
     WidgetsBinding.instance.removeObserver(this);
+    _toolbarController.dispose();
     _controller.removeListener(_onScroll);
     _controller.dispose();
     super.dispose();
@@ -193,31 +213,34 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
   }
 
   void _onScroll() {
-    if (!mounted || _disposing || _isRestoringScroll) return;
-    if (_controller.hasClients) {
-      _lastKnownOffset = _controller.offset;
-      if (_lastKnownOffset <= 0.5 && _items.isNotEmpty) {
-        _lastKnownAnchorId = _items.first.id;
-        _lastKnownAnchorOffset = 0;
+    if (!mounted || _disposing || _isRestoringScroll || !_controller.hasClients) {
+      return;
+    }
+    final position = _controller.position;
+    _lastKnownOffset = position.pixels;
+    if (_lastKnownOffset <= 0.5 && _items.isNotEmpty) {
+      _lastKnownAnchorId = _items.first.id;
+      _lastKnownAnchorOffset = 0;
+    }
+    // 预读模式 loads the next page earlier so the reader never waits; only read
+    // settingsProvider once scrolled within 900px of the bottom to avoid extra
+    // Riverpod reads on every scroll frame.
+    final remaining = position.maxScrollExtent - position.pixels;
+    if (remaining < 900.0) {
+      final margin = ref.read(settingsProvider).preread ? 900.0 : 200.0;
+      if (remaining < margin) {
+        _loadMore();
       }
-      _saveDebounce?.cancel();
-      _saveDebounce = Timer(const Duration(milliseconds: 350), () {
-        if (mounted && !_disposing && _items.isNotEmpty) {
-          final anchor = _captureAnchor();
-          if (anchor != null) {
-            _lastKnownAnchorId = anchor.statusId;
-            _lastKnownAnchorOffset = anchor.anchorOffset;
-          }
-          unawaited(_saveCacheSnapshot());
-        }
-      });
     }
-    // 预读模式 loads the next page earlier so the reader never waits.
-    final margin = ref.read(settingsProvider).preread ? 900.0 : 200.0;
-    if (_controller.hasClients &&
-        _controller.position.pixels > _controller.position.maxScrollExtent - margin) {
-      _loadMore();
-    }
+  }
+
+  void _scheduleAnchorSave() {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(milliseconds: 180), () {
+      if (mounted && !_disposing && _items.isNotEmpty) {
+        unawaited(_saveCacheAnchorOnly());
+      }
+    });
   }
 
   bool get _loggedIn => ref.read(sessionProvider).isLoggedIn;
@@ -303,6 +326,10 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     await _loadFirst(scrollToTopAfter: true, force: true);
   }
 
+  String _computeItemsSig() => _items.isEmpty
+      ? ''
+      : '$_cachedAccountUid|$_currentGroupKey|${_items.length}|${_items.first.id}|${_items.last.id}|$_maxId|$_page|$_hasMore';
+
   void _applyRestoredSnapshotFields(CachedTimelineSnapshot snap) {
     final filtered = _filter(snap.items);
     _items
@@ -317,7 +344,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     _lastKnownOffset = snap.scrollOffset;
     _lastKnownAnchorId = snap.anchorStatusId;
     _lastKnownAnchorOffset = snap.anchorOffset;
-    _pruneItemKeys();
+    _lastSavedItemsSig = _computeItemsSig();
   }
 
   void _applyRestoredSnapshot(CachedTimelineSnapshot snap) {
@@ -426,8 +453,8 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
         return;
       }
 
-      final anchorRo = _itemKeys[anchorStatusId]?.currentContext?.findRenderObject();
-      if (anchorRo is RenderBox && anchorRo.attached && anchorRo.hasSize) {
+      final anchorRo = findStatusCardRenderBox(anchorStatusId, ancestor: viewportBox);
+      if (anchorRo != null) {
         final cardTop = anchorRo.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
         final desiredTop = -anchorOffset;
         final delta = cardTop - desiredTop;
@@ -453,8 +480,8 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       double minTop = 0;
       double maxBottom = 0;
       for (var i = 0; i < _items.length; i++) {
-        final ro = _itemKeys[_items[i].id]?.currentContext?.findRenderObject();
-        if (ro is! RenderBox || !ro.attached || !ro.hasSize) continue;
+        final ro = findStatusCardRenderBox(_items[i].id, ancestor: viewportBox);
+        if (ro == null) continue;
         final top = ro.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
         final bottom = top + ro.size.height;
         if (minIdx == null) {
@@ -514,14 +541,11 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     WidgetsBinding.instance.addPostFrameCallback((_) => step());
   }
 
-  Future<void> _saveCacheSnapshot({
+  ({double offset, String anchorId, double anchorOffset}) _resolveSaveAnchor({
     double? offsetOverride,
     String? anchorIdOverride,
     double? anchorOffsetOverride,
-  }) async {
-    _saveDebounce?.cancel();
-    if (_items.isEmpty) return;
-    final uid = _cachedAccountUid;
+  }) {
     final offset = offsetOverride ??
         (_controller.hasClients ? _controller.offset : _lastKnownOffset);
     _lastKnownOffset = offset;
@@ -548,11 +572,58 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     }
     _lastKnownAnchorId = anchorId;
     _lastKnownAnchorOffset = anchorOffset;
+    return (offset: offset, anchorId: anchorId, anchorOffset: anchorOffset);
+  }
 
-    final sig =
-        '$uid|$_currentGroupKey|${_items.length}|${_items.first.id}|${_items.last.id}|$_maxId|${offset.toStringAsFixed(1)}|$anchorId|${anchorOffset.toStringAsFixed(1)}';
+  Future<void> _saveCacheAnchorOnly() async {
+    if (_items.isEmpty) return;
+    final uid = _cachedAccountUid;
+    final pos = _resolveSaveAnchor();
+    final itemsSig = _computeItemsSig();
+    final sig = '$itemsSig|${pos.offset.toStringAsFixed(1)}|${pos.anchorId}|${pos.anchorOffset.toStringAsFixed(1)}';
     if (sig == _lastSavedSig) return;
     _lastSavedSig = sig;
+    await FeedCacheStore.instance.saveScrollAnchor(
+      uid,
+      groupKey: _currentGroupKey,
+      scrollOffset: pos.offset,
+      anchorStatusId: pos.anchorId,
+      anchorOffset: pos.anchorOffset,
+    );
+  }
+
+  Future<void> _saveCacheSnapshot({
+    double? offsetOverride,
+    String? anchorIdOverride,
+    double? anchorOffsetOverride,
+    bool forceItems = false,
+  }) async {
+    _saveDebounce?.cancel();
+    if (_items.isEmpty) return;
+    final uid = _cachedAccountUid;
+    final pos = _resolveSaveAnchor(
+      offsetOverride: offsetOverride,
+      anchorIdOverride: anchorIdOverride,
+      anchorOffsetOverride: anchorOffsetOverride,
+    );
+
+    final itemsSig = _computeItemsSig();
+    final sig =
+        '$itemsSig|${pos.offset.toStringAsFixed(1)}|${pos.anchorId}|${pos.anchorOffset.toStringAsFixed(1)}';
+    if (!forceItems && sig == _lastSavedSig) return;
+    _lastSavedSig = sig;
+
+    if (!forceItems && itemsSig == _lastSavedItemsSig) {
+      await FeedCacheStore.instance.saveScrollAnchor(
+        uid,
+        groupKey: _currentGroupKey,
+        scrollOffset: pos.offset,
+        anchorStatusId: pos.anchorId,
+        anchorOffset: pos.anchorOffset,
+      );
+      return;
+    }
+    _lastSavedItemsSig = itemsSig;
 
     await FeedCacheStore.instance.saveSnapshot(
       uid,
@@ -563,9 +634,9 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
         page: _page,
         hasMore: _hasMore,
         usingGuestFeed: _usingGuestFeed,
-        scrollOffset: offset,
-        anchorStatusId: anchorId,
-        anchorOffset: anchorOffset,
+        scrollOffset: pos.offset,
+        anchorStatusId: pos.anchorId,
+        anchorOffset: pos.anchorOffset,
       ),
     );
     await FeedCacheStore.instance.saveLastGroup(
@@ -666,6 +737,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
   Future<void> _reload() async {
     _cancelRestore();
+    _setToolbarVisible(true);
     setState(() {
       _items.clear();
       _maxId = null;
@@ -674,7 +746,6 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
       _lastKnownAnchorId = '';
       _lastKnownAnchorOffset = 0;
     });
-    _pruneItemKeys();
     await _loadFirst(scrollToTopAfter: true);
   }
 
@@ -682,6 +753,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
   Future<void> scrollToTopAndRefresh() async {
     _cancelRestore();
+    _setToolbarVisible(true);
     if (_controller.hasClients && _controller.offset > 0) {
       _rememberedTopToggleOffset = _controller.offset;
       unawaited(_controller.animateTo(
@@ -695,6 +767,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
   void scrollToTop() {
     _cancelRestore();
+    _setToolbarVisible(true);
     if (!_controller.hasClients) return;
     if (_controller.offset > 40) {
       _rememberedTopToggleOffset = _controller.offset;
@@ -706,6 +779,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
   void toggleTopOrLastPosition() {
     if (!_controller.hasClients) return;
     if (_controller.offset > 40) {
+      _setToolbarVisible(true);
       _rememberedTopToggleOffset = _controller.offset;
       _controller.animateTo(0,
           duration: const Duration(milliseconds: 260), curve: Curves.easeOut);
@@ -783,7 +857,6 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
           _lastKnownAnchorOffset = 0;
         }
       });
-      _pruneItemKeys();
       if (scrollToTopAfter && _controller.hasClients && _controller.offset > 0) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _controller.hasClients) {
@@ -797,7 +870,10 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
           ShareFeedback.soundNewFeed,
         );
       }
-      unawaited(_saveCacheSnapshot(offsetOverride: scrollToTopAfter ? 0.0 : null));
+      unawaited(_saveCacheSnapshot(
+        offsetOverride: scrollToTopAfter ? 0.0 : null,
+        forceItems: true,
+      ));
     } catch (e) {
       if (!mounted) return;
       final msg = _humanize(e);
@@ -903,8 +979,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
   void _removeStatus(String id) {
     setState(() => _items.removeWhere((e) => e.id == id));
-    _itemKeys.remove(id);
-    unawaited(_saveCacheSnapshot());
+    unawaited(_saveCacheSnapshot(forceItems: true));
   }
 
   void _toast(String message) {
@@ -935,14 +1010,16 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           _cancelRestore();
+          _setToolbarVisible(true);
           _items.clear();
-          _itemKeys.clear();
           _maxId = null;
           _group = null;
           _forcedGroup = null;
           _lastKnownOffset = 0;
           _lastKnownAnchorId = '';
           _lastKnownAnchorOffset = 0;
+          _lastSavedItemsSig = '';
+          _lastSavedSig = '';
           _loadGroups();
           _restoreOrLoadFirst();
         });
@@ -950,56 +1027,84 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     });
     final settings = ref.watch(settingsProvider);
     final fromLeft = settings.showDrawerFromLeft;
-    final showAppBar = settings.toolbarFixOnScroll || _toolbarVisible;
+    if (settings.toolbarFixOnScroll &&
+        (!_toolbarVisible || _toolbarController.value < 1.0)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _setToolbarVisible(true);
+      });
+    }
     final drawer = widget.onOpenDrawer == null
         ? ShareDrawer(onSelectTab: widget.onSelectTab ?? (_) {})
         : null;
     final topPad = MediaQuery.paddingOf(context).top;
+    final toolbar = AppBar(
+      primary: false,
+      toolbarHeight: 52,
+      automaticallyImplyLeading: false,
+      leadingWidth: 50,
+      leading: _avatarButton(),
+      titleSpacing: 0,
+      title: _groupSelector(),
+      shape: Border(
+        bottom: BorderSide(
+          color: ShareColors.divider.withValues(alpha: 0.7),
+          width: 0.5,
+        ),
+      ),
+      actions: [
+        IconButton(
+          icon: const Icon(Icons.edit_outlined, size: 22),
+          tooltip: '发微博',
+          onPressed: () => openComposer(context),
+        ),
+        IconButton(
+          icon: const Icon(Icons.search, size: 22),
+          tooltip: '搜索',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const SearchPage()),
+          ),
+        ),
+        const SizedBox(width: 4),
+      ],
+    );
+
     return Scaffold(
       key: _scaffoldKey,
       drawer: fromLeft ? drawer : null,
       endDrawer: fromLeft ? null : drawer,
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(showAppBar ? 52 : 0),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          height: showAppBar ? (52 + topPad) : topPad,
-          color: ShareColors.toolbarBg,
-          clipBehavior: Clip.hardEdge,
-          child: showAppBar
-              ? AppBar(
-                  automaticallyImplyLeading: false,
-                  leadingWidth: 50,
-                  leading: _avatarButton(),
-                  titleSpacing: 0,
-                  title: _groupSelector(),
-                  shape: Border(
-                    bottom: BorderSide(
-                      color: ShareColors.divider.withValues(alpha: 0.7),
-                      width: 0.5,
-                    ),
-                  ),
-                  actions: [
-                    IconButton(
-                      icon: const Icon(Icons.edit_outlined, size: 22),
-                      tooltip: '发微博',
-                      onPressed: () => openComposer(context),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.search, size: 22),
-                      tooltip: '搜索',
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const SearchPage()),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                )
-              : const SizedBox.shrink(),
-        ),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            top: topPad,
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              child: _buildBody(),
+            ),
+          ),
+          if (!ShareColors.isTransparent && topPad > 0)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: topPad,
+              child: ColoredBox(color: ShareColors.toolbarBg),
+            ),
+          Positioned(
+            top: topPad,
+            left: 0,
+            right: 0,
+            height: 52,
+            child: ClipRect(
+              child: _AnimatedToolbarHost(
+                controller: _toolbarController,
+                slide: _toolbarSlide,
+                child: toolbar,
+              ),
+            ),
+          ),
+        ],
       ),
-      body: _buildBody(),
     );
   }
 
@@ -1028,6 +1133,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
                     )
                   : Image.network(
                       avatar,
+                      cacheWidth: 96,
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => ColoredBox(
                         color: ShareColors.placeholder,
@@ -1153,54 +1259,63 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
   Widget _buildBody() {
     if (_loading && _items.isEmpty) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+      return const Padding(
+        padding: EdgeInsets.only(top: 52),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
     }
     if (_error != null && _items.isEmpty) {
-      return _ErrorView(
-        message: _error!,
-        onRetry: _loadFirst,
-        onRelogin: _isAuthFailureMessage(_error!)
-            ? () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const LoginPage()),
-                )
-            : null,
+      return Padding(
+        padding: const EdgeInsets.only(top: 52),
+        child: _ErrorView(
+          message: _error!,
+          onRetry: _loadFirst,
+          onRelogin: _isAuthFailureMessage(_error!)
+              ? () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const LoginPage()),
+                  )
+              : null,
+        ),
       );
     }
     if (_items.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.dynamic_feed_outlined, size: 42, color: ShareColors.textHint),
-              const SizedBox(height: 12),
-              Text(
-                '当前关注时间线暂无动态',
-                style: TextStyle(fontSize: 14, color: ShareColors.textPrimary),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '如果你刚关注了博主或刚登录，可刷新重试或先浏览热门微博',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: ShareColors.textSecondary),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  OutlinedButton(onPressed: _loadFirst, child: const Text('刷新')),
-                  const SizedBox(width: 10),
-                  FilledButton(
-                    onPressed: () {
-                      setState(() => _group = null);
-                      switchGroup(FeedGroup.hot);
-                    },
-                    child: const Text('浏览热门微博'),
-                  ),
-                ],
-              ),
-            ],
+      return Padding(
+        padding: const EdgeInsets.only(top: 52),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.dynamic_feed_outlined, size: 42, color: ShareColors.textHint),
+                const SizedBox(height: 12),
+                Text(
+                  '当前关注时间线暂无动态',
+                  style: TextStyle(fontSize: 14, color: ShareColors.textPrimary),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '如果你刚关注了博主或刚登录，可刷新重试或先浏览热门微博',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12.5, color: ShareColors.textSecondary),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OutlinedButton(onPressed: _loadFirst, child: const Text('刷新')),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      onPressed: () {
+                        setState(() => _group = null);
+                        switchGroup(FeedGroup.hot);
+                      },
+                      child: const Text('浏览热门微博'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -1212,9 +1327,9 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     final navPad = 48 + MediaQuery.paddingOf(context).bottom;
     final list = ListView.separated(
       controller: _controller,
-      scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(500),
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.only(bottom: navPad + (cardStyle ? 28 : 20)),
+      padding: EdgeInsets.only(top: 52, bottom: navPad + (cardStyle ? 28 : 20)),
       itemCount: _items.length + 1,
       separatorBuilder: (_, index) {
         if (index == _items.length - 1) return const SizedBox.shrink();
@@ -1225,7 +1340,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
         if (index == _items.length) return _footer();
         final status = _items[index];
         return StatusCard(
-          key: _keyForStatus(status.id),
+          key: ValueKey<String>(status.id),
           status: status,
           onTap: () => _openDetail(status),
           onComment: () => _openDetail(status),
@@ -1247,6 +1362,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
 
     final scrollableChild = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
+        if (notification.depth != 0) return false;
         final s = ref.read(settingsProvider);
         if (notification is ScrollStartNotification &&
             _isRestoringScroll &&
@@ -1261,21 +1377,31 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
             ScrollIdleController.instance.markIdle();
           }
         }
+        if (notification is ScrollEndNotification &&
+            notification.metrics.axis == Axis.vertical &&
+            !_isRestoringScroll &&
+            _items.isNotEmpty) {
+          _scheduleAnchorSave();
+        }
         if (!s.toolbarFixOnScroll && notification.metrics.axis == Axis.vertical) {
           if (notification is ScrollUpdateNotification) {
             if (notification.metrics.pixels <= 8 && !_toolbarVisible) {
-              setState(() => _toolbarVisible = true);
+              _setToolbarVisible(true);
             } else {
               final d = notification.scrollDelta ?? 0;
-              if (d > 8 && _toolbarVisible) {
-                setState(() => _toolbarVisible = false);
-              } else if (d < -8 && !_toolbarVisible) {
-                setState(() => _toolbarVisible = true);
+              if (d != 0 && (d > 0) != (_toolbarScrollAccum > 0)) {
+                _toolbarScrollAccum = 0;
+              }
+              _toolbarScrollAccum += d;
+              if (_toolbarScrollAccum > 18.0 && _toolbarVisible) {
+                _setToolbarVisible(false);
+              } else if (_toolbarScrollAccum < -18.0 && !_toolbarVisible) {
+                _setToolbarVisible(true);
               }
             }
           }
         } else if (s.toolbarFixOnScroll && !_toolbarVisible) {
-          setState(() => _toolbarVisible = true);
+          _setToolbarVisible(true);
         }
         return false;
       },
@@ -1292,6 +1418,7 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     );
 
     return RefreshIndicator(
+      edgeOffset: 52,
       color: ShareColors.accent,
       onRefresh: () => _loadFirst(scrollToTopAfter: true),
       child: scrollableChild,
@@ -1418,6 +1545,77 @@ class _ErrorView extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Hosts the feed AppBar in a GPU [SlideTransition] layer so hiding/showing it
+/// on scroll never shifts [ListView] geometry or rebuilds cards.
+class _AnimatedToolbarHost extends StatefulWidget {
+  final AnimationController controller;
+  final Animation<Offset> slide;
+  final Widget child;
+
+  const _AnimatedToolbarHost({
+    required this.controller,
+    required this.slide,
+    required this.child,
+  });
+
+  @override
+  State<_AnimatedToolbarHost> createState() => _AnimatedToolbarHostState();
+}
+
+class _AnimatedToolbarHostState extends State<_AnimatedToolbarHost> {
+  late bool _dismissed = widget.controller.isDismissed;
+  late bool _ignoring = widget.controller.isDismissed ||
+      widget.controller.status == AnimationStatus.reverse;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addStatusListener(_onStatus);
+  }
+
+  @override
+  void didUpdateWidget(_AnimatedToolbarHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeStatusListener(_onStatus);
+      widget.controller.addStatusListener(_onStatus);
+    }
+    _dismissed = widget.controller.isDismissed;
+    _ignoring = widget.controller.isDismissed ||
+        widget.controller.status == AnimationStatus.reverse;
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeStatusListener(_onStatus);
+    super.dispose();
+  }
+
+  void _onStatus(AnimationStatus _) {
+    final nextDismissed = widget.controller.isDismissed;
+    final nextIgnoring = widget.controller.isDismissed ||
+        widget.controller.status == AnimationStatus.reverse;
+    if (nextDismissed != _dismissed || nextIgnoring != _ignoring) {
+      setState(() {
+        _dismissed = nextDismissed;
+        _ignoring = nextIgnoring;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_dismissed) return const SizedBox.shrink();
+    return IgnorePointer(
+      ignoring: _ignoring,
+      child: SlideTransition(
+        position: widget.slide,
+        child: RepaintBoundary(child: widget.child),
       ),
     );
   }

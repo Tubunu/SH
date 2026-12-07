@@ -39,22 +39,61 @@ class WeiboRichText extends StatefulWidget {
 
 class _WeiboRichTextState extends State<WeiboRichText> {
   final List<TapGestureRecognizer> _recognizers = <TapGestureRecognizer>[];
+  List<InlineSpan>? _cachedSpans;
+  bool _listeningEmotions = false;
+  int _builtEmoticonVersion = -1;
+
+  bool get _mightNeedEmotions =>
+      widget.html.contains('[') || widget.html.contains('<img');
+
+  void _syncEmotionListener() {
+    final shouldListen = _mightNeedEmotions;
+    if (shouldListen == _listeningEmotions) return;
+    _listeningEmotions = shouldListen;
+    if (shouldListen) {
+      EmoticonRegistry.instance.version.addListener(_onEmotionsUpdated);
+    } else {
+      EmoticonRegistry.instance.version.removeListener(_onEmotionsUpdated);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    EmoticonRegistry.instance.version.addListener(_onEmotionsUpdated);
+    _syncEmotionListener();
+  }
+
+  @override
+  void didUpdateWidget(covariant WeiboRichText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.html != widget.html) {
+      _syncEmotionListener();
+    }
+    if (oldWidget.html != widget.html ||
+        oldWidget.fontSize != widget.fontSize ||
+        oldWidget.color != widget.color ||
+        oldWidget.linkColor != widget.linkColor ||
+        oldWidget.fontWeight != widget.fontWeight ||
+        oldWidget.height != widget.height ||
+        (oldWidget.onTapSegment == null) != (widget.onTapSegment == null)) {
+      _cachedSpans = null;
+    }
   }
 
   @override
   void dispose() {
-    EmoticonRegistry.instance.version.removeListener(_onEmotionsUpdated);
+    if (_listeningEmotions) {
+      EmoticonRegistry.instance.version.removeListener(_onEmotionsUpdated);
+    }
     _disposeRecognizers();
     super.dispose();
   }
 
   void _onEmotionsUpdated() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      _cachedSpans = null;
+    });
   }
 
   void _disposeRecognizers() {
@@ -64,11 +103,17 @@ class _WeiboRichTextState extends State<WeiboRichText> {
     _recognizers.clear();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  List<InlineSpan> _buildSpans() {
+    final version = EmoticonRegistry.instance.version.value;
+    final cached = _cachedSpans;
+    if (cached != null && _builtEmoticonVersion == version) {
+      return cached;
+    }
+    _builtEmoticonVersion = version;
     _disposeRecognizers();
     final segments = RichTextParser.parse(widget.html);
     final emojiSize = widget.fontSize * 1.24;
+    final onlineCacheWidth = (emojiSize * 3).round();
 
     final spans = <InlineSpan>[];
     for (final seg in segments) {
@@ -103,6 +148,7 @@ class _WeiboRichTextState extends State<WeiboRichText> {
               padding: const EdgeInsets.symmetric(horizontal: 1),
               child: Image.network(
                 onlineUrl,
+                cacheWidth: onlineCacheWidth,
                 width: emojiSize,
                 height: emojiSize,
                 fit: BoxFit.contain,
@@ -140,7 +186,13 @@ class _WeiboRichTextState extends State<WeiboRichText> {
         recognizer: recognizer,
       ));
     }
+    _cachedSpans = spans;
+    return spans;
+  }
 
+  @override
+  Widget build(BuildContext context) {
+    final spans = _buildSpans();
     return Text.rich(
       TextSpan(children: spans),
       maxLines: widget.maxLines,

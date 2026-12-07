@@ -159,6 +159,43 @@ class PreloadedFeedCache {
   const PreloadedFeedCache({this.lastGroup, this.snapshot});
 }
 
+class _CachedScrollAnchor {
+  final double scrollOffset;
+  final String anchorStatusId;
+  final double anchorOffset;
+  final int savedAtMs;
+
+  const _CachedScrollAnchor({
+    required this.scrollOffset,
+    required this.anchorStatusId,
+    required this.anchorOffset,
+    required this.savedAtMs,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'scrollOffset': scrollOffset,
+        'anchorStatusId': anchorStatusId,
+        'anchorOffset': anchorOffset,
+        'savedAtMs': savedAtMs,
+      };
+
+  static _CachedScrollAnchor? tryParse(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final map = jsonDecode(raw);
+      if (map is! Map) return null;
+      return _CachedScrollAnchor(
+        scrollOffset: jsonDouble(map['scrollOffset']),
+        anchorStatusId: '${map['anchorStatusId'] ?? ''}',
+        anchorOffset: jsonDouble(map['anchorOffset']),
+        savedAtMs: jsonInt(map['savedAtMs']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 /// Persists feed items and exact scroll offset per account and group so killing
 /// the app and reopening resumes seamlessly where the user stopped reading
 /// (Share's `start_refresh_status == false` behavior).
@@ -168,6 +205,7 @@ class FeedCacheStore {
   static final FeedCacheStore instance = FeedCacheStore._();
 
   static const _kvPrefix = 'share_feed_cache_v2_';
+  static const _anchorPrefix = 'share_feed_anchor_v2_';
   static const _groupSelPrefix = 'share_feed_group_v2_';
 
   final Map<String, PreloadedFeedCache> _preloadedByUid = {};
@@ -177,7 +215,34 @@ class FeedCacheStore {
   String _snapshotKey(String uid, String groupKey) =>
       '$_kvPrefix${_scopeUid(uid)}_${groupKey.isEmpty ? 'all' : groupKey}';
 
+  String _anchorKey(String uid, String groupKey) =>
+      '$_anchorPrefix${_scopeUid(uid)}_${groupKey.isEmpty ? 'all' : groupKey}';
+
   String _groupKey(String uid) => '$_groupSelPrefix${_scopeUid(uid)}';
+
+  CachedTimelineSnapshot? _mergeAnchor(
+    CachedTimelineSnapshot? snap,
+    _CachedScrollAnchor? anchor,
+  ) {
+    if (snap == null || anchor == null) return snap;
+    if (anchor.savedAtMs < snap.savedAtMs) return snap;
+    if (anchor.anchorStatusId.isNotEmpty &&
+        !snap.items.any((s) => s.id == anchor.anchorStatusId)) {
+      return snap;
+    }
+    return CachedTimelineSnapshot(
+      groupKey: snap.groupKey,
+      items: snap.items,
+      maxId: snap.maxId,
+      page: snap.page,
+      hasMore: snap.hasMore,
+      usingGuestFeed: snap.usingGuestFeed,
+      scrollOffset: anchor.scrollOffset < 0 ? 0 : anchor.scrollOffset,
+      anchorStatusId: anchor.anchorStatusId,
+      anchorOffset: anchor.anchorOffset,
+      savedAtMs: anchor.savedAtMs,
+    );
+  }
 
   /// Pre-parses the saved feed cache from the already-loaded [SharedPreferences]
   /// instance so `FeedPage` can render statuses on its very first frame without
@@ -192,8 +257,13 @@ class FeedCacheStore {
           ? null
           : CachedGroupSelection.tryParse(prefs.getString(_groupKey(uid)));
       final groupKey = lastGroup?.groupKey ?? 'all';
-      final snapshot =
-          CachedTimelineSnapshot.tryParse(prefs.getString(_snapshotKey(uid, groupKey)));
+      final rawSnap = CachedTimelineSnapshot.tryParse(
+        prefs.getString(_snapshotKey(uid, groupKey)),
+      );
+      final anchor = _CachedScrollAnchor.tryParse(
+        prefs.getString(_anchorKey(uid, groupKey)),
+      );
+      final snapshot = _mergeAnchor(rawSnap, anchor);
       if (lastGroup != null || snapshot != null) {
         _preloadedByUid[_scopeUid(uid)] = PreloadedFeedCache(
           lastGroup: lastGroup,
@@ -237,8 +307,35 @@ class FeedCacheStore {
     String uid, {
     String groupKey = 'all',
   }) async {
-    final raw = await _readRaw(_snapshotKey(uid, groupKey));
-    return CachedTimelineSnapshot.tryParse(raw);
+    final results = await Future.wait<String?>([
+      _readRaw(_snapshotKey(uid, groupKey)),
+      _readRaw(_anchorKey(uid, groupKey)),
+    ]);
+    final snap = CachedTimelineSnapshot.tryParse(results[0]);
+    final anchor = _CachedScrollAnchor.tryParse(results[1]);
+    return _mergeAnchor(snap, anchor);
+  }
+
+  /// Lightweight ~100-byte scroll position save that avoids re-serializing up
+  /// to 240 full [Status] objects on every scroll pause.
+  Future<void> saveScrollAnchor(
+    String uid, {
+    String groupKey = 'all',
+    required double scrollOffset,
+    String anchorStatusId = '',
+    double anchorOffset = 0,
+    int? savedAtMs,
+  }) async {
+    final anchor = _CachedScrollAnchor(
+      scrollOffset: scrollOffset < 0 ? 0 : scrollOffset,
+      anchorStatusId: anchorStatusId,
+      anchorOffset: anchorOffset,
+      savedAtMs: savedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+    );
+    await _writeRaw(
+      _anchorKey(uid, groupKey),
+      jsonEncode(anchor.toJson()),
+    );
   }
 
   Future<void> saveSnapshot(
@@ -246,6 +343,9 @@ class FeedCacheStore {
     CachedTimelineSnapshot snapshot,
   ) async {
     if (snapshot.items.isEmpty) return;
+    final savedAt = snapshot.savedAtMs > 0
+        ? snapshot.savedAtMs
+        : DateTime.now().millisecondsSinceEpoch;
     final trimmed = CachedTimelineSnapshot(
       groupKey: snapshot.groupKey,
       items: snapshot.items,
@@ -256,14 +356,18 @@ class FeedCacheStore {
       scrollOffset: snapshot.scrollOffset < 0 ? 0 : snapshot.scrollOffset,
       anchorStatusId: snapshot.anchorStatusId,
       anchorOffset: snapshot.anchorOffset,
-      savedAtMs: snapshot.savedAtMs > 0
-          ? snapshot.savedAtMs
-          : DateTime.now().millisecondsSinceEpoch,
+      savedAtMs: savedAt,
     ).trimmedForCache();
-    await _writeRaw(
-      _snapshotKey(uid, trimmed.groupKey),
-      jsonEncode(trimmed.toJson()),
+    final anchor = _CachedScrollAnchor(
+      scrollOffset: trimmed.scrollOffset,
+      anchorStatusId: trimmed.anchorStatusId,
+      anchorOffset: trimmed.anchorOffset,
+      savedAtMs: savedAt,
     );
+    await Future.wait<void>([
+      _writeRaw(_snapshotKey(uid, trimmed.groupKey), jsonEncode(trimmed.toJson())),
+      _writeRaw(_anchorKey(uid, trimmed.groupKey), jsonEncode(anchor.toJson())),
+    ]);
   }
 
   Future<CachedGroupSelection?> loadLastGroup(String uid) async {

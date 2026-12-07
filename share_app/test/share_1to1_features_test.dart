@@ -4299,4 +4299,113 @@ void main() {
     expect(resolved.candidates, contains(freshUrl));
     expect(resolved.candidates.first, freshUrl);
   });
+
+  test('FeedCacheStore.saveScrollAnchor merges updated anchor without overwriting items',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final items = List.generate(
+      10,
+      (i) => Status(
+        id: 'anchor_test_$i',
+        mblogid: 'MA$i',
+        createdAt: '',
+        textHtml: '内容 $i',
+        textRaw: '内容 $i',
+        source: 'Share',
+        user: User(id: 'u$i', name: '用户$i', avatar: ''),
+      ),
+    );
+    await FeedCacheStore.instance.saveSnapshot(
+      'uid_anchor',
+      CachedTimelineSnapshot(
+        groupKey: 'all',
+        items: items,
+        scrollOffset: 0,
+        savedAtMs: 1000,
+      ),
+    );
+    await FeedCacheStore.instance.saveScrollAnchor(
+      'uid_anchor',
+      groupKey: 'all',
+      scrollOffset: 420.5,
+      anchorStatusId: 'anchor_test_3',
+      anchorOffset: 12.5,
+      savedAtMs: 2000,
+    );
+    final loaded =
+        await FeedCacheStore.instance.loadSnapshot('uid_anchor', groupKey: 'all');
+    expect(loaded, isNotNull);
+    expect(loaded!.items.length, 10);
+    expect(loaded.scrollOffset, closeTo(420.5, 0.01));
+    expect(loaded.anchorStatusId, 'anchor_test_3');
+    expect(loaded.anchorOffset, closeTo(12.5, 0.01));
+  });
+
+  testWidgets('FeedPage toolbar hide/show on scroll preserves ListView viewport top and size',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final fakeItems = List.generate(
+      24,
+      (i) => Status(
+        id: '${880000 - i}',
+        mblogid: 'T${880000 - i}',
+        createdAt: '',
+        textHtml: '第 $i 条时间线测试内容 用于测试滑动时顶栏显隐不会导致视口跳变\n第二行撑开卡片高度',
+        textRaw: '第 $i 条时间线测试内容',
+        source: 'Share',
+        user: User(id: 'u$i', name: '博主$i', avatar: ''),
+      ),
+    );
+    await tester.runAsync(() async {
+      await FeedCacheStore.instance.saveSnapshot(
+        'guest',
+        CachedTimelineSnapshot(
+          groupKey: 'all',
+          items: fakeItems,
+          page: 1,
+          hasMore: false,
+          scrollOffset: 0,
+        ),
+      );
+    });
+
+    const settingsAutoHide = AppSettings(
+      themeKey: 'elegant_purple',
+      prefs: {'start_refresh_status': false, 'toolbar_fix_on_scroll': false},
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith((_) => SettingsNotifier(settingsAutoHide)),
+        ],
+        child: const MaterialApp(home: FeedPage()),
+      ),
+    );
+    await tester.pump();
+    for (var step = 0; step < 3; step++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+
+    final listFinder = find.byType(ListView).first;
+    final beforeBox = tester.renderObject<RenderBox>(listFinder);
+    final beforeTop = beforeBox.localToGlobal(Offset.zero).dy;
+    final beforeHeight = beforeBox.size.height;
+
+    await tester.drag(listFinder, const Offset(0, -260));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    final afterDownBox = tester.renderObject<RenderBox>(listFinder);
+    expect(afterDownBox.localToGlobal(Offset.zero).dy, beforeTop);
+    expect(afterDownBox.size.height, beforeHeight);
+
+    await tester.drag(listFinder, const Offset(0, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    final afterUpBox = tester.renderObject<RenderBox>(listFinder);
+    expect(afterUpBox.localToGlobal(Offset.zero).dy, beforeTop);
+    expect(afterUpBox.size.height, beforeHeight);
+  });
 }

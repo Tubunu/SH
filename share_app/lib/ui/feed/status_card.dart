@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/feedback.dart';
 import '../../core/models.dart';
+import '../../core/scroll_idle_controller.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/segment_actions.dart';
@@ -245,25 +246,13 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                     ),
                     width: 0.5,
                   ),
-                  boxShadow: ShareColors.isDark || ShareColors.isTransparent
-                      ? null
-                      : [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.024),
-                            blurRadius: 4,
-                            offset: const Offset(0, 1),
-                          ),
-                        ],
                 )
               : null,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(card ? 6 : 0),
-            child: Column(
-              children: [
-                if (card) content else ColoredBox(color: ShareColors.cardBg, child: content),
-                if (settings.cardDivider || !card) const _CardDivider(),
-              ],
-            ),
+          child: Column(
+            children: [
+              if (card) content else ColoredBox(color: ShareColors.cardBg, child: content),
+              if (settings.cardDivider || !card) const _CardDivider(),
+            ],
           ),
         ),
       ),
@@ -463,17 +452,11 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     final fs = settings.fontSize;
     final showExpandHint = !widget.fullText && status.isLongText;
     final effectiveRetweeted = status.resolvedRetweeted;
+    final gridWidth = math.max(120.0, fallbackWidth);
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final contentWidth = constraints.hasBoundedWidth
-            ? constraints.maxWidth
-            : fallbackWidth;
-        final gridWidth = math.max(120.0, contentWidth);
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
         WeiboRichText(
           html: status.textHtml,
           fontSize: fs,
@@ -569,8 +552,6 @@ class _StatusCardState extends ConsumerState<StatusCard> {
         ],
       ],
     );
-      },
-    );
   }
 
   Widget _hotCommentPreviewBox(
@@ -643,9 +624,32 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     );
   }
 
-  Widget _videoCover(double width, {String? coverOverride, int durationOverride = -1}) {
+  Widget _videoCover(
+    double width, {
+    required AppSettings settings,
+    String? coverOverride,
+    int durationOverride = -1,
+  }) {
     final coverUrl = coverOverride ?? status.videoCover;
     final dur = durationOverride >= 0 ? durationOverride : status.videoDuration;
+    Widget buildCover() {
+      if (coverUrl == null || coverUrl.isEmpty) {
+        return const ColoredBox(color: Color(0xFF1E1E22));
+      }
+      return Image.network(
+        coverUrl,
+        cacheWidth: 720,
+        headers: PicGrid.imageHttpHeaders,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) return child;
+          return ColoredBox(color: ShareColors.placeholder, child: child);
+        },
+        errorBuilder: (_, _, _) => ColoredBox(color: ShareColors.placeholder),
+      );
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: Stack(
@@ -653,15 +657,14 @@ class _StatusCardState extends ConsumerState<StatusCard> {
         children: [
           AspectRatio(
             aspectRatio: 16 / 9,
-            child: (coverUrl != null && coverUrl.isNotEmpty)
-                ? Image.network(
-                    coverUrl,
-                    cacheWidth: 720,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    errorBuilder: (_, _, _) => ColoredBox(color: ShareColors.placeholder),
+            child: settings.scrollIdleLoadPhoto
+                ? ValueListenableBuilder<bool>(
+                    valueListenable: ScrollIdleController.instance.scrolling,
+                    builder: (context, scrolling, _) => scrolling
+                        ? ColoredBox(color: ShareColors.placeholder)
+                        : buildCover(),
                   )
-                : const ColoredBox(color: Color(0xFF1E1E22)),
+                : buildCover(),
           ),
           Container(
             width: 44,
@@ -781,6 +784,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           onTap: videoTapHandler,
           child: _videoCover(
             maxWidth,
+            settings: settings,
             coverOverride: target.videoCover ?? '',
             durationOverride: target.videoDuration,
           ),
@@ -1050,24 +1054,30 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final image = ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: Container(
-        width: size,
-        height: size,
-        color: ShareColors.placeholder,
-        child: url.isEmpty
-            ? const Icon(Icons.person, color: Colors.white, size: 22)
-            : Image.network(
-                url,
-                cacheWidth: 120,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) =>
-                    Icon(Icons.person, color: ShareColors.textHint, size: 22),
-              ),
-      ),
-    );
+    final child = url.isEmpty
+        ? ColoredBox(
+            color: ShareColors.placeholder,
+            child: const Icon(Icons.person, color: Colors.white, size: 22),
+          )
+        : Image.network(
+            url,
+            cacheWidth: 120,
+            headers: PicGrid.imageHttpHeaders,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            frameBuilder: (context, img, frame, wasSynchronouslyLoaded) {
+              if (wasSynchronouslyLoaded || frame != null) return img;
+              return ColoredBox(color: ShareColors.placeholder, child: img);
+            },
+            errorBuilder: (_, _, _) => ColoredBox(
+              color: ShareColors.placeholder,
+              child: Icon(Icons.person, color: ShareColors.textHint, size: 22),
+            ),
+          );
+    final sized = SizedBox(width: size, height: size, child: child);
+    final image = radius >= size / 2
+        ? ClipOval(child: sized)
+        : ClipRRect(borderRadius: BorderRadius.circular(radius), child: sized);
 
     // 显示头像框: a hairline ring around the avatar, as the original draws it.
     if (!ring) return image;
