@@ -108,7 +108,7 @@ class ShareSwipeBackPageTransitionsBuilder extends PageTransitionsBuilder {
         TargetPlatform.iOS ||
         TargetPlatform.macOS =>
           const CupertinoPageTransitionsBuilder(),
-        TargetPlatform.android => const PredictiveBackPageTransitionsBuilder(),
+        TargetPlatform.android => const FadeForwardsPageTransitionsBuilder(),
         TargetPlatform.fuchsia ||
         TargetPlatform.linux ||
         TargetPlatform.windows =>

@@ -30,6 +30,7 @@ import 'package:share_app/ui/common/long_image_page.dart';
 import 'package:share_app/ui/common/segment_actions.dart';
 import 'package:share_app/ui/common/share_actions.dart';
 import 'package:share_app/ui/common/status_action_sheet.dart';
+import 'package:share_app/ui/common/swipe_back_wrapper.dart';
 import 'package:share_app/ui/common/text_boom_dialog.dart';
 import 'package:share_app/ui/compose/compose_page.dart';
 import 'package:share_app/ui/detail/comment_floor_page.dart';
@@ -4407,5 +4408,43 @@ void main() {
     final afterUpBox = tester.renderObject<RenderBox>(listFinder);
     expect(afterUpBox.localToGlobal(Offset.zero).dy, beforeTop);
     expect(afterUpBox.size.height, beforeHeight);
+  });
+
+  testWidgets('Android ShareTheme page transitions disable predictive-back shrink',
+      (tester) async {
+    final theme = ShareTheme.build(ShareThemePreset.all.first);
+    final androidBuilder =
+        theme.pageTransitionsTheme.builders[TargetPlatform.android];
+    expect(androidBuilder, isA<ShareSwipeBackPageTransitionsBuilder>());
+    expect(androidBuilder, isNot(isA<PredictiveBackPageTransitionsBuilder>()));
+
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navKey,
+        theme: theme.copyWith(platform: TargetPlatform.android),
+        home: const Scaffold(body: Text('home')),
+      ),
+    );
+
+    const detailKey = Key('detail_page_body');
+    final route = MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(key: detailKey, body: Text('detail')),
+    );
+    navKey.currentState!.push(route);
+    await tester.pumpAndSettle();
+
+    final fullSize = tester.getSize(find.byKey(detailKey));
+    final beforeCenter = tester.getCenter(find.byKey(detailKey));
+    route.handleStartBackGesture(progress: 1.0);
+    route.handleUpdateBackGestureProgress(progress: 0.45);
+    await tester.pump();
+
+    expect(tester.getSize(find.byKey(detailKey)), fullSize);
+    expect(tester.getCenter(find.byKey(detailKey)).dy, beforeCenter.dy);
+    expect(find.byType(ClipRRect), findsNothing);
+
+    route.handleCancelBackGesture();
+    await tester.pumpAndSettle();
   });
 }
