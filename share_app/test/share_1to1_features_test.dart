@@ -388,35 +388,35 @@ void main() {
     await tester.pump();
 
     // Switch to Message tab ('消息').
-    expect(find.byType(BottomAppBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
     await tester.tap(find.byTooltip('消息'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.byType(BottomAppBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
 
     // Scroll upward (finger moves up -> content scrolls down) to hide the bottom navigation bar smoothly.
-    final startTopY = tester.getTopLeft(find.byType(BottomAppBar)).dy;
+    final startTopY = tester.getTopLeft(find.byKey(const ValueKey('main_bottom_bar'))).dy;
     final messageList = find.byType(ListView).last;
     await tester.drag(messageList, const Offset(0, -180));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     // Mid-animation: BottomAppBar slides downward on the GPU SlideTransition layer without relayouting Feed/Scaffold.
-    expect(find.byType(BottomAppBar), findsOneWidget);
-    final midTopY = tester.getTopLeft(find.byType(BottomAppBar)).dy;
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
+    final midTopY = tester.getTopLeft(find.byKey(const ValueKey('main_bottom_bar'))).dy;
     expect(midTopY, greaterThan(startTopY));
     expect(midTopY, lessThan(760.0));
 
     await tester.pump(const Duration(milliseconds: 180));
-    expect(find.byType(BottomAppBar), findsNothing);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsNothing);
 
     // Swipe downward (finger moves down -> scrolling back up on the short page) to restore it smoothly.
     await tester.drag(messageList, const Offset(0, 90));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byType(BottomAppBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 180));
-    expect(find.byType(BottomAppBar), findsOneWidget);
-    expect(tester.getTopLeft(find.byType(BottomAppBar)).dy, startTopY);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
+    expect(tester.getTopLeft(find.byKey(const ValueKey('main_bottom_bar'))).dy, startTopY);
   });
 
   testWidgets('Pushed LoginPage shows BackButton so it can pop back', (tester) async {
@@ -1553,7 +1553,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(BottomAppBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
     // Open drawer by tapping avatar button on FeedPage.
     await tester.tap(find.byType(ClipOval).first);
     await tester.pump();
@@ -1596,7 +1596,7 @@ void main() {
     );
     await tester.drag(drawerList, const Offset(0, -120));
     await tester.pump();
-    expect(find.byType(BottomAppBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
   });
 
   test('DmConversation and DmHistory parse joined group chats and groupchat WebIM messages', () {
@@ -3930,7 +3930,7 @@ void main() {
     await tester.pump();
 
     // Bottom bar matches Original Share: 3 icon-only tabs (首页, 消息, 热门) and no '我' tab.
-    final bottomBar = find.byType(BottomAppBar);
+    final bottomBar = find.byKey(const ValueKey('main_bottom_bar'));
     expect(bottomBar, findsOneWidget);
     expect(find.descendant(of: bottomBar, matching: find.byType(Text)), findsNothing);
     expect(find.byTooltip('首页'), findsOneWidget);

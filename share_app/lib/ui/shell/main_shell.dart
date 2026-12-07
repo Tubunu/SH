@@ -319,6 +319,7 @@ class _MainShellState extends ConsumerState<MainShell>
     // 而 MainShell 的 Scaffold 没有 appBar、body 不会剥离顶部 padding，于是状态栏高度
     // 被算进底栏，图标被挤到很靠下。高度与内边距改为显式声明。
     final barContent = SizedBox(
+      key: const ValueKey('main_bottom_bar'),
       height: 48,
       child: Row(
         children: [

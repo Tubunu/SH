@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
@@ -538,6 +539,35 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   }
 }
 
+/// 双指一落下就把手势竞技场判给自己。
+///
+/// 见 `_ZoomableGalleryImageState` 里 `_onPinchStart` 上方的说明：祖先链上的
+/// drag recognizer 会跟 `InteractiveViewer` 的 `ScaleGestureRecognizer` 抢
+/// arena，谁先 `resolve(accepted)` 谁赢。这里在第二根手指落下的瞬间就
+/// `resolve(accepted)`；arena 在该 pointer 的 down 事件路由完后 `close()`，
+/// `close()` 发现已有 eagerWinner 就立刻 `_resolveInFavorOf`，此时别的
+/// recognizer 还没收到任何 move 事件，根本来不及达标。
+///
+/// 单指不抢：翻页、下拉关闭、双击放大都保持原有行为。
+class _PinchScaleRecognizer extends ScaleGestureRecognizer {
+  int _pointers = 0;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    _pointers++;
+    if (_pointers >= 2) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+
+  @override
+  void stopTrackingPointer(int pointer) {
+    if (_pointers > 0) _pointers--;
+    super.stopTrackingPointer(pointer);
+  }
+}
+
 class _ZoomableGalleryImage extends StatefulWidget {
   final String imageUrl;
   final String thumbUrl;
@@ -790,6 +820,81 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
 
   bool get _isZoomed => _transformController.value.getMaxScaleOnAxis() > 1.05;
 
+  // ---- 双指捏合：自己抢手势竞技场 ----------------------------------------
+  //
+  // 祖先链上有三个 drag recognizer 跟 InteractiveViewer 内部的
+  // ScaleGestureRecognizer 抢同一个 arena：页面转场的中屏滑动返回
+  // （swipe_back_wrapper）、body 的下拉关闭、PageView 的横向翻页。
+  // arena 的规则是「谁先 resolve(accepted) 谁赢」，捏合时它们一旦先越过
+  // touch slop，缩放就被判给拖拽 —— 表现就是双指没反应、只有双击能放大。
+  //
+  // _PinchScaleRecognizer 在第二根手指落下的瞬间就 resolve(accepted)，
+  // arena 关闭时直接把胜利判给缩放，祖先链上的 drag 全部被 reject。
+  static const double _minScale = 1.0;
+  static const double _maxScale = 4.0;
+  Size _viewportSize = Size.zero;
+  Matrix4? _pinchBase;
+  Offset _pinchFocal = Offset.zero;
+  Offset _pinchLastFocal = Offset.zero;
+  Offset _pinchPan = Offset.zero;
+
+  void _onPinchStart(ScaleStartDetails details) {
+    _pinchBase = _transformController.value.clone();
+    _pinchFocal = details.localFocalPoint;
+    _pinchLastFocal = details.localFocalPoint;
+    _pinchPan = Offset.zero;
+  }
+
+  void _onPinchUpdate(ScaleUpdateDetails details) {
+    final base = _pinchBase;
+    if (base == null) return;
+    _pinchPan += details.localFocalPoint - _pinchLastFocal;
+    _pinchLastFocal = details.localFocalPoint;
+    final baseScale = base.getMaxScaleOnAxis();
+    if (baseScale <= 0) return;
+    final nextScale = (baseScale * details.scale).clamp(_minScale, _maxScale);
+    final ratio = nextScale / baseScale;
+    // 以手势起点为锚点缩放，再叠加累计平移；顺序是 T·S·T·base，
+    // 这样缩放发生在视口坐标系里，和 _zoomMatrixFor 的约定一致。
+    final matrix = Matrix4.identity()
+      ..translateByDouble(
+        _pinchFocal.dx + _pinchPan.dx,
+        _pinchFocal.dy + _pinchPan.dy,
+        0,
+        1,
+      )
+      ..scaleByDouble(ratio, ratio, 1, 1)
+      ..translateByDouble(-_pinchFocal.dx, -_pinchFocal.dy, 0, 1)
+      ..multiply(base);
+    _transformController.value = _clampToViewport(matrix);
+    widget.onZoomChanged(_isZoomed);
+  }
+
+  void _onPinchEnd(ScaleEndDetails details) {
+    _pinchBase = null;
+    widget.onZoomChanged(_isZoomed);
+  }
+
+  /// 不让图片被拖出屏幕：比视口小就居中，比视口大就把平移夹在可见范围内。
+  Matrix4 _clampToViewport(Matrix4 m) {
+    final viewport = _viewportSize;
+    if (viewport.width <= 0 || viewport.height <= 0) return m;
+    final scale = m.getMaxScaleOnAxis();
+    final w = viewport.width * scale;
+    final h = viewport.height * scale;
+    final tx = m.entry(0, 3);
+    final ty = m.entry(1, 3);
+    final nx = w <= viewport.width
+        ? (viewport.width - w) / 2
+        : tx.clamp(viewport.width - w, 0.0);
+    final ny = h <= viewport.height
+        ? (viewport.height - h) / 2
+        : ty.clamp(viewport.height - h, 0.0);
+    return m.clone()
+      ..setEntry(0, 3, nx)
+      ..setEntry(1, 3, ny);
+  }
+
   Matrix4 _zoomMatrixFor(Offset focalPoint, double scale, Size viewportSize) {
     final maxDx = (viewportSize.width * (scale - 1)).clamp(0.0, double.infinity);
     final maxDy = (viewportSize.height * (scale - 1)).clamp(0.0, double.infinity);
@@ -842,6 +947,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
         LayoutBuilder(
           builder: (context, constraints) {
             final viewportSize = constraints.biggest;
+            _viewportSize = viewportSize;
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,
@@ -849,7 +955,21 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
               onDoubleTapDown: (details) =>
                   _doubleTapPosition = details.localPosition,
               onDoubleTap: () => _handleDoubleTap(viewportSize),
-              child: InteractiveViewer(
+              child: RawGestureDetector(
+                behavior: HitTestBehavior.opaque,
+                gestures: <Type, GestureRecognizerFactory>{
+                  _PinchScaleRecognizer:
+                      GestureRecognizerFactoryWithHandlers<_PinchScaleRecognizer>(
+                    _PinchScaleRecognizer.new,
+                    (instance) {
+                      instance
+                        ..onStart = _onPinchStart
+                        ..onUpdate = _onPinchUpdate
+                        ..onEnd = _onPinchEnd;
+                    },
+                  ),
+                },
+                child: InteractiveViewer(
                 transformationController: _transformController,
                 panEnabled: _isZoomed || !widget.isLongImage,
                 minScale: 1,
@@ -957,6 +1077,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                     );
                   },
                 ),
+              ),
               ),
             );
           },
