@@ -120,9 +120,48 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     _cachedAccountUid = ref.read(sessionProvider).account?.uid ?? '';
     WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onScroll);
+
+    final preloaded = FeedCacheStore.instance.takePreloaded(_cachedAccountUid);
+    final startRefresh = ref.read(settingsProvider).flag('start_refresh_status');
+    var hasSyncCache = false;
+    CachedTimelineSnapshot? preloadedSnap;
+    if (preloaded != null) {
+      final last = preloaded.lastGroup;
+      if (last != null && !startRefresh) {
+        if (last.groupKey == 'hot') {
+          _forcedGroup = FeedGroup.hot;
+        } else if (last.groupKey.startsWith('group_')) {
+          final gid = last.groupKey.substring('group_'.length);
+          if (gid.isNotEmpty) {
+            _group = WeiboGroup(
+              gid: gid,
+              title: last.title.isEmpty ? '分组' : last.title,
+              containerId: last.isHotChannel ? '102803' : '',
+              type: last.isHotChannel ? '8888' : '',
+            );
+          }
+        }
+      }
+      preloadedSnap = preloaded.snapshot;
+      if (preloadedSnap != null && preloadedSnap.items.isNotEmpty) {
+        _applyRestoredSnapshotFields(preloadedSnap);
+        hasSyncCache = true;
+      }
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadGroups();
-      _restoreOrLoadFirst();
+      if (hasSyncCache && !startRefresh) {
+        _restoreScrollPosition(
+          preloadedSnap!.scrollOffset,
+          anchorStatusId: preloadedSnap.anchorStatusId,
+          anchorOffset: preloadedSnap.anchorOffset,
+        );
+      } else if (hasSyncCache && startRefresh) {
+        unawaited(_loadFirst(scrollToTopAfter: true, force: true));
+      } else {
+        _restoreOrLoadFirst();
+      }
     });
   }
 
@@ -264,23 +303,25 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     await _loadFirst(scrollToTopAfter: true, force: true);
   }
 
-  void _applyRestoredSnapshot(CachedTimelineSnapshot snap) {
+  void _applyRestoredSnapshotFields(CachedTimelineSnapshot snap) {
     final filtered = _filter(snap.items);
-    setState(() {
-      _items
-        ..clear()
-        ..addAll(filtered);
-      _maxId = snap.maxId;
-      _page = snap.page;
-      _hasMore = snap.hasMore;
-      _usingGuestFeed = snap.usingGuestFeed;
-      _loading = false;
-      _error = null;
-      _lastKnownOffset = snap.scrollOffset;
-      _lastKnownAnchorId = snap.anchorStatusId;
-      _lastKnownAnchorOffset = snap.anchorOffset;
-    });
+    _items
+      ..clear()
+      ..addAll(filtered);
+    _maxId = snap.maxId;
+    _page = snap.page;
+    _hasMore = snap.hasMore;
+    _usingGuestFeed = snap.usingGuestFeed;
+    _loading = false;
+    _error = null;
+    _lastKnownOffset = snap.scrollOffset;
+    _lastKnownAnchorId = snap.anchorStatusId;
+    _lastKnownAnchorOffset = snap.anchorOffset;
     _pruneItemKeys();
+  }
+
+  void _applyRestoredSnapshot(CachedTimelineSnapshot snap) {
+    setState(() => _applyRestoredSnapshotFields(snap));
     _restoreScrollPosition(
       snap.scrollOffset,
       anchorStatusId: snap.anchorStatusId,

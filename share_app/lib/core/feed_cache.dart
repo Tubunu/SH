@@ -152,6 +152,13 @@ class CachedGroupSelection {
   }
 }
 
+class PreloadedFeedCache {
+  final CachedGroupSelection? lastGroup;
+  final CachedTimelineSnapshot? snapshot;
+
+  const PreloadedFeedCache({this.lastGroup, this.snapshot});
+}
+
 /// Persists feed items and exact scroll offset per account and group so killing
 /// the app and reopening resumes seamlessly where the user stopped reading
 /// (Share's `start_refresh_status == false` behavior).
@@ -163,6 +170,8 @@ class FeedCacheStore {
   static const _kvPrefix = 'share_feed_cache_v2_';
   static const _groupSelPrefix = 'share_feed_group_v2_';
 
+  final Map<String, PreloadedFeedCache> _preloadedByUid = {};
+
   String _scopeUid(String uid) => uid.trim().isEmpty ? 'guest' : uid.trim();
 
   String _snapshotKey(String uid, String groupKey) =>
@@ -170,19 +179,46 @@ class FeedCacheStore {
 
   String _groupKey(String uid) => '$_groupSelPrefix${_scopeUid(uid)}';
 
+  /// Pre-parses the saved feed cache from the already-loaded [SharedPreferences]
+  /// instance so `FeedPage` can render statuses on its very first frame without
+  /// waiting for async FFI/SQLite roundtrips.
+  Future<void> preloadForColdStart(
+    String uid, {
+    bool startRefresh = false,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastGroup = startRefresh
+          ? null
+          : CachedGroupSelection.tryParse(prefs.getString(_groupKey(uid)));
+      final groupKey = lastGroup?.groupKey ?? 'all';
+      final snapshot =
+          CachedTimelineSnapshot.tryParse(prefs.getString(_snapshotKey(uid, groupKey)));
+      if (lastGroup != null || snapshot != null) {
+        _preloadedByUid[_scopeUid(uid)] = PreloadedFeedCache(
+          lastGroup: lastGroup,
+          snapshot: snapshot,
+        );
+      }
+    } catch (_) {}
+  }
+
+  PreloadedFeedCache? takePreloaded(String uid) =>
+      _preloadedByUid.remove(_scopeUid(uid));
+
   Future<String?> _readRaw(String key) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final prefVal = prefs.getString(key);
+      if (prefVal != null && prefVal.isNotEmpty) return prefVal;
+    } catch (_) {}
     if (ShareCore.instance.isInitialized) {
       try {
         final v = await ShareCore.instance.kvGet(key);
         if (v != null && v.isNotEmpty) return v;
       } catch (_) {}
     }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(key);
-    } catch (_) {
-      return null;
-    }
+    return null;
   }
 
   Future<void> _writeRaw(String key, String value) async {

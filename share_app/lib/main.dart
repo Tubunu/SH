@@ -9,7 +9,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/api.dart';
+import 'core/feed_cache.dart';
 import 'core/network_status.dart';
+import 'core/session.dart';
 import 'core/settings.dart';
 import 'core/share_core.dart';
 import 'src/rust/frb_generated.dart';
@@ -22,16 +24,30 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSize = 2000;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
 
-  await RustLib.init();
+  final boot = await Future.wait<Object>([
+    RustLib.init().then((_) => true),
+    getApplicationSupportDirectory(),
+    AppSettings.load(),
+  ]);
+  final supportDir = boot[1] as Directory;
+  initialSettings = boot[2] as AppSettings;
 
-  final supportDir = await getApplicationSupportDirectory();
   await WeiboApi.instance.init(supportDir.path);
   try {
-    await ShareCore.instance.init(customDataDir: supportDir.path);
+    initialSessionAccount = await WeiboApi.instance.currentAccount();
   } catch (_) {}
+  if (initialSessionAccount != null) {
+    await FeedCacheStore.instance.preloadForColdStart(
+      initialSessionAccount!.uid,
+      startRefresh: initialSettings.flag('start_refresh_status'),
+    );
+  }
 
-  initialSettings = await AppSettings.load();
-  await initialSettings.applyPreferredOrientation();
+  // Defer ShareCore DB + mobile guest handshake to background so first frame renders immediately.
+  unawaited(
+    ShareCore.instance.init(customDataDir: supportDir.path).then<void>((_) {}, onError: (_) {}),
+  );
+  unawaited(initialSettings.applyPreferredOrientation());
   unawaited(NetworkStatus.instance.init());
 
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);

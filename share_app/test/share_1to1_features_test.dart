@@ -24,6 +24,7 @@ import 'package:share_app/core/share_core.dart';
 import 'package:share_app/src/rust/api/share_api.dart';
 import 'package:share_app/src/rust/frb_generated.dart';
 import 'package:share_app/ui/app_theme.dart';
+import 'package:share_app/ui/bootstrap_gate.dart';
 import 'package:share_app/ui/common/in_app_web_page.dart';
 import 'package:share_app/ui/common/long_image_page.dart';
 import 'package:share_app/ui/common/segment_actions.dart';
@@ -4189,5 +4190,47 @@ void main() {
     // Programmatic dialog pop must NOT mark cancelled=true: UserPage pushes cleanly.
     expect(find.byType(UserPage), findsOneWidget);
     expect(tester.widget<UserPage>(find.byType(UserPage)).uid, '777888');
+  });
+
+  testWidgets('Cold start renders MainShell and preloaded FeedPage timeline on Frame 1 without spinner',
+      (tester) async {
+    const uid = '123456';
+    final snap = CachedTimelineSnapshot(
+      groupKey: 'all',
+      items: [
+        Status.fromJson({
+          'idstr': '998877',
+          'text': '秒开缓存微博正文内容',
+          'user': {'idstr': '1001', 'screen_name': '缓存博主'},
+        }),
+      ],
+    );
+    SharedPreferences.setMockInitialValues({
+      'share_feed_cache_v2_${uid}_all': jsonEncode(snap.toJson()),
+    });
+    await FeedCacheStore.instance.preloadForColdStart(uid);
+
+    final cachedAccount = const SessionAccount(
+      uid: uid,
+      screenName: '测试账号',
+      avatar: '',
+      isGuest: false,
+      active: true,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith(
+            (_) => SessionNotifier(initialAccount: cachedAccount),
+          ),
+        ],
+        child: const MaterialApp(home: BootstrapGate()),
+      ),
+    );
+    // Single frame (NO pumpAndSettle): MainShell & cached post must be visible immediately without a loading spinner.
+    expect(find.byType(MainShell), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('秒开缓存微博正文内容'), findsOneWidget);
   });
 }

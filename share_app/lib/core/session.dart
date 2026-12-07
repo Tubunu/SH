@@ -30,17 +30,25 @@ class SessionState {
   }
 }
 
-class SessionNotifier extends StateNotifier<SessionState> {
-  SessionNotifier() : super(const SessionState(loading: true));
+SessionAccount? initialSessionAccount;
 
-  Future<void> bootstrap() async {
-    state = state.copyWith(loading: true, clearError: true);
+class SessionNotifier extends StateNotifier<SessionState> {
+  SessionNotifier({SessionAccount? initialAccount})
+      : super(
+          SessionState(
+            account: initialAccount,
+            loading: initialAccount == null,
+          ),
+        );
+
+  Future<void> bootstrap({bool silent = false}) async {
+    if (!silent) {
+      state = state.copyWith(loading: true, clearError: true);
+    }
     try {
       CoreInitResult? coreInit;
       try {
-        coreInit = await ShareCore.instance.init(
-          forceRefresh: ShareCore.instance.isInitialized,
-        );
+        coreInit = await ShareCore.instance.init();
       } catch (_) {}
       final webAccount = await _safeCurrentAccount();
       var account = webAccount;
@@ -71,12 +79,16 @@ class SessionNotifier extends StateNotifier<SessionState> {
           );
         }
 
-        // Sync SQLite mobile account + cleaned cookie back into WebClient so Web fallback
-        // and InAppWebPage share the same active account without wiping existing SUB cookies.
-        if (coreInit.activeCookie.isNotEmpty ||
-            webAccount == null ||
+        // Sync SQLite mobile account + cleaned cookie back into WebClient only when needed.
+        final needsCookieSync = webAccount == null ||
             webAccount.uid != coreInit.activeUid ||
-            webAccount.isGuest) {
+            webAccount.isGuest ||
+            (coreInit.activeCookie.isNotEmpty && !silent);
+        if (needsCookieSync &&
+            (coreInit.activeCookie.isNotEmpty ||
+                webAccount == null ||
+                webAccount.uid != coreInit.activeUid ||
+                webAccount.isGuest)) {
           try {
             final synced = await WeiboApi.instance.syncAccountCookie(
               uid: coreInit.activeUid,
@@ -91,9 +103,18 @@ class SessionNotifier extends StateNotifier<SessionState> {
         await WeiboApi.instance.ensureGuestSession().catchError((_) {});
       }
 
-      state = SessionState(account: account, loading: false);
+      if (!silent ||
+          state.loading ||
+          state.account?.uid != account?.uid ||
+          state.account?.isGuest != account?.isGuest ||
+          state.account?.screenName != account?.screenName ||
+          state.account?.avatar != account?.avatar) {
+        state = SessionState(account: account, loading: false);
+      }
     } catch (e) {
-      state = SessionState(loading: false, error: _humanize(e));
+      if (!silent || state.loading) {
+        state = SessionState(account: state.account, loading: false, error: _humanize(e));
+      }
     }
   }
 
@@ -485,5 +506,5 @@ class SessionNotifier extends StateNotifier<SessionState> {
 }
 
 final sessionProvider = StateNotifierProvider<SessionNotifier, SessionState>((ref) {
-  return SessionNotifier();
+  return SessionNotifier(initialAccount: initialSessionAccount);
 });

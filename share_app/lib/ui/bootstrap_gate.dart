@@ -20,7 +20,9 @@ class _BootstrapGateState extends ConsumerState<BootstrapGate> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(sessionProvider.notifier).bootstrap();
+      if (!mounted) return;
+      final hasCachedSession = ref.read(sessionProvider).account != null;
+      ref.read(sessionProvider.notifier).bootstrap(silent: hasCachedSession);
     });
   }
 

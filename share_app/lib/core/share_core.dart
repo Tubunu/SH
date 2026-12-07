@@ -21,6 +21,7 @@ class ShareCore {
   bool _initialized = false;
   String? _dataDir;
   rust.CoreInitResult? _initResult;
+  Future<rust.CoreInitResult>? _initFuture;
 
   bool get isInitialized => _initialized;
   rust.CoreInitResult? get lastInit => _initResult;
@@ -37,14 +38,22 @@ class ShareCore {
         !forceRefresh) {
       return _initResult!;
     }
+    if (!forceRefresh && customDataDir == null && _initFuture != null) {
+      return _initFuture!;
+    }
     final dir = customDataDir ??
         _dataDir ??
         (await getApplicationSupportDirectory()).path;
     _dataDir = dir;
-    final res = await rust.initShareCore(dataDir: dir);
-    _initResult = res;
-    _initialized = true;
-    return res;
+    final future = rust.initShareCore(dataDir: dir).then((res) {
+      _initResult = res;
+      _initialized = true;
+      return res;
+    }).whenComplete(() {
+      _initFuture = null;
+    });
+    _initFuture = future;
+    return future;
   }
 
   /// Ensures CoreEngine is initialized before executing any SQL/mobile call.
