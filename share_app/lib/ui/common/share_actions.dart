@@ -743,7 +743,8 @@ class ShareActions {
   }) {
     final target = status.resolvedVideoTarget;
     final url = target.videoUrl ?? '';
-    if (url.isEmpty && (target.videoObjectId ?? '').isEmpty) {
+    final statusId = target.mblogid.isNotEmpty ? target.mblogid : target.id;
+    if (url.isEmpty && (target.videoObjectId ?? '').isEmpty && statusId.isEmpty) {
       _toast(context, '该视频暂不支持播放');
       return;
     }
@@ -752,6 +753,7 @@ class ShareActions {
         context,
         url: url,
         objectId: target.videoObjectId,
+        statusId: statusId,
         cover: target.videoCover,
         title: target.textRaw,
         playlist: playlist,
@@ -764,6 +766,7 @@ class ShareActions {
         builder: (_) => VideoPage(
           url: url,
           objectId: target.videoObjectId,
+          statusId: statusId,
           cover: target.videoCover,
           title: target.textRaw,
           playlist: playlist,

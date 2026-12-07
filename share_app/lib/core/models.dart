@@ -826,7 +826,11 @@ class Status {
       }
     }
 
-    final videoSourceMap = pageInfo ?? mixVideoData;
+    final pageInfoIsVideo = pageInfo != null &&
+        (pageInfo['type'] == 'video' ||
+            pageInfo['object_type'] == 'video' ||
+            pageInfo['media_info'] is Map);
+    final videoSourceMap = pageInfoIsVideo ? pageInfo : (mixVideoData ?? pageInfo);
     if (!outerIsVideo && mixVideoData != null) {
       outerIsVideo = true;
     }
@@ -846,9 +850,20 @@ class Status {
         _picUrl(picInfoMap is Map
             ? (picInfoMap['pic_big'] ?? picInfoMap['pic_middle'] ?? picInfoMap['pic_small'])
             : null);
-    final rawObjectId = jsonStr(videoSourceMap?['object_id']).trim();
-    final outerVideoObjectId = rawObjectId.isNotEmpty ? rawObjectId : null;
     final mediaInfoMap = jsonMap(videoSourceMap?['media_info']);
+    var rawObjectId = jsonStr(videoSourceMap?['object_id']).trim();
+    if (rawObjectId.isEmpty && mediaInfoMap != null) {
+      rawObjectId = jsonStr(mediaInfoMap['object_id']).trim();
+    }
+    if (rawObjectId.isEmpty) {
+      final pageUrl =
+          jsonStr(videoSourceMap?['page_url'] ?? videoSourceMap?['url']).trim();
+      final fid = Uri.tryParse(pageUrl)?.queryParameters['fid']?.trim() ?? '';
+      if (fid.contains(':')) {
+        rawObjectId = fid;
+      }
+    }
+    final outerVideoObjectId = rawObjectId.isNotEmpty ? rawObjectId : null;
     final outerVideoDuration = jsonInt(mediaInfoMap?['duration']);
     final outerVideoUrl = _videoUrl(videoSourceMap, allowPageUrlFallback: outerIsVideo);
 
@@ -1125,7 +1140,7 @@ class Status {
         if (visible != 0) 'visible': visible,
         if (visibleTitle.isNotEmpty) 'title': {'text': visibleTitle},
         if (region.isNotEmpty) 'region_name': region,
-        if (isVideo)
+        if (isVideo || hasPlayableVideo)
           'page_info': {
             'type': 'video',
             if (videoCover != null) 'page_pic': videoCover,

@@ -6,12 +6,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/api.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
 import 'floating_video_overlay.dart';
+
+typedef VideoResolveResult = ({
+  List<String> candidates,
+  List<({String label, String url})> qualities,
+  String? activeQualityLabel,
+  String? updatedUrl,
+  String? updatedObjectId,
+  String? updatedCover,
+  bool refreshedStatus,
+});
 
 /// Full-screen player for Weibo videos — `MediaPlayerActivity` 的等价实现。
 ///
@@ -20,6 +31,7 @@ import 'floating_video_overlay.dart';
 class VideoPage extends ConsumerStatefulWidget {
   final String url;
   final String? objectId;
+  final String? statusId;
   final String? cover;
   final String? title;
   final List<Status> playlist;
@@ -30,12 +42,139 @@ class VideoPage extends ConsumerStatefulWidget {
     super.key,
     required this.url,
     this.objectId,
+    this.statusId,
     this.cover,
     this.title,
     this.playlist = const [],
     this.playlistIndex = 0,
     this.bypassFloating = false,
   });
+
+  static bool isPlayableMediaUrl(String url) =>
+      _VideoPageState._isPlayableMediaUrl(url);
+
+  /// Detects signed Weibo video CDN URLs (`Expires=<unixSec>`) that have
+  /// already expired so cached timeline cards skip straight to fresh stream lookup.
+  static bool isExpiredSignedUrl(String url, {DateTime? now}) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return false;
+    final rawExp = uri.queryParameters['Expires'] ?? uri.queryParameters['expires'];
+    if (rawExp == null || rawExp.isEmpty) return false;
+    final expSec = int.tryParse(rawExp);
+    if (expSec == null || expSec <= 0) return false;
+    final nowSec = (now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
+    return nowSec >= expSec - 30;
+  }
+
+  /// Resolves ordered playable video stream candidates across:
+  /// 1) `videoPlayback(objectId)` quality map
+  /// 2) non-expired direct playable [url]
+  /// 3) fresh `WeiboApi.status(statusId)` + its `objectId` when [candidates] are
+  ///    empty or [forceStatusRefresh] is requested (mirrors opening detail first).
+  static Future<VideoResolveResult> resolvePlaybackCandidates({
+    required String url,
+    String? objectId,
+    String? statusId,
+    required AppSettings settings,
+    bool isWifi = false,
+    bool forceStatusRefresh = false,
+    Future<Map<String, dynamic>> Function(String oid)? fetchPlayback,
+    Future<Status> Function(String sid)? fetchStatus,
+  }) async {
+    final preferHttps = settings.videoDns || settings.httpDns;
+    final candidates = <String>[];
+    List<({String label, String url})> qualities = const [];
+    String? activeQualityLabel;
+    String? updatedUrl;
+    String? updatedObjectId;
+    String? updatedCover;
+    var refreshedStatus = false;
+
+    final qualityChoice = settings.choiceOf('video_play_quality');
+    final playbackFn = fetchPlayback ?? ShareCore.instance.videoPlayback;
+    final statusFn = fetchStatus ?? WeiboApi.instance.status;
+
+    Future<void> collectFromPlayback(String oid) async {
+      try {
+        final playback = await playbackFn(oid).timeout(const Duration(seconds: 6));
+        final qList = _VideoPageState._extractLabeledQualities(playback);
+        if (qList.isNotEmpty) {
+          final ordered = orderQualitiesForSettings(
+            qList,
+            choice: qualityChoice,
+            isWifi: isWifi,
+          );
+          if (qualities.isEmpty) {
+            qualities = qList;
+            activeQualityLabel = ordered.first.label;
+          }
+          for (final q in ordered) {
+            _VideoPageState._addProtocolVariants(candidates, q.url,
+                preferHttps: preferHttps);
+          }
+        }
+        for (final u in _VideoPageState._extractFromPlaybackMap(playback)) {
+          _VideoPageState._addProtocolVariants(candidates, u,
+              preferHttps: preferHttps);
+        }
+      } catch (_) {}
+    }
+
+    final initialOid = objectId?.trim() ?? '';
+    if (!forceStatusRefresh && initialOid.isNotEmpty) {
+      await collectFromPlayback(initialOid);
+    }
+
+    final trimmedUrl = url.trim();
+    final directIsPlayable = _VideoPageState._isPlayableMediaUrl(trimmedUrl);
+    final directIsExpired = directIsPlayable && isExpiredSignedUrl(trimmedUrl);
+    if (!forceStatusRefresh && directIsPlayable && !directIsExpired) {
+      _VideoPageState._addProtocolVariants(candidates, trimmedUrl,
+          preferHttps: preferHttps);
+    }
+
+    final sid = statusId?.trim() ?? '';
+    if (sid.isNotEmpty && (candidates.isEmpty || forceStatusRefresh)) {
+      try {
+        refreshedStatus = true;
+        final fresh = await statusFn(sid).timeout(const Duration(seconds: 8));
+        final target = fresh.resolvedVideoTarget;
+        final freshOid = target.videoObjectId?.trim() ?? '';
+        final freshUrl = target.videoUrl?.trim() ?? '';
+        if (freshOid.isNotEmpty) {
+          updatedObjectId = freshOid;
+          if (forceStatusRefresh || freshOid != initialOid) {
+            await collectFromPlayback(freshOid);
+          }
+        }
+        if (_VideoPageState._isPlayableMediaUrl(freshUrl) &&
+            !isExpiredSignedUrl(freshUrl)) {
+          updatedUrl = freshUrl;
+          _VideoPageState._addProtocolVariants(candidates, freshUrl,
+              preferHttps: preferHttps);
+        }
+        if ((target.videoCover ?? '').isNotEmpty) {
+          updatedCover = target.videoCover;
+        }
+      } catch (_) {}
+    }
+
+    // Only keep an expired CDN URL as an absolute last resort if refresh produced nothing.
+    if (candidates.isEmpty && directIsPlayable) {
+      _VideoPageState._addProtocolVariants(candidates, trimmedUrl,
+          preferHttps: preferHttps);
+    }
+
+    return (
+      candidates: candidates,
+      qualities: qualities,
+      activeQualityLabel: activeQualityLabel,
+      updatedUrl: updatedUrl,
+      updatedObjectId: updatedObjectId,
+      updatedCover: updatedCover,
+      refreshedStatus: refreshedStatus,
+    );
+  }
 
   static List<({String label, String url})> extractLabeledQualities(
     Map<String, dynamic> map,
@@ -106,6 +245,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
 
   late String _activeUrl = widget.url;
   late String? _activeObjectId = widget.objectId;
+  late String? _activeStatusId = widget.statusId;
   late String? _activeCover = widget.cover;
   late String? _activeTitle = widget.title;
   late int _playlistIndex = widget.playlistIndex;
@@ -356,53 +496,71 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     });
 
     final settings = ref.read(settingsProvider);
-    final preferHttps = settings.videoDns || settings.httpDns;
-    final candidates = <String>[];
-    final oid = _activeObjectId?.trim();
-    List<({String label, String url})> qualities = const [];
-    Map<String, dynamic>? playback;
+    final qualityChoice = settings.choiceOf('video_play_quality');
+    final isWifi = qualityChoice == 5 ? await _isWifiOrEthernet() : false;
 
-    if (oid != null && oid.isNotEmpty) {
-      try {
-        playback = await ShareCore.instance.videoPlayback(oid);
-        qualities = _extractLabeledQualities(playback);
-      } catch (_) {}
-    }
+    final resolved = await VideoPage.resolvePlaybackCandidates(
+      url: _activeUrl,
+      objectId: _activeObjectId,
+      statusId: _activeStatusId,
+      settings: settings,
+      isWifi: isWifi,
+    );
+    if (!mounted) return;
+    _applyResolvedMeta(resolved);
 
-    if (qualities.isNotEmpty) {
-      final qualityChoice = settings.choiceOf('video_play_quality');
-      final isWifi = qualityChoice == 5 ? await _isWifiOrEthernet() : false;
-      final ordered = VideoPage.orderQualitiesForSettings(
-        qualities,
-        choice: qualityChoice,
+    final tried = <String>{};
+    Object? lastError = await _tryPlayCandidates(resolved.candidates, tried);
+    if (!mounted) return;
+    if (_ready) return;
+
+    // If stale timeline stream failed/timed out and we didn't refresh Status yet,
+    // fetch fresh Status metadata just like opening StatusDetailPage first.
+    if (!resolved.refreshedStatus && (_activeStatusId?.trim().isNotEmpty ?? false)) {
+      final refreshed = await VideoPage.resolvePlaybackCandidates(
+        url: _activeUrl,
+        objectId: _activeObjectId,
+        statusId: _activeStatusId,
+        settings: settings,
         isWifi: isWifi,
+        forceStatusRefresh: true,
       );
-      _qualities = qualities;
-      _activeQualityLabel = ordered.first.label;
-      for (final q in ordered) {
-        _addProtocolVariants(candidates, q.url, preferHttps: preferHttps);
-      }
+      if (!mounted) return;
+      _applyResolvedMeta(refreshed);
+      final retryErr = await _tryPlayCandidates(refreshed.candidates, tried);
+      lastError = retryErr ?? lastError;
+      if (!mounted || _ready) return;
     }
 
-    if (_isPlayableMediaUrl(_activeUrl)) {
-      _addProtocolVariants(candidates, _activeUrl, preferHttps: preferHttps);
-    }
+    setState(() {
+      _error = lastError != null ? '视频加载失败：$lastError' : '该视频暂无可播放流';
+    });
+  }
 
-    if (playback != null) {
-      for (final u in _extractFromPlaybackMap(playback)) {
-        _addProtocolVariants(candidates, u, preferHttps: preferHttps);
-      }
+  void _applyResolvedMeta(VideoResolveResult resolved) {
+    if (resolved.qualities.isNotEmpty) {
+      _qualities = resolved.qualities;
+      _activeQualityLabel = resolved.activeQualityLabel;
     }
-
-    if (!_isPlayableMediaUrl(_activeUrl) &&
-        candidates.isEmpty &&
-        _activeUrl.trim().isNotEmpty) {
-      _addProtocolVariants(candidates, _activeUrl, preferHttps: preferHttps);
+    if ((resolved.updatedObjectId ?? '').isNotEmpty) {
+      _activeObjectId = resolved.updatedObjectId;
     }
+    if ((resolved.updatedUrl ?? '').isNotEmpty) {
+      _activeUrl = resolved.updatedUrl!;
+    }
+    if ((resolved.updatedCover ?? '').isNotEmpty && (_activeCover ?? '').isEmpty) {
+      _activeCover = resolved.updatedCover;
+    }
+  }
 
+  Future<Object?> _tryPlayCandidates(
+    List<String> candidates,
+    Set<String> tried,
+  ) async {
     Object? lastError;
     for (final url in candidates) {
-      if (!mounted) return;
+      if (!mounted) return lastError;
+      if (!tried.add(url)) continue;
       VideoPlayerController? controller;
       try {
         controller = VideoPlayerController.networkUrl(
@@ -410,10 +568,10 @@ class _VideoPageState extends ConsumerState<VideoPage> {
           httpHeaders: _httpHeaders,
           videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
         );
-        await controller.initialize();
+        await controller.initialize().timeout(const Duration(seconds: 8));
         if (!mounted) {
           await controller.dispose();
-          return;
+          return lastError;
         }
         final prev = _controller;
         _controller = controller;
@@ -421,62 +579,19 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         controller.addListener(_onTick);
         await controller.setVolume(1.0);
         await controller.play();
-        if (!mounted) return;
+        if (!mounted) return null;
         setState(() {
           _ready = true;
           _error = null;
         });
         _scheduleChromeHide();
-        return;
+        return null;
       } catch (e) {
         lastError = e;
         await controller?.dispose();
       }
     }
-
-    if (oid != null && oid.isNotEmpty && _isPlayableMediaUrl(widget.url)) {
-      try {
-        final playback = await ShareCore.instance.videoPlayback(oid);
-        final extra = _extractFromPlaybackMap(playback)
-            .where((u) => !candidates.contains(u))
-            .toList();
-        for (final url in extra) {
-          if (!mounted) return;
-          VideoPlayerController? controller;
-          try {
-            controller = VideoPlayerController.networkUrl(
-              Uri.parse(url),
-              httpHeaders: _httpHeaders,
-              videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
-            );
-            await controller.initialize();
-            if (!mounted) {
-              await controller.dispose();
-              return;
-            }
-            _controller = controller;
-            controller.addListener(_onTick);
-            await controller.setVolume(1.0);
-            await controller.play();
-            if (!mounted) return;
-            setState(() {
-              _ready = true;
-              _error = null;
-            });
-            _scheduleChromeHide();
-            return;
-          } catch (e) {
-            lastError = e;
-            await controller?.dispose();
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _error = lastError != null ? '视频加载失败：$lastError' : '该视频暂无可播放流';
-    });
+    return lastError;
   }
 
   void _onTick() {
@@ -498,6 +613,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
             _playlistIndex = nextIdx;
             _activeUrl = next.videoUrl ?? '';
             _activeObjectId = next.videoObjectId;
+            _activeStatusId = next.mblogid.isNotEmpty ? next.mblogid : next.id;
             _activeCover = next.videoCover;
             _activeTitle = next.textRaw;
             _flashHud('即将播放下一个视频 (${nextIdx + 1}/${widget.playlist.length})');
@@ -895,6 +1011,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                           context,
                           url: _activeUrl,
                           objectId: _activeObjectId,
+                          statusId: _activeStatusId,
                           cover: _activeCover,
                           title: _activeTitle,
                           playlist: widget.playlist,

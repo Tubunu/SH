@@ -4233,4 +4233,70 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text('秒开缓存微博正文内容'), findsOneWidget);
   });
+
+  test('Status.fromJson extracts videoObjectId from fid and VideoPage refreshes expired timeline URLs via statusId',
+      () async {
+    final fidOnlyStatus = Status.fromJson({
+      'idstr': '50011223344',
+      'mblogid': 'PabcDef12',
+      'text': '视频微博',
+      'page_info': {
+        'type': 'video',
+        'page_url': 'https://video.weibo.com/show?fid=1034:50099887766',
+      },
+    });
+    expect(fidOnlyStatus.videoObjectId, '1034:50099887766');
+    expect(
+      VideoPage.isPlayableMediaUrl('https://video.weibo.com/show?fid=1034:50099887766'),
+      isFalse,
+    );
+
+    final expiredUrl =
+        'https://f.video.weibocdn.com/o0/stale.mp4?Expires=1700000000&ssig=dead';
+    final freshUrl =
+        'https://f.video.weibocdn.com/o0/fresh.mp4?Expires=4102444800&ssig=good';
+    expect(VideoPage.isExpiredSignedUrl(expiredUrl), isTrue);
+    expect(VideoPage.isExpiredSignedUrl(freshUrl), isFalse);
+
+    var fetchedStatusId = '';
+    var fetchedOid = '';
+    final resolved = await VideoPage.resolvePlaybackCandidates(
+      url: expiredUrl,
+      objectId: null,
+      statusId: 'PabcDef12',
+      settings: const AppSettings(prefs: {'video_dns': true}),
+      fetchPlayback: (oid) async {
+        fetchedOid = oid;
+        return {
+          'data': {
+            'playback_list': [
+              {
+                'meta': {'quality_label': '720P 高清'},
+                'play_info': {'url': freshUrl},
+              },
+            ],
+          },
+        };
+      },
+      fetchStatus: (sid) async {
+        fetchedStatusId = sid;
+        return Status.fromJson({
+          'idstr': '50011223344',
+          'mblogid': 'PabcDef12',
+          'text': '视频微博',
+          'page_info': {
+            'type': 'video',
+            'object_id': '1034:50099887766',
+            'media_info': {'mp4_720p_mp4': freshUrl},
+          },
+        });
+      },
+    );
+
+    expect(fetchedStatusId, 'PabcDef12');
+    expect(fetchedOid, '1034:50099887766');
+    expect(resolved.refreshedStatus, isTrue);
+    expect(resolved.candidates, contains(freshUrl));
+    expect(resolved.candidates.first, freshUrl);
+  });
 }

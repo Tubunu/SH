@@ -7,7 +7,6 @@ import 'package:video_player/video_player.dart';
 import '../../core/models.dart';
 import '../../core/network_status.dart';
 import '../../core/settings.dart';
-import '../../core/share_core.dart';
 import '../app_theme.dart';
 import 'video_page.dart';
 
@@ -32,6 +31,7 @@ class FloatingVideoOverlay {
     BuildContext context, {
     required String url,
     String? objectId,
+    String? statusId,
     String? cover,
     String? title,
     List<Status> playlist = const [],
@@ -44,6 +44,7 @@ class FloatingVideoOverlay {
           builder: (_) => VideoPage(
             url: url,
             objectId: objectId,
+            statusId: statusId,
             cover: cover,
             title: title,
             playlist: playlist,
@@ -59,6 +60,7 @@ class FloatingVideoOverlay {
       builder: (_) => _FloatingVideoWindow(
         initialUrl: url,
         initialObjectId: objectId,
+        initialStatusId: statusId,
         initialCover: cover,
         initialTitle: title,
         playlist: playlist,
@@ -70,7 +72,7 @@ class FloatingVideoOverlay {
             entry.remove();
           }
         },
-        onExpand: (curUrl, curObjId, curCover, curTitle, curIdx) {
+        onExpand: (curUrl, curObjId, curSid, curCover, curTitle, curIdx) {
           if (_entry == entry) {
             dismiss();
           } else {
@@ -81,6 +83,7 @@ class FloatingVideoOverlay {
               builder: (_) => VideoPage(
                 url: curUrl,
                 objectId: curObjId,
+                statusId: curSid,
                 cover: curCover,
                 title: curTitle,
                 playlist: playlist,
@@ -100,6 +103,7 @@ class FloatingVideoOverlay {
 class _FloatingVideoWindow extends ConsumerStatefulWidget {
   final String initialUrl;
   final String? initialObjectId;
+  final String? initialStatusId;
   final String? initialCover;
   final String? initialTitle;
   final List<Status> playlist;
@@ -108,6 +112,7 @@ class _FloatingVideoWindow extends ConsumerStatefulWidget {
   final void Function(
     String url,
     String? objectId,
+    String? statusId,
     String? cover,
     String? title,
     int playlistIndex,
@@ -116,6 +121,7 @@ class _FloatingVideoWindow extends ConsumerStatefulWidget {
   const _FloatingVideoWindow({
     required this.initialUrl,
     this.initialObjectId,
+    this.initialStatusId,
     this.initialCover,
     this.initialTitle,
     this.playlist = const [],
@@ -138,6 +144,7 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
 
   late String _url;
   String? _objectId;
+  String? _statusId;
   String? _cover;
   String? _title;
   late int _playlistIndex;
@@ -156,6 +163,7 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
     super.initState();
     _url = widget.initialUrl;
     _objectId = widget.initialObjectId;
+    _statusId = widget.initialStatusId;
     _cover = widget.initialCover;
     _title = widget.initialTitle;
     _playlistIndex = widget.initialPlaylistIndex;
@@ -177,32 +185,44 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
     });
 
     final settings = ref.read(settingsProvider);
-    final preferHttps = settings.videoDns || settings.httpDns;
-    final candidates = <String>[];
-    final oid = _objectId?.trim();
-    if (oid != null && oid.isNotEmpty) {
-      try {
-        final playback = await ShareCore.instance.videoPlayback(oid);
-        final qualities = VideoPage.extractLabeledQualities(playback);
-        if (qualities.isNotEmpty) {
-          final ordered = VideoPage.orderQualitiesForSettings(
-            qualities,
-            choice: settings.choiceOf('video_play_quality'),
-            isWifi: NetworkStatus.instance.isWifi,
-          );
-          for (final q in ordered) {
-            VideoPage.collectVariants(candidates, q.url, preferHttps: preferHttps);
-          }
-        }
-        for (final u in VideoPage.extractPlayableUrls(playback)) {
-          VideoPage.collectVariants(candidates, u, preferHttps: preferHttps);
-        }
-      } catch (_) {}
-    }
-    VideoPage.collectVariants(candidates, _url, preferHttps: preferHttps);
+    final resolved = await VideoPage.resolvePlaybackCandidates(
+      url: _url,
+      objectId: _objectId,
+      statusId: _statusId,
+      settings: settings,
+      isWifi: NetworkStatus.instance.isWifi,
+    );
+    if (!mounted) return;
+    if ((resolved.updatedObjectId ?? '').isNotEmpty) _objectId = resolved.updatedObjectId;
+    if ((resolved.updatedUrl ?? '').isNotEmpty) _url = resolved.updatedUrl!;
 
-    for (final candidate in candidates) {
+    final tried = <String>{};
+    if (await _tryCandidates(resolved.candidates, tried)) return;
+    if (!mounted) return;
+
+    if (!resolved.refreshedStatus && (_statusId?.trim().isNotEmpty ?? false)) {
+      final refreshed = await VideoPage.resolvePlaybackCandidates(
+        url: _url,
+        objectId: _objectId,
+        statusId: _statusId,
+        settings: settings,
+        isWifi: NetworkStatus.instance.isWifi,
+        forceStatusRefresh: true,
+      );
       if (!mounted) return;
+      if ((refreshed.updatedObjectId ?? '').isNotEmpty) _objectId = refreshed.updatedObjectId;
+      if ((refreshed.updatedUrl ?? '').isNotEmpty) _url = refreshed.updatedUrl!;
+      if (await _tryCandidates(refreshed.candidates, tried)) return;
+      if (!mounted) return;
+    }
+
+    setState(() => _error = '加载失败');
+  }
+
+  Future<bool> _tryCandidates(List<String> candidates, Set<String> tried) async {
+    for (final candidate in candidates) {
+      if (!mounted) return false;
+      if (!tried.add(candidate)) continue;
       VideoPlayerController? ctrl;
       try {
         ctrl = VideoPlayerController.networkUrl(
@@ -210,10 +230,10 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
           httpHeaders: _httpHeaders,
           videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
         );
-        await ctrl.initialize();
+        await ctrl.initialize().timeout(const Duration(seconds: 8));
         if (!mounted) {
           await ctrl.dispose();
-          return;
+          return false;
         }
         final prev = _controller;
         _controller = ctrl;
@@ -223,15 +243,12 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
         await ctrl.setVolume(1.0);
         await ctrl.play();
         if (mounted) setState(() => _ready = true);
-        return;
+        return true;
       } catch (_) {
         await ctrl?.dispose();
       }
     }
-
-    if (mounted) {
-      setState(() => _error = '加载失败');
-    }
+    return false;
   }
 
   void _onTick() {
@@ -251,6 +268,7 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
         _playlistIndex = nextIdx;
         _url = next.videoUrl ?? '';
         _objectId = next.videoObjectId;
+        _statusId = next.mblogid.isNotEmpty ? next.mblogid : next.id;
         _cover = next.videoCover;
         _title = next.textRaw;
         unawaited(_initPlayer());
@@ -303,7 +321,7 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
     final expandBtn = _MiniCornerButton(
       icon: Icons.open_in_full_rounded,
       tooltip: '全屏播放',
-      onTap: () => widget.onExpand(_url, _objectId, _cover, _title, _playlistIndex),
+      onTap: () => widget.onExpand(_url, _objectId, _statusId, _cover, _title, _playlistIndex),
     );
 
     return Positioned(
