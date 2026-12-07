@@ -7,11 +7,24 @@
 ///  * `https://weibo.com/<uid>/<mblogid>`
 ///  * `https://weibo.com/u/<uid>`、`https://weibo.com/<uid>`
 ///  * `https://weibo.com/n/<昵称>`
-///  * `https://m.weibo.cn/detail/<id>`、`https://m.weibo.cn/u/<uid>`
+///  * `https://m.weibo.cn/detail/<id>`、`https://m.weibo.cn/status/<id>`、`https://m.weibo.cn/<uid>/<id>`
+///  * `https://m.weibo.cn/u/<uid>`、`https://share.api.weibo.cn/share/<uid>,<id>.html`
 ///  * `https://m.weibo.cn/search?containerid=...&q=%23话题%23`
 enum DeepLinkKind { status, user, userName, search }
 
 class DeepLinkTarget {
+  static const _reservedUserSubpaths = <String>{
+    'profile',
+    'info',
+    'follow',
+    'fans',
+    'photos',
+    'album',
+    'home',
+    'manage',
+    'p',
+  };
+
   final DeepLinkKind kind;
 
   /// 微博 `mblogid`（详情）或数字 uid（用户）。
@@ -34,7 +47,8 @@ class DeepLinkTarget {
       if (type == 'browser' && depth < 3) {
         final nested = uri.queryParameters['url'] ?? uri.queryParameters['target'];
         if (nested != null && nested.isNotEmpty) {
-          return parse(Uri.parse(nested), depth + 1);
+          final nestedUri = Uri.tryParse(nested);
+          if (nestedUri != null) return parse(nestedUri, depth + 1);
         }
       }
 
@@ -62,43 +76,98 @@ class DeepLinkTarget {
     if (scheme != 'http' && scheme != 'https') return null;
     if (!host.endsWith('weibo.com') && !host.endsWith('weibo.cn')) return null;
 
-    // m.weibo.cn
+    if (host == 'share.api.weibo.cn') {
+      final qStatus = uri.queryParameters['weibo_id'] ??
+          uri.queryParameters['mid'] ??
+          uri.queryParameters['blog_id'] ??
+          uri.queryParameters['mblogid'] ??
+          uri.queryParameters['id'] ??
+          '';
+      if (qStatus.isNotEmpty) {
+        return DeepLinkTarget(kind: DeepLinkKind.status, value: qStatus);
+      }
+      if (segments.length >= 2 && segments[0] == 'share') {
+        final tail = segments[1].replaceFirst(RegExp(r'\.html?$', caseSensitive: false), '');
+        final parts = tail.split(',').where((s) => s.isNotEmpty).toList();
+        if (parts.isNotEmpty) {
+          return DeepLinkTarget(kind: DeepLinkKind.status, value: parts.last);
+        }
+      }
+      return null;
+    }
+
+    // m.weibo.cn / m.weibo.com / mobi.weibo.*
     if (host.startsWith('m.') || host.startsWith('mobi.')) {
-      if (segments.length >= 2 && segments[0] == 'detail') {
+      if (segments.length >= 2 &&
+          (segments[0] == 'detail' || segments[0] == 'status')) {
         return DeepLinkTarget(kind: DeepLinkKind.status, value: segments[1]);
       }
       if (segments.length >= 2 && (segments[0] == 'u' || segments[0] == 'profile')) {
         return DeepLinkTarget(kind: DeepLinkKind.user, value: segments[1]);
       }
+      if (segments.length >= 2 && segments[0] == 'n') {
+        return DeepLinkTarget(kind: DeepLinkKind.userName, keyword: segments[1]);
+      }
       if (segments.isNotEmpty && segments[0] == 'search') {
         final q = uri.queryParameters['q'] ?? '';
         if (q.isNotEmpty) return DeepLinkTarget(kind: DeepLinkKind.search, keyword: q);
       }
-      if (segments.length >= 2 && segments[0] == 'status') {
+      if (segments.isNotEmpty && segments[0] == 'p') {
+        final cid = uri.queryParameters['containerid'] ?? '';
+        for (final prefix in const ['107603', '100505']) {
+          if (cid.startsWith(prefix)) {
+            final uid = cid.substring(prefix.length);
+            if (_isNumeric(uid)) {
+              return DeepLinkTarget(kind: DeepLinkKind.user, value: uid);
+            }
+          }
+        }
+      }
+      if (segments.length == 1 && _isNumeric(segments[0])) {
+        return DeepLinkTarget(kind: DeepLinkKind.user, value: segments[0]);
+      }
+      if (segments.length >= 2 && _isNumeric(segments[0])) {
+        if (_reservedUserSubpaths.contains(segments[1].toLowerCase())) {
+          return DeepLinkTarget(kind: DeepLinkKind.user, value: segments[0]);
+        }
         return DeepLinkTarget(kind: DeepLinkKind.status, value: segments[1]);
+      }
+      final qMid = uri.queryParameters['mid'] ??
+          uri.queryParameters['mblogid'] ??
+          uri.queryParameters['blog_id'] ??
+          '';
+      if (qMid.isNotEmpty) {
+        return DeepLinkTarget(kind: DeepLinkKind.status, value: qMid);
       }
       return null;
     }
 
-    // weibo.com
+    // Only main desktop/WAP domains (weibo.com / www.weibo.com / weibo.cn).
+    if (host != 'weibo.com' &&
+        host != 'www.weibo.com' &&
+        host != 'weibo.cn' &&
+        host != 'www.weibo.cn') {
+      return null;
+    }
     if (segments.isEmpty) return null;
     if (segments[0] == 'n' && segments.length >= 2) {
       return DeepLinkTarget(kind: DeepLinkKind.userName, keyword: segments[1]);
     }
-    if (segments[0] == 'u' && segments.length >= 2) {
+    if ((segments[0] == 'u' || segments[0] == 'profile') && segments.length >= 2) {
       return DeepLinkTarget(kind: DeepLinkKind.user, value: segments[1]);
     }
     if (segments.length == 1 && _isNumeric(segments[0])) {
       return DeepLinkTarget(kind: DeepLinkKind.user, value: segments[0]);
     }
     if (segments.length >= 2 && _isNumeric(segments[0])) {
+      if (_reservedUserSubpaths.contains(segments[1].toLowerCase())) {
+        return DeepLinkTarget(kind: DeepLinkKind.user, value: segments[0]);
+      }
       // /<uid>/<mblogid>
       return DeepLinkTarget(kind: DeepLinkKind.status, value: segments[1]);
     }
-    if (segments[0] == 'detail' && segments.length >= 2) {
-      return DeepLinkTarget(kind: DeepLinkKind.status, value: segments[1]);
-    }
-    if (segments[0] == 'status' && segments.length >= 2) {
+    if ((segments[0] == 'detail' || segments[0] == 'status' || segments[0] == 'comment') &&
+        segments.length >= 2) {
       return DeepLinkTarget(kind: DeepLinkKind.status, value: segments[1]);
     }
     return null;

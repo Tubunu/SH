@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:share_app/core/api.dart';
+import 'package:share_app/core/deep_link.dart';
 import 'package:share_app/core/dm.dart';
 import 'package:share_app/core/emotions.dart';
 import 'package:share_app/core/feed_cache.dart';
@@ -4058,5 +4059,94 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(UserPage), findsOneWidget);
     expect(tester.widget<UserPage>(find.byType(UserPage)).uid, '123456');
+  });
+
+  test('DeepLinkTarget.parse supports mobile/web/share/visitor Weibo URL shapes', () {
+    final mNumeric = DeepLinkTarget.parse(
+      Uri.parse('https://m.weibo.cn/1642591402/5123456789012345'),
+    );
+    expect(mNumeric?.kind, DeepLinkKind.status);
+    expect(mNumeric?.value, '5123456789012345');
+
+    final mBid = DeepLinkTarget.parse(
+      Uri.parse('https://m.weibo.cn/1642591402/Qabc12345?from=groupchat'),
+    );
+    expect(mBid?.kind, DeepLinkKind.status);
+    expect(mBid?.value, 'Qabc12345');
+
+    final mUser = DeepLinkTarget.parse(Uri.parse('https://m.weibo.cn/1642591402'));
+    expect(mUser?.kind, DeepLinkKind.user);
+    expect(mUser?.value, '1642591402');
+
+    final profileSubpath = DeepLinkTarget.parse(
+      Uri.parse('https://weibo.com/1642591402/profile'),
+    );
+    expect(profileSubpath?.kind, DeepLinkKind.user);
+    expect(profileSubpath?.value, '1642591402');
+
+    final shareCard = DeepLinkTarget.parse(
+      Uri.parse('https://share.api.weibo.cn/share/123456,5123456789012345.html'),
+    );
+    expect(shareCard?.kind, DeepLinkKind.status);
+    expect(shareCard?.value, '5123456789012345');
+
+    final containerUser = DeepLinkTarget.parse(
+      Uri.parse('https://m.weibo.cn/p/index?containerid=1076031642591402'),
+    );
+    expect(containerUser?.kind, DeepLinkKind.user);
+    expect(containerUser?.value, '1642591402');
+
+    final wapComment = DeepLinkTarget.parse(
+      Uri.parse('https://weibo.cn/comment/Qabc12345'),
+    );
+    expect(wapComment?.kind, DeepLinkKind.status);
+    expect(wapComment?.value, 'Qabc12345');
+
+    final article = DeepLinkTarget.parse(
+      Uri.parse('https://card.weibo.com/article/m/show/id/23094012345'),
+    );
+    expect(article, isNull);
+
+    expect(
+      unwrapSinaRedirectUrl(
+        'https://passport.weibo.com/visitor/visitor?entry=miniblog&url=https%3A%2F%2Fweibo.com%2F1642591402%2FQabc12345',
+      ),
+      'https://weibo.com/1642591402/Qabc12345',
+    );
+  });
+
+  testWidgets('openRichSegment routes Weibo links from group chat to native UserPage instead of InAppWebPage',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => openRichSegment(
+                  ctx,
+                  const RichSegment(
+                    RichKind.link,
+                    'https://weibo.cn/sinaurl?u=https%3A%2F%2Fm.weibo.cn%2Fu%2F1642591402',
+                    href:
+                        'https://weibo.cn/sinaurl?u=https%3A%2F%2Fm.weibo.cn%2Fu%2F1642591402',
+                  ),
+                ),
+                child: const Text('TapWeiboLink'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('TapWeiboLink'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byType(UserPage), findsOneWidget);
+    expect(tester.widget<UserPage>(find.byType(UserPage)).uid, '1642591402');
+    expect(find.byType(InAppWebPage), findsNothing);
   });
 }

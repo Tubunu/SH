@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
+import '../../core/deep_link.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../../core/stopic.dart';
+import '../app_theme.dart';
+import '../detail/status_detail_page.dart';
 import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
 import '../search/search_page.dart';
@@ -75,19 +78,7 @@ Future<void> openRichSegment(
       }
       final rawUrl = _absolute(segment.href ?? segment.text);
       if (rawUrl == null) return;
-      var targetUrl = unwrapSinaRedirectUrl(rawUrl);
-      if ((settings?.browserHttps ?? true) && targetUrl.contains('t.cn/')) {
-        try {
-          final expanded = await ShareCore.instance.shortUrlExpand(targetUrl);
-          final list = expanded['urls'];
-          if (list is List && list.isNotEmpty && list.first is Map) {
-            final longUrl = '${list.first['url_long'] ?? ''}'.trim();
-            if (longUrl.startsWith('http')) {
-              targetUrl = unwrapSinaRedirectUrl(longUrl);
-            }
-          }
-        } catch (_) {}
-      }
+      final targetUrl = await _resolveExpandedUrl(rawUrl, settings: settings);
       if (!context.mounted) return;
 
       final expandedInline = resolveLinkPics?.call(targetUrl, segment.text);
@@ -114,6 +105,19 @@ Future<void> openRichSegment(
         }
       }
 
+      final targetUri = Uri.tryParse(targetUrl);
+      final deepLink = targetUri != null ? DeepLinkTarget.parse(targetUri) : null;
+      if (deepLink != null) {
+        await openDeepLinkTarget(
+          context,
+          deepLink,
+          fallbackUrl: targetUrl,
+          title: segment.text,
+          settings: settings,
+        );
+        return;
+      }
+
       await ShareActions.openWebUrl(
         context,
         targetUrl,
@@ -129,20 +133,273 @@ Future<void> openRichSegment(
 
 String unwrapSinaRedirectUrl(String url) {
   var current = url.trim();
-  for (var i = 0; i < 2; i++) {
+  for (var i = 0; i < 3; i++) {
     final uri = Uri.tryParse(current);
     if (uri == null) break;
     final host = uri.host.toLowerCase();
-    final isRedirector = (host.endsWith('weibo.cn') || host.endsWith('weibo.com')) &&
-        uri.path.toLowerCase().contains('sinaurl');
-    if (!isRedirector) break;
+    final path = uri.path.toLowerCase();
+    final isSinaUrl = (host.endsWith('weibo.cn') || host.endsWith('weibo.com')) &&
+        path.contains('sinaurl');
+    final isVisitor = host == 'passport.weibo.com' && path.contains('visitor');
+    if (!isSinaUrl && !isVisitor) break;
     final next = uri.queryParameters['u'] ??
         uri.queryParameters['url'] ??
         uri.queryParameters['toasturl'];
     if (next == null || next.trim().isEmpty) break;
-    current = next.trim();
+    final trimmed = next.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) break;
+    current = trimmed;
   }
   return current;
+}
+
+bool _isShortOrRedirectUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  final host = uri.host.toLowerCase();
+  final path = uri.path.toLowerCase();
+  if (host == 't.cn' || host.endsWith('.t.cn')) return true;
+  if ((host.endsWith('weibo.cn') || host.endsWith('weibo.com')) &&
+      path.contains('sinaurl')) {
+    return true;
+  }
+  return host == 'passport.weibo.com' && path.contains('visitor');
+}
+
+Future<String> _resolveExpandedUrl(String rawUrl, {AppSettings? settings}) async {
+  var current = unwrapSinaRedirectUrl(rawUrl);
+  final host = Uri.tryParse(current)?.host.toLowerCase() ?? '';
+  if (host == 't.cn' || host.endsWith('.t.cn')) {
+    try {
+      final expanded = await ShareCore.instance.shortUrlExpand(current);
+      final list = expanded['urls'];
+      if (list is List && list.isNotEmpty && list.first is Map) {
+        final longUrl = '${list.first['url_long'] ?? ''}'.trim();
+        if (longUrl.startsWith('http')) {
+          current = unwrapSinaRedirectUrl(longUrl);
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (_isShortOrRedirectUrl(current)) {
+    current = await _probeHttpRedirects(current);
+  }
+  return current;
+}
+
+Future<String> _probeHttpRedirects(String url) async {
+  var current = unwrapSinaRedirectUrl(url);
+  final client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 4)
+    ..userAgent =
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+  String cookie = '';
+  try {
+    cookie = await WeiboApi.instance.activeCookie();
+  } catch (_) {}
+  try {
+    for (var hop = 0; hop < 4; hop++) {
+      if (!_isShortOrRedirectUrl(current)) break;
+      final parsed = Uri.tryParse(current);
+      if (parsed == null) break;
+      final parsedLink = DeepLinkTarget.parse(parsed);
+      if (parsedLink != null) break;
+
+      String? nextRaw;
+      final headReq = await client.openUrl('HEAD', parsed);
+      headReq.followRedirects = false;
+      headReq.headers.set('Referer', 'https://weibo.com/');
+      if (cookie.isNotEmpty) headReq.headers.set('Cookie', cookie);
+      final headResp = await headReq.close();
+      final headLoc = headResp.headers.value(HttpHeaders.locationHeader);
+      final headStatus = headResp.statusCode;
+      await headResp.drain<void>().catchError((_) {});
+
+      if (headStatus >= 300 &&
+          headStatus < 400 &&
+          headLoc != null &&
+          headLoc.trim().isNotEmpty) {
+        nextRaw = headLoc.trim();
+      } else if (headStatus == 405 || headStatus == 200) {
+        final getReq = await client.openUrl('GET', parsed);
+        getReq.followRedirects = false;
+        getReq.headers.set('Referer', 'https://weibo.com/');
+        if (cookie.isNotEmpty) getReq.headers.set('Cookie', cookie);
+        final getResp = await getReq.close();
+        final getStatus = getResp.statusCode;
+        final getLoc = getResp.headers.value(HttpHeaders.locationHeader);
+        if (getStatus >= 300 &&
+            getStatus < 400 &&
+            getLoc != null &&
+            getLoc.trim().isNotEmpty) {
+          await getResp.drain<void>().catchError((_) {});
+          nextRaw = getLoc.trim();
+        } else if (getStatus == 200) {
+          final body = await utf8.decoder
+              .bind(getResp)
+              .take(16)
+              .join()
+              .catchError((_) => '');
+          nextRaw = _extractMetaOrJsRedirect(body);
+        } else {
+          await getResp.drain<void>().catchError((_) {});
+        }
+      }
+
+      if (nextRaw == null || nextRaw.isEmpty) break;
+      final nextUri = parsed.resolve(nextRaw);
+      final next = unwrapSinaRedirectUrl(nextUri.toString());
+      if (next == current) break;
+      current = next;
+    }
+  } catch (_) {
+  } finally {
+    client.close(force: true);
+  }
+  return current;
+}
+
+String? _extractMetaOrJsRedirect(String html) {
+  if (html.isEmpty) return null;
+  for (final re in [
+    RegExp(r'''http-equiv=["']refresh["'][^>]+url=([^"'\s>]+)''', caseSensitive: false),
+    RegExp(r'''location\.(?:replace|href)\s*\(?\s*["'](https?://[^"']+)["']''',
+        caseSensitive: false),
+    RegExp(r'''(https?:\\?/\\?/(?:m\.)?weibo\.(?:com|cn)/[^\s"'<>\\]+)''',
+        caseSensitive: false),
+  ]) {
+    final m = re.firstMatch(html);
+    if (m != null) {
+      final candidate = (m.group(1) ?? '').replaceAll(r'\/', '/').trim();
+      if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+/// Navigates to the native Share page represented by [target], falling back to
+/// [InAppWebPage] when [fallbackUrl] is given and native loading fails.
+Future<void> openDeepLinkTarget(
+  BuildContext context,
+  DeepLinkTarget target, {
+  String? fallbackUrl,
+  String title = '链接',
+  AppSettings? settings,
+  bool showLoading = true,
+}) async {
+  final navigator = Navigator.of(context);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  switch (target.kind) {
+    case DeepLinkKind.user:
+      navigator.push(MaterialPageRoute(
+        builder: (_) => UserPage(uid: target.value),
+      ));
+      return;
+
+    case DeepLinkKind.search:
+      navigator.push(MaterialPageRoute(
+        builder: (_) => SearchPage(initialKeyword: target.keyword),
+      ));
+      return;
+
+    case DeepLinkKind.status:
+    case DeepLinkKind.userName:
+      var cancelled = false;
+      var dialogOpen = false;
+      if (showLoading) {
+        dialogOpen = true;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          barrierColor: Colors.black26,
+          builder: (_) => PopScope(
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) {
+                dialogOpen = false;
+                cancelled = true;
+              }
+            },
+            child: Center(
+              child: Container(
+                width: 68,
+                height: 68,
+                decoration: BoxDecoration(
+                  color: ShareColors.cardBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                alignment: Alignment.center,
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: ShareColors.accent,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ).whenComplete(() {
+          dialogOpen = false;
+        });
+      }
+
+      void closeDialog() {
+        if (dialogOpen && navigator.canPop()) {
+          dialogOpen = false;
+          navigator.pop();
+        }
+      }
+
+      try {
+        if (target.kind == DeepLinkKind.status) {
+          final status = await WeiboApi.instance.status(target.value);
+          closeDialog();
+          if (cancelled || !context.mounted) return;
+          navigator.push(MaterialPageRoute(
+            builder: (_) => StatusDetailPage(status: status),
+          ));
+        } else {
+          final uid = await WeiboApi.instance.userIdByName(target.keyword);
+          closeDialog();
+          if (cancelled || !context.mounted) return;
+          if (uid == null || uid.isEmpty) {
+            messenger?.showSnackBar(
+              SnackBar(content: Text('找不到用户「${target.keyword}」')),
+            );
+            return;
+          }
+          navigator.push(MaterialPageRoute(
+            builder: (_) => UserPage(uid: uid, initialName: target.keyword),
+          ));
+        }
+      } catch (e) {
+        closeDialog();
+        if (cancelled || !context.mounted) return;
+        if (fallbackUrl != null && fallbackUrl.isNotEmpty) {
+          await ShareActions.openWebUrl(
+            context,
+            fallbackUrl,
+            title: title,
+            settings: settings,
+            allowNativeIntercept: false,
+          );
+        } else {
+          final text = e.toString();
+          final marker = text.indexOf('AnyhowException(');
+          final readable = marker >= 0
+              ? text
+                  .substring(marker + 'AnyhowException('.length)
+                  .replaceAll(RegExp(r'\)+$'), '')
+                  .trim()
+              : text;
+          messenger?.showSnackBar(SnackBar(content: Text(readable)));
+        }
+      }
+  }
 }
 
 String upgradeSinaImgHttps(String url) {

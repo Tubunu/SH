@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../core/api.dart';
+import '../../core/deep_link.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
@@ -20,8 +21,14 @@ import 'share_actions.dart';
 class InAppWebPage extends ConsumerStatefulWidget {
   final String url;
   final String title;
+  final bool allowNativeIntercept;
 
-  const InAppWebPage({super.key, required this.url, required this.title});
+  const InAppWebPage({
+    super.key,
+    required this.url,
+    required this.title,
+    this.allowNativeIntercept = true,
+  });
 
   @override
   ConsumerState<InAppWebPage> createState() => _InAppWebPageState();
@@ -51,6 +58,20 @@ class _InAppWebPageState extends ConsumerState<InAppWebPage> {
                 pics: [Pic(url: normalized, large: ShareActions.originalUrl(normalized))],
               );
               return NavigationDecision.prevent;
+            }
+            if (widget.allowNativeIntercept && mounted) {
+              final uri = Uri.tryParse(unwrapped);
+              final deepLink = uri != null ? DeepLinkTarget.parse(uri) : null;
+              if (deepLink != null) {
+                openDeepLinkTarget(
+                  context,
+                  deepLink,
+                  fallbackUrl: unwrapped,
+                  title: widget.title,
+                  settings: ref.read(settingsProvider),
+                );
+                return NavigationDecision.prevent;
+              }
             }
           }
           return NavigationDecision.navigate;

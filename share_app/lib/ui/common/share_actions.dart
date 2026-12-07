@@ -159,6 +159,7 @@ class ShareActions {
     String url, {
     String title = '网页',
     AppSettings? settings,
+    bool allowNativeIntercept = true,
   }) async {
     final effective = settings ?? const AppSettings();
     if (!effective.internalAppBrowser) {
@@ -171,7 +172,13 @@ class ShareActions {
     }
     if (!context.mounted) return;
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => InAppWebPage(url: url, title: title)),
+      MaterialPageRoute(
+        builder: (_) => InAppWebPage(
+          url: url,
+          title: title,
+          allowNativeIntercept: allowNativeIntercept,
+        ),
+      ),
     );
   }
 

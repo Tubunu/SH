@@ -4,12 +4,10 @@ import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../core/api.dart';
 import '../core/deep_link.dart';
+import '../core/settings.dart';
 import 'common/in_app_web_page.dart';
-import 'detail/status_detail_page.dart';
-import 'profile/user_page.dart';
-import 'search/search_page.dart';
+import 'common/segment_actions.dart';
 
 /// 监听系统传来的深链接（冷启动 + 运行期），翻译成应用内页面。
 ///
@@ -70,68 +68,25 @@ class _DeepLinkListenerState extends ConsumerState<DeepLinkListener> {
       return;
     }
 
-    final navigator = Navigator.of(context);
-    try {
-      switch (target.kind) {
-        case DeepLinkKind.status:
-          final status = await WeiboApi.instance.status(target.value);
-          if (!mounted) return;
-          navigator.push(MaterialPageRoute(
-            builder: (_) => StatusDetailPage(status: status),
-          ));
-        case DeepLinkKind.user:
-          if (!mounted) return;
-          navigator.push(MaterialPageRoute(
-            builder: (_) => UserPage(uid: target.value),
-          ));
-        case DeepLinkKind.userName:
-          final uid = await WeiboApi.instance.userIdByName(target.keyword);
-          if (!mounted) return;
-          if (uid == null) {
-            _toast('找不到用户「${target.keyword}」');
-            return;
-          }
-          navigator.push(MaterialPageRoute(
-            builder: (_) => UserPage(uid: uid, initialName: target.keyword),
-          ));
-        case DeepLinkKind.search:
-          if (!mounted) return;
-          navigator.push(MaterialPageRoute(
-            builder: (_) => SearchPage(initialKeyword: target.keyword),
-          ));
-      }
-    } catch (e) {
-      if (!mounted) return;
-      // 打不开就退到内置浏览器，至少不让链接变成死路。
-      _toast(_humanize(e));
-      _openWeb(uri, '链接');
-    }
+    await openDeepLinkTarget(
+      context,
+      target,
+      fallbackUrl: uri.toString(),
+      title: '链接',
+      settings: ref.read(settingsProvider),
+      showLoading: false,
+    );
   }
 
   void _openWeb(Uri uri, String title) {
     if (!mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => InAppWebPage(url: uri.toString(), title: title),
+      builder: (_) => InAppWebPage(
+        url: uri.toString(),
+        title: title,
+        allowNativeIntercept: false,
+      ),
     ));
-  }
-
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
-    );
-  }
-
-  String _humanize(Object error) {
-    final text = error.toString();
-    final marker = text.indexOf('AnyhowException(');
-    if (marker >= 0) {
-      return text
-          .substring(marker + 'AnyhowException('.length)
-          .replaceAll(RegExp(r'\)+$'), '')
-          .trim();
-    }
-    return text;
   }
 
   @override
