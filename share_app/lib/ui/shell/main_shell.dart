@@ -289,7 +289,8 @@ class _MainShellState extends ConsumerState<MainShell>
       });
     }
     final unread = settings.filteredUnreadCount(_hint, applyRedDotFilter: true);
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final bottomInset = mediaPadding.bottom;
 
     final coloredNav =
         settings.navigationThemeColor && settings.toolBarColorTheme && !ShareColors.isDark;
@@ -314,12 +315,11 @@ class _MainShellState extends ConsumerState<MainShell>
               ),
             ],
     );
-    final barContent = BottomAppBar(
+    // 不用 BottomAppBar：Flutter 3.47 在它内部写死了 SafeArea（top/left/right/bottom 全开），
+    // 而 MainShell 的 Scaffold 没有 appBar、body 不会剥离顶部 padding，于是状态栏高度
+    // 被算进底栏，图标被挤到很靠下。高度与内边距改为显式声明。
+    final barContent = SizedBox(
       height: 48,
-      padding: EdgeInsets.zero,
-      color: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
       child: Row(
         children: [
           _tab(
@@ -359,6 +359,18 @@ class _MainShellState extends ConsumerState<MainShell>
       ),
     );
 
+    final barPadding = EdgeInsets.only(
+      left: mediaPadding.left,
+      right: mediaPadding.right,
+      bottom: bottomInset,
+    );
+    // 保留一层透明 Material：tab 里的 InkWell 要靠它画水波纹，
+    // 而它必须压在 barDecor 的底色之上。
+    final barInner = Padding(
+      padding: barPadding,
+      child: Material(type: MaterialType.transparency, child: barContent),
+    );
+
     final bar = hideBottomNav
         ? null
         : (navAnimDuration > Duration.zero
@@ -366,11 +378,11 @@ class _MainShellState extends ConsumerState<MainShell>
                 duration: navAnimDuration,
                 curve: Curves.easeOutCubic,
                 decoration: barDecor,
-                child: barContent,
+                child: barInner,
               )
             : DecoratedBox(
                 decoration: barDecor,
-                child: barContent,
+                child: barInner,
               ));
 
     final fromLeft = settings.showDrawerFromLeft;

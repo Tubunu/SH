@@ -1166,11 +1166,14 @@ class FeedPageState extends ConsumerState<FeedPage> with WidgetsBindingObserver 
     }
 
     final cardStyle = ref.watch(settingsProvider).cardStyle;
+    // 底栏实际占 48 + 系统手势条高度，列表尾部留白必须按这个算，
+    // 否则最后一条微博的尾部会被底栏盖住。
+    final navPad = 48 + MediaQuery.paddingOf(context).bottom;
     final list = ListView.separated(
       controller: _controller,
       scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.only(bottom: cardStyle ? 76 : 68),
+      padding: EdgeInsets.only(bottom: navPad + (cardStyle ? 28 : 20)),
       itemCount: _items.length + 1,
       separatorBuilder: (_, index) {
         if (index == _items.length - 1) return const SizedBox.shrink();
