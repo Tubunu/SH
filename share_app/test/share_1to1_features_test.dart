@@ -445,6 +445,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byType(BackButton), findsOneWidget);
     expect(find.text('登录微博账号'), findsOneWidget);
+    expect(find.text('网页授权'), findsOneWidget);
+    expect(find.text('短信登录'), findsOneWidget);
+    expect(find.text('Cookie'), findsOneWidget);
+    expect(find.text('账号密码'), findsNothing);
   });
 
   testWidgets('ThemePage renders 21 rows + bottom toggles without navigation crash', (tester) async {
