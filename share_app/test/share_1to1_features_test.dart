@@ -4451,4 +4451,33 @@ void main() {
     route.handleCancelBackGesture();
     await tester.pumpAndSettle();
   });
+
+  test('SessionNotifier.normalizeCookieInput handles TSV, Netscape, wrapped JSON, colon, and padded bare SUB',
+      () async {
+    expect(
+      SessionNotifier.normalizeCookieInput('SUB\t_2A25abcDEF==\t.weibo.com\t/\t2027-01-01\nSUBP\t0033Wrxs\t.weibo.com\t/'),
+      'SUB=_2A25abcDEF==; SUBP=0033Wrxs',
+    );
+    expect(
+      SessionNotifier.normalizeCookieInput('.weibo.com\tTRUE\t/\tTRUE\t1800000000\tSUB\t_2A25netscape'),
+      'SUB=_2A25netscape',
+    );
+    expect(
+      SessionNotifier.normalizeCookieInput('{"url":"https://weibo.com","cookies":[{"name":"sub","value":"_2A25wrap"},{"name":"xsrf-token","value":"x123"}]}'),
+      'SUB=_2A25wrap; XSRF-TOKEN=x123',
+    );
+    expect(
+      SessionNotifier.normalizeCookieInput('SUB: _2A25colonToken\nXSRF-TOKEN: tok9'),
+      'SUB=_2A25colonToken; XSRF-TOKEN=tok9',
+    );
+    expect(
+      SessionNotifier.normalizeCookieInput('"_2A25BareTokenWithPadding123=="'),
+      'SUB=_2A25BareTokenWithPadding123==',
+    );
+
+    final notifier = SessionNotifier(initialAccount: const SessionAccount(uid: '0', screenName: 'guest', avatar: '', isGuest: true, active: false));
+    final ok = await notifier.loginWithCookie('SUBP=0033Wrxs; XSRF-TOKEN=abc');
+    expect(ok, isFalse);
+    expect(notifier.state.error, contains('HttpOnly'));
+  });
 }

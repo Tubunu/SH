@@ -239,7 +239,15 @@ class SessionNotifier extends StateNotifier<SessionState> {
     state = state.copyWith(loading: true, clearError: true);
     final normalized = _extractCookieHeader(cookie) ?? cookie.trim();
     if (normalized.isEmpty || !normalized.contains('SUB=')) {
-      state = state.copyWith(loading: false, error: 'Cookie 中未找到有效的 SUB= 字段');
+      final hasCompanionOnly = normalized.contains('SUBP=') ||
+          normalized.contains('XSRF-TOKEN=') ||
+          normalized.contains('SCF=');
+      state = state.copyWith(
+        loading: false,
+        error: hasCompanionOnly
+            ? '缺少核心 HttpOnly 字段 SUB=（浏览器控制台 document.cookie 看不到 SUB）。请从 F12「Network 请求头 Cookie:」或「Application -> Cookies -> SUB」或 Cookie-Editor 复制完整 Cookie'
+            : 'Cookie 中未找到有效的 SUB= 字段，请粘贴包含 SUB= 的完整 Cookie 或裸 SUB 值',
+      );
       return false;
     }
     try {
@@ -397,38 +405,76 @@ class SessionNotifier extends StateNotifier<SessionState> {
     return jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
+  static String _sanitizeCookieValue(String raw) {
+    var v = raw.trim().replaceAll(RegExp(r'[\r\n\t\u200B-\u200D\uFEFF]'), '');
+    if ((v.startsWith('"') && v.endsWith('"') && v.length >= 2) ||
+        (v.startsWith("'") && v.endsWith("'") && v.length >= 2)) {
+      v = v.substring(1, v.length - 1).trim();
+    }
+    return v;
+  }
+
+  static bool _isAsciiHeaderSafe(String value) {
+    if (value.isEmpty) return false;
+    for (final unit in value.codeUnits) {
+      if (unit < 0x20 || unit >= 0x7F) return false;
+    }
+    return true;
+  }
+
+  static void _putCookiePair(String rawName, String rawValue, Map<String, String> out) {
+    final k = rawName.trim();
+    final v = _sanitizeCookieValue(rawValue);
+    if (k.isEmpty || v.isEmpty || _cookieAttrNames.contains(k.toLowerCase())) {
+      return;
+    }
+    if (!_isAsciiHeaderSafe(k) || !_isAsciiHeaderSafe(v)) return;
+    final canonical = _canonicalCookieNames[k.toLowerCase()] ?? k;
+    out[canonical] = v;
+  }
+
+  static void _collectJsonCookies(dynamic decoded, Map<String, String> out) {
+    if (decoded is List) {
+      for (final item in decoded) {
+        if (item is Map) {
+          final name = '${item['name'] ?? item['Name'] ?? ''}'.trim();
+          final value = '${item['value'] ?? item['Value'] ?? ''}'.trim();
+          if (name.isNotEmpty && value.isNotEmpty) {
+            _putCookiePair(name, value, out);
+          }
+        }
+      }
+      return;
+    }
+    if (decoded is Map) {
+      final nestedCookies = decoded['cookies'] ??
+          (decoded['data'] is Map ? (decoded['data'] as Map)['cookies'] : null);
+      if (nestedCookies is List) {
+        _collectJsonCookies(nestedCookies, out);
+        if (out.isNotEmpty) return;
+      }
+      for (final entry in decoded.entries) {
+        final k = '${entry.key}'.trim();
+        final v = '${entry.value ?? ''}'.trim();
+        if (k.isNotEmpty && v.isNotEmpty && entry.value is! Map && entry.value is! List) {
+          _putCookiePair(k, v, out);
+        }
+      }
+    }
+  }
+
   static void _collectCleanCookiesStatic(String raw, Map<String, String> out) {
-    final trimmed = raw.trim();
+    final trimmed = raw.trim().replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '');
     if (trimmed.isEmpty) return;
 
-    // 1. Browser extension JSON exports: [{"name":"SUB","value":"..."}] or {"SUB":"..."}
+    // 1. Browser extension JSON exports: [{"name":"SUB","value":"..."}],
+    //    {"cookies": [...]}, or {"SUB":"..."}
     if ((trimmed.startsWith('[') && trimmed.endsWith(']')) ||
         (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
       try {
         final decoded = jsonDecode(trimmed);
-        if (decoded is List) {
-          for (final item in decoded) {
-            if (item is Map) {
-              final name = '${item['name'] ?? item['Name'] ?? ''}'.trim();
-              final value = '${item['value'] ?? item['Value'] ?? ''}'.trim();
-              if (name.isNotEmpty && value.isNotEmpty) {
-                final canonical = _canonicalCookieNames[name.toLowerCase()] ?? name;
-                out[canonical] = value;
-              }
-            }
-          }
-          if (out.isNotEmpty) return;
-        } else if (decoded is Map) {
-          for (final entry in decoded.entries) {
-            final k = '${entry.key}'.trim();
-            final v = '${entry.value}'.trim();
-            if (k.isNotEmpty && v.isNotEmpty && entry.value is! Map && entry.value is! List) {
-              final canonical = _canonicalCookieNames[k.toLowerCase()] ?? k;
-              out[canonical] = v;
-            }
-          }
-          if (out.isNotEmpty) return;
-        }
+        _collectJsonCookies(decoded, out);
+        if (out.isNotEmpty) return;
       } catch (_) {}
     }
 
@@ -442,15 +488,57 @@ class SessionNotifier extends StateNotifier<SessionState> {
       effective = curlMatch.group(1)!.trim();
     }
 
-    // 3. Multi-line HTTP headers / Cookie strings
+    // 2.5. Bare SUB token copied directly without `SUB=` (must run before `=` pair
+    //      splitting so trailing base64 `=` / `==` padding is not misread as `key=value`,
+    //      while leaving TSV / `Name: value` / multi-line strings to step 3).
+    if (!effective.contains('\t') && !effective.contains(':')) {
+      final bareCandidate = _sanitizeCookieValue(effective);
+      if (!bareCandidate.contains(';') &&
+          !bareCandidate.contains(RegExp(r'\s')) &&
+          bareCandidate.length >= 20 &&
+          _isAsciiHeaderSafe(bareCandidate) &&
+          (!bareCandidate.contains('=') ||
+              RegExp(r'^[A-Za-z0-9._\-+/%]+={1,3}$').hasMatch(bareCandidate))) {
+        out['SUB'] = bareCandidate;
+        return;
+      }
+    }
+
+    // 3. Multi-line HTTP headers / DevTools TSV tables / Netscape cookies.txt / Cookie strings
     for (var line in effective.split(RegExp(r'[\r\n]+'))) {
       line = line.trim();
-      if (line.isEmpty) continue;
+      if (line.isEmpty || line.startsWith('#')) continue;
+
+      // Tab-separated DevTools Application->Cookies rows or Netscape cookies.txt
+      if (line.contains('\t')) {
+        final cols = line.split('\t');
+        if (cols.length >= 7 &&
+            (cols[1].trim().toUpperCase() == 'TRUE' ||
+                cols[1].trim().toUpperCase() == 'FALSE')) {
+          _putCookiePair(cols[5], cols[6], out);
+          continue;
+        }
+        if (cols.length >= 2) {
+          final c0 = cols[0].trim();
+          final c1 = cols[1].trim();
+          if (c0.toLowerCase() != 'name' &&
+              c0.isNotEmpty &&
+              c1.isNotEmpty &&
+              !c0.contains(' ')) {
+            _putCookiePair(c0, c1, out);
+            continue;
+          }
+        }
+      }
+
       final headerMatch = RegExp(r'^([A-Za-z0-9\-_]+)\s*:\s*(.*)$').firstMatch(line);
       if (headerMatch != null) {
         final hdrName = headerMatch.group(1)!.toLowerCase();
         if (hdrName == 'cookie' || hdrName == 'set-cookie') {
           line = headerMatch.group(2)!.trim();
+        } else if (_canonicalCookieNames.containsKey(hdrName)) {
+          _putCookiePair(headerMatch.group(1)!, headerMatch.group(2)!, out);
+          continue;
         } else {
           // Skip unrelated pasted HTTP headers such as User-Agent:, Referer:, Accept:, etc.
           continue;
@@ -461,25 +549,10 @@ class SessionNotifier extends StateNotifier<SessionState> {
         final eq = t.indexOf('=');
         if (eq <= 0) continue;
         final k = t.substring(0, eq).trim();
-        var v = t.substring(eq + 1).trim();
-        if ((v.startsWith('"') && v.endsWith('"') && v.length >= 2) ||
-            (v.startsWith("'") && v.endsWith("'") && v.length >= 2)) {
-          v = v.substring(1, v.length - 1);
-        }
-        if (k.isEmpty || v.isEmpty || _cookieAttrNames.contains(k.toLowerCase())) {
-          continue;
-        }
-        final canonical = _canonicalCookieNames[k.toLowerCase()] ?? k;
-        out[canonical] = v;
+        final v = t.substring(eq + 1).trim();
+        if (k.contains(' ')) continue;
+        _putCookiePair(k, v, out);
       }
-    }
-
-    // 4. Bare SUB token copied directly without `SUB=`
-    if (out.isEmpty &&
-        !effective.contains('=') &&
-        !effective.contains(RegExp(r'\s')) &&
-        effective.length >= 20) {
-      out['SUB'] = effective;
     }
   }
 

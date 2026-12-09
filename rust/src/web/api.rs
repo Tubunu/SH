@@ -25,13 +25,15 @@ fn extract_json(body: &str) -> Option<Value> {
     serde_json::from_str(&body[start..=end]).ok()
 }
 
-/// Fetches a fresh XSRF token by touching the site root. Weibo only hands it
-/// out together with a normal HTML navigation, not on `ajax` calls.
+/// Fetches a fresh XSRF token by touching `weibo.com/ajax/statuses/config`
+/// and the site root using pure HTML headers (without `X-Requested-With`).
 pub async fn refresh_xsrf(client: &WebClient) -> WebResult<()> {
-    let response = client
-        .get_raw(WEIBO_BASE, WEIBO_BASE)
-        .await?;
-    let _ = response;
+    let _ = client
+        .get(&format!("{WEIBO_BASE}/ajax/statuses/config"), WEIBO_BASE)
+        .await;
+    if client.cookie_value("XSRF-TOKEN").is_none() {
+        let _ = client.get_html(WEIBO_BASE, WEIBO_BASE).await?;
+    }
     Ok(())
 }
 
@@ -237,29 +239,95 @@ fn js_random() -> String {
     format!("0.{nanos}")
 }
 
+/// Extracts `(uid, screen_name, avatar)` from `https://weibo.com/ajax/statuses/config`
+/// or `https://m.weibo.cn/profile/info` JSON payloads.
+pub(crate) fn extract_user_from_statuses_config(val: &Value) -> (String, String, String) {
+    let data = val.get("data").unwrap_or(val);
+    if data.get("login").and_then(|v| v.as_bool()) == Some(false) {
+        return (String::new(), String::new(), String::new());
+    }
+    let uid = data
+        .get("uid")
+        .or_else(|| data.pointer("/user/idstr"))
+        .or_else(|| data.pointer("/user/id"))
+        .map(json_val_to_id)
+        .unwrap_or_default();
+    if !is_valid_numeric_uid(&uid) {
+        return (String::new(), String::new(), String::new());
+    }
+    let user = data.get("user");
+    let screen_name = user
+        .and_then(|u| u.get("screen_name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let avatar = user
+        .and_then(|u| {
+            u.get("avatar_hd")
+                .or_else(|| u.get("avatar_large"))
+                .or_else(|| u.get("profile_image_url"))
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    (uid, screen_name, avatar)
+}
+
 /// Resolves the account behind the current cookie jar.
-/// Checks `m.weibo.cn/api/config`, `weibo.com/` (`$CONFIG`), and `weibo.cn/` so both
-/// mobile-web and desktop `weibo.com` cookies resolve UID + profile cleanly.
+/// Checks `m.weibo.cn/api/config`, `weibo.com/ajax/statuses/config`, `weibo.com/` (`$CONFIG`),
+/// `m.weibo.cn/profile/info`, and `weibo.cn/` so both mobile-web and desktop `weibo.com`
+/// cookies resolve UID + profile cleanly.
 pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
     let mut uid = String::new();
     let mut screen_name = String::new();
     let mut avatar = String::new();
 
-    if let Ok(config) = client.get(&format!("{M_BASE}/api/config"), M_BASE).await {
-        let login = config
-            .pointer("/data/login")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if login {
-            uid = config
-                .pointer("/data/uid")
-                .map(json_val_to_id)
-                .unwrap_or_default();
+    // 1. Desktop weibo.com JSON config (also refreshes XSRF-TOKEN if needed).
+    for attempt in 0..=1 {
+        let had_xsrf = client.cookie_value("XSRF-TOKEN").is_some();
+        if let Ok(cfg) = client
+            .get(&format!("{WEIBO_BASE}/ajax/statuses/config"), WEIBO_BASE)
+            .await
+        {
+            let (u, n, a) = extract_user_from_statuses_config(&cfg);
+            if !u.is_empty() {
+                uid = u;
+                screen_name = n;
+                avatar = a;
+                break;
+            }
+        }
+        if attempt == 0 && !had_xsrf && client.cookie_value("XSRF-TOKEN").is_some() {
+            continue;
+        }
+        break;
+    }
+
+    // 2. Mobile Web session check with Android Chrome UA + MWeibo-Pwa: 1.
+    if uid.is_empty() {
+        if let Ok(config) = client
+            .get_mobile_json(&format!("{M_BASE}/api/config"), M_BASE)
+            .await
+        {
+            let login = config
+                .pointer("/data/login")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if login {
+                let candidate = config
+                    .pointer("/data/uid")
+                    .map(json_val_to_id)
+                    .unwrap_or_default();
+                if is_valid_numeric_uid(&candidate) {
+                    uid = candidate;
+                }
+            }
         }
     }
 
+    // 3. Desktop weibo.com HTML ($CONFIG) using pure HTML headers (no X-Requested-With).
     if uid.is_empty() {
-        if let Ok(html) = client.get_raw(WEIBO_BASE, WEIBO_BASE).await {
+        if let Ok(html) = client.get_html(WEIBO_BASE, WEIBO_BASE).await {
             let (u, n, a) = extract_user_from_weibo_html(&html);
             if !u.is_empty() {
                 uid = u;
@@ -273,8 +341,28 @@ pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
         }
     }
 
+    // 4. Mobile profile info JSON fallback.
     if uid.is_empty() {
-        if let Ok(html) = client.get_raw("https://weibo.cn/", "https://weibo.cn/").await {
+        if let Ok(info) = client
+            .get_mobile_json(&format!("{M_BASE}/profile/info"), M_BASE)
+            .await
+        {
+            let (u, n, a) = extract_user_from_statuses_config(&info);
+            if !u.is_empty() {
+                uid = u;
+                if screen_name.is_empty() {
+                    screen_name = n;
+                }
+                if avatar.is_empty() {
+                    avatar = a;
+                }
+            }
+        }
+    }
+
+    // 5. Legacy weibo.cn HTML using pure HTML headers.
+    if uid.is_empty() {
+        if let Ok(html) = client.get_html("https://weibo.cn/", "https://weibo.cn/").await {
             let (u, n, a) = extract_user_from_weibo_html(&html);
             if !u.is_empty() {
                 uid = u;
@@ -340,6 +428,31 @@ pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
                     account.avatar = user
                         .get("avatar_hd")
                         .or_else(|| user.get("avatar_large"))
+                        .or_else(|| user.get("profile_image_url"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+            }
+        }
+    }
+
+    if account.screen_name.is_empty() || account.avatar.is_empty() {
+        if let Ok(info) = client
+            .get_mobile_json(&format!("{M_BASE}/api/container/getIndex?type=uid&value={uid}"), M_BASE)
+            .await
+        {
+            if let Some(user) = info.pointer("/data/userInfo") {
+                if account.screen_name.is_empty() {
+                    account.screen_name = user
+                        .get("screen_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+                if account.avatar.is_empty() {
+                    account.avatar = user
+                        .get("avatar_hd")
                         .or_else(|| user.get("profile_image_url"))
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
@@ -984,4 +1097,55 @@ pub fn urlencode(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::cookies::CookieJar;
+
+    #[test]
+    fn test_extract_user_from_statuses_config() {
+        let logged_in = json!({
+            "ok": 1,
+            "data": {
+                "login": true,
+                "uid": 1642591402,
+                "user": {
+                    "idstr": "1642591402",
+                    "screen_name": "测试用户",
+                    "avatar_hd": "https://tvax1.sinaimg.cn/test.jpg"
+                }
+            }
+        });
+        assert_eq!(
+            extract_user_from_statuses_config(&logged_in),
+            (
+                "1642591402".to_string(),
+                "测试用户".to_string(),
+                "https://tvax1.sinaimg.cn/test.jpg".to_string(),
+            )
+        );
+
+        let logged_out = json!({
+            "ok": 1,
+            "data": {
+                "login": false,
+                "uid": "1642591402"
+            }
+        });
+        assert_eq!(
+            extract_user_from_statuses_config(&logged_out),
+            (String::new(), String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn test_cookie_jar_import_strips_cr_quotes_and_canonicalizes() {
+        let mut jar = CookieJar::new();
+        let n = jar.import("cookie: sub=\"_2A25abc==\";\r\nxsrf-token='tok9'; path=/; HttpOnly");
+        assert_eq!(n, 2);
+        assert_eq!(jar.get("SUB"), Some("_2A25abc=="));
+        assert_eq!(jar.get("XSRF-TOKEN"), Some("tok9"));
+    }
 }

@@ -24,20 +24,36 @@ impl CookieJar {
     /// Returns the number of cookie pairs accepted.
     pub fn import(&mut self, raw: &str) -> usize {
         let mut count = 0;
-        let normalized = raw.replace('\n', ";").replace("Cookie:", "");
-        for part in normalized.split(';') {
-            let part = part.trim();
-            if part.is_empty() {
-                continue;
+        let normalized = raw.replace('\r', "");
+        for line in normalized.lines() {
+            let mut line = line.trim();
+            if let Some((hdr, rest)) = line.split_once(':') {
+                if hdr.trim().eq_ignore_ascii_case("cookie")
+                    || hdr.trim().eq_ignore_ascii_case("set-cookie")
+                {
+                    line = rest.trim();
+                }
             }
-            if let Some((k, v)) = part.split_once('=') {
-                let k = k.trim();
-                let v = v.trim();
-                if k.is_empty() || v.is_empty() || is_cookie_attribute(k) {
+            for part in line.split(';') {
+                let part = part.trim();
+                if part.is_empty() {
                     continue;
                 }
-                self.map.insert(k.to_string(), v.to_string());
-                count += 1;
+                if let Some((k, v)) = part.split_once('=') {
+                    let k = k.trim();
+                    let v = v.trim().trim_matches('"').trim_matches('\'');
+                    if k.is_empty()
+                        || v.is_empty()
+                        || is_cookie_attribute(k)
+                        || !is_header_safe(k)
+                        || !is_header_safe(v)
+                    {
+                        continue;
+                    }
+                    let canonical = canonical_cookie_name(k);
+                    self.map.insert(canonical.to_string(), v.to_string());
+                    count += 1;
+                }
             }
         }
         count
@@ -132,4 +148,22 @@ pub fn is_cookie_attribute(key: &str) -> bool {
         key.trim().to_ascii_lowercase().as_str(),
         "expires" | "max-age" | "domain" | "path" | "samesite" | "priority" | "httponly" | "secure"
     )
+}
+
+fn is_header_safe(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+fn canonical_cookie_name(key: &str) -> &str {
+    if key.eq_ignore_ascii_case("sub") {
+        "SUB"
+    } else if key.eq_ignore_ascii_case("subp") {
+        "SUBP"
+    } else if key.eq_ignore_ascii_case("xsrf-token") {
+        "XSRF-TOKEN"
+    } else if key.eq_ignore_ascii_case("ssologinstate") {
+        "SSOLoginState"
+    } else {
+        key
+    }
 }

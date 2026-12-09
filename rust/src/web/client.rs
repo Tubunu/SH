@@ -16,7 +16,10 @@ use serde_json::Value;
 use super::cookies::CookieJar;
 
 pub const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-     (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+     (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+pub const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
 pub const WEIBO_BASE: &str = "https://weibo.com";
 
@@ -204,6 +207,78 @@ impl WebClient {
             return Err(WebError::unauthenticated());
         }
         response.text().await.map_err(WebError::network)
+    }
+
+    /// Browser-like HTML GET without `X-Requested-With: XMLHttpRequest` so
+    /// endpoints like `https://weibo.com/` and `https://weibo.cn/` do not reply
+    /// with JSON login redirects instead of HTML + `Set-Cookie`.
+    pub async fn get_html(&self, url: &str, referer: &str) -> WebResult<String> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::USER_AGENT,
+            HeaderValue::from_str(&self.ua).unwrap_or(HeaderValue::from_static("Mozilla/5.0")),
+        );
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static(
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            ),
+        );
+        headers.insert(
+            ACCEPT_LANGUAGE,
+            HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
+        );
+        headers.insert(
+            REFERER,
+            HeaderValue::from_str(referer).unwrap_or(HeaderValue::from_static("https://weibo.com/")),
+        );
+        let cookie = self.cookie_header();
+        if !cookie.is_empty() {
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                headers.insert(reqwest::header::COOKIE, value);
+            }
+        }
+        let response = self
+            .http
+            .get(url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(WebError::network)?;
+        self.absorb(response.headers());
+        let status = response.status();
+        if status.as_u16() == 403 || status.as_u16() == 401 {
+            return Err(WebError::unauthenticated());
+        }
+        response.text().await.map_err(WebError::network)
+    }
+
+    /// Mobile-web JSON GET with Android Chrome User-Agent and `MWeibo-Pwa: 1`
+    /// for `https://m.weibo.cn/*` endpoints.
+    pub async fn get_mobile_json(&self, url: &str, referer: &str) -> WebResult<Value> {
+        let mut headers = self.headers(referer);
+        headers.insert(
+            reqwest::header::USER_AGENT,
+            HeaderValue::from_static(MOBILE_UA),
+        );
+        headers.insert("MWeibo-Pwa", HeaderValue::from_static("1"));
+        let response = self
+            .http
+            .get(url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(WebError::network)?;
+        self.absorb(response.headers());
+        let status = response.status();
+        if status.as_u16() == 403 || status.as_u16() == 401 {
+            return Err(WebError::unauthenticated());
+        }
+        if status.as_u16() == 418 {
+            return Err(WebError::blocked());
+        }
+        let text = response.text().await.map_err(WebError::network)?;
+        Self::decode(&text, status.as_u16())
     }
 
     /// Raw form POST that returns the body without JSON parsing (used for JSONP).

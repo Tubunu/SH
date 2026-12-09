@@ -381,15 +381,32 @@ impl CoreEngine {
 
     async fn refresh_weibo_xsrf_with_cookie(&self, cookie: &str) -> String {
         let mut current = cookie.to_string();
-        for url in [
-            "https://weibo.com/ajax/statuses/config",
-            "https://weibo.com/",
-        ] {
+        if let Ok(resp) = self
+            .web_http
+            .get("https://weibo.com/ajax/statuses/config")
+            .header("Cookie", &current)
+            .header("Referer", "https://weibo.com/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("User-Agent", WEB_BROWSER_UA)
+            .send()
+            .await
+        {
+            let next = absorb_set_cookie_into_string(&current, resp.headers());
+            if next != current {
+                current = next;
+            }
+        }
+        if extract_cookie_pair(&current, "XSRF-TOKEN").is_none() {
             if let Ok(resp) = self
                 .web_http
-                .get(url)
+                .get("https://weibo.com/")
                 .header("Cookie", &current)
                 .header("Referer", "https://weibo.com/")
+                .header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                )
                 .header("User-Agent", WEB_BROWSER_UA)
                 .send()
                 .await
@@ -397,9 +414,6 @@ impl CoreEngine {
                 let next = absorb_set_cookie_into_string(&current, resp.headers());
                 if next != current {
                     current = next;
-                }
-                if extract_cookie_pair(&current, "XSRF-TOKEN").is_some() {
-                    break;
                 }
             }
         }
@@ -875,41 +889,87 @@ pub async fn import_cookie_account(
     let mut gender = String::new();
     let mut sign = String::new();
 
-    // 1. Mobile Web session check (m.weibo.cn/api/config)
-    if let Ok(resp) = engine
-        .web_http
-        .get("https://m.weibo.cn/api/config")
-        .header("Cookie", &cleaned)
-        .header("Referer", "https://m.weibo.cn/")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("MWeibo-Pwa", "1")
-        .send()
-        .await
-    {
-        cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
-        if let Ok(v) = resp.json::<Value>().await {
-            let logged_in = v
-                .pointer("/data/login")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false);
-            if logged_in {
-                if let Some(id_val) = v.pointer("/data/uid") {
-                    fetched_uid = json_id_to_string(id_val);
-                    if !fetched_uid.is_empty() && fetched_uid != "0" {
-                        verified_by_api = true;
+    // 1. Desktop weibo.com/ajax/statuses/config JSON check (supports stale/fresh XSRF retry)
+    for attempt in 0..=1 {
+        let prev_xsrf = extract_cookie_pair(&cleaned, "XSRF-TOKEN");
+        let mut req = engine
+            .web_http
+            .get("https://weibo.com/ajax/statuses/config")
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://weibo.com/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("User-Agent", WEB_BROWSER_UA);
+        if let Some(xsrf) = &prev_xsrf {
+            req = req.header("X-XSRF-TOKEN", xsrf);
+        }
+        if let Ok(resp) = req.send().await {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
+            if let Ok(val) = resp.json::<Value>().await {
+                let (u, n, a) = crate::web::api::extract_user_from_statuses_config(&val);
+                if !u.is_empty() {
+                    fetched_uid = u;
+                    verified_by_api = true;
+                    if screen_name.is_empty() {
+                        screen_name = n;
+                    }
+                    if avatar.is_empty() {
+                        avatar = a;
+                    }
+                    break;
+                }
+            }
+        }
+        let next_xsrf = extract_cookie_pair(&cleaned, "XSRF-TOKEN");
+        if attempt == 0 && next_xsrf.is_some() && next_xsrf != prev_xsrf {
+            continue;
+        }
+        break;
+    }
+
+    // 2. Mobile Web session check (m.weibo.cn/api/config with Android Mobile UA)
+    if fetched_uid.is_empty() {
+        if let Ok(resp) = engine
+            .web_http
+            .get("https://m.weibo.cn/api/config")
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://m.weibo.cn/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("MWeibo-Pwa", "1")
+            .header("User-Agent", crate::web::client::MOBILE_UA)
+            .send()
+            .await
+        {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
+            if let Ok(v) = resp.json::<Value>().await {
+                let logged_in = v
+                    .pointer("/data/login")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                if logged_in {
+                    if let Some(id_val) = v.pointer("/data/uid") {
+                        let candidate = json_id_to_string(id_val);
+                        if !candidate.is_empty() && candidate != "0" {
+                            fetched_uid = candidate;
+                            verified_by_api = true;
+                        }
                     }
                 }
             }
         }
     }
 
-    // 2. Desktop weibo.com HTML ($CONFIG / embedded user) check
+    // 3. Desktop weibo.com HTML ($CONFIG / embedded user) check (pure HTML headers)
     if fetched_uid.is_empty() {
         if let Ok(resp) = engine
             .web_http
             .get("https://weibo.com/")
             .header("Cookie", &cleaned)
             .header("Referer", "https://weibo.com/")
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
             .header("User-Agent", WEB_BROWSER_UA)
             .send()
             .await
@@ -934,13 +994,48 @@ pub async fn import_cookie_account(
         }
     }
 
-    // 3. Fallback mobile HTML (weibo.cn/) for SUB cookies scoped to sina/weibo.cn
+    // 4. Mobile Web profile/info JSON fallback
+    if fetched_uid.is_empty() {
+        if let Ok(resp) = engine
+            .web_http
+            .get("https://m.weibo.cn/profile/info")
+            .header("Cookie", &cleaned)
+            .header("Referer", "https://m.weibo.cn/")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("MWeibo-Pwa", "1")
+            .header("User-Agent", crate::web::client::MOBILE_UA)
+            .send()
+            .await
+        {
+            cleaned = absorb_set_cookie_into_string(&cleaned, resp.headers());
+            if let Ok(val) = resp.json::<Value>().await {
+                let (u, n, a) = crate::web::api::extract_user_from_statuses_config(&val);
+                if !u.is_empty() {
+                    fetched_uid = u;
+                    verified_by_api = true;
+                    if screen_name.is_empty() {
+                        screen_name = n;
+                    }
+                    if avatar.is_empty() {
+                        avatar = a;
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Fallback mobile HTML (weibo.cn/) for SUB cookies scoped to sina/weibo.cn
     if fetched_uid.is_empty() {
         if let Ok(resp) = engine
             .web_http
             .get("https://weibo.cn/")
             .header("Cookie", &cleaned)
             .header("Referer", "https://weibo.cn/")
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("User-Agent", crate::web::client::MOBILE_UA)
             .send()
             .await
         {

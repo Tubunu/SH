@@ -1803,14 +1803,33 @@ fn extract_sub_cookie(cookie_str: &str) -> Option<String> {
 }
 
 fn collect_clean_pairs(raw: &str, out: &mut BTreeMap<String, String>) {
-    for line in raw.replace("Cookie:", "").split('\n') {
+    for raw_line in raw.replace('\r', "").split('\n') {
+        let mut line = raw_line.trim();
+        if let Some((hdr, rest)) = line.split_once(':') {
+            if hdr.trim().eq_ignore_ascii_case("cookie")
+                || hdr.trim().eq_ignore_ascii_case("set-cookie")
+            {
+                line = rest.trim();
+            }
+        }
         for part in line.split(';') {
             let t = part.trim();
             if let Some((k, v)) = t.split_once('=') {
                 let k = k.trim();
-                let v = v.trim();
-                if !k.is_empty() && !v.is_empty() && !is_cookie_attribute(k) {
-                    out.insert(k.to_string(), v.to_string());
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                let safe_k = !k.is_empty() && k.bytes().all(|b| (0x21..0x7f).contains(&b));
+                let safe_v = !v.is_empty() && v.bytes().all(|b| (0x20..0x7f).contains(&b));
+                if safe_k && safe_v && !is_cookie_attribute(k) {
+                    let canonical = if k.eq_ignore_ascii_case("sub") {
+                        "SUB"
+                    } else if k.eq_ignore_ascii_case("subp") {
+                        "SUBP"
+                    } else if k.eq_ignore_ascii_case("xsrf-token") {
+                        "XSRF-TOKEN"
+                    } else {
+                        k
+                    };
+                    out.insert(canonical.to_string(), v.to_string());
                 }
             }
         }

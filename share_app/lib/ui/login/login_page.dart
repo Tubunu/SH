@@ -482,7 +482,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
       padding: const EdgeInsets.all(20),
       children: [
         Text(
-          '支持粘贴桌面版 weibo.com 或移动版 m.weibo.cn 抓包/浏览器复制的 Cookie（需包含 SUB=，支持带 Cookie: 前缀或多行格式）。',
+          '支持粘贴 weibo.com 或 m.weibo.cn 的完整 Cookie、Cookie-Editor JSON、DevTools 表格行、curl 命令或裸 SUB 值（需包含 HttpOnly 的 SUB=，注意浏览器 document.cookie 默认不含 SUB）。',
           style: TextStyle(fontSize: 12.5, height: 1.5, color: ShareColors.textSecondary),
         ),
         const SizedBox(height: 14),
