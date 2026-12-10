@@ -103,7 +103,20 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       final fresh = await WeiboApi.instance.status(detailKey);
       if (mounted && fresh.id.isNotEmpty) {
         gotFresh = true;
-        setState(() => _status = fresh);
+        var merged = fresh;
+        if (merged.voteInfo == null && _status.voteInfo != null) {
+          merged = merged.copyWith(voteInfo: _status.voteInfo);
+        }
+        final origRt = _status.retweeted;
+        final freshRt = merged.retweeted;
+        if (freshRt != null &&
+            freshRt.voteInfo == null &&
+            origRt?.voteInfo != null) {
+          merged = merged.copyWith(
+            retweeted: freshRt.copyWith(voteInfo: origRt!.voteInfo),
+          );
+        }
+        setState(() => _status = merged);
       }
     } catch (_) {
       // Keep the timeline copy when the detail request is rate limited.

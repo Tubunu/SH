@@ -703,6 +703,32 @@ class WeiboApi {
       ? ShareCore.instance.favoriteDual(statusId, undo: undo)
       : rust.favorite(statusId: statusId, undo: undo);
 
+  /// Submits (or cancels, on Web cookie sessions) a poll vote and returns the
+  /// updated [VoteInfo] payload from `vote_object`.
+  Future<VoteInfo?> voteStatus(
+    String voteId,
+    List<String> optionIds, {
+    String? ext,
+    bool cancel = false,
+    String fallbackTitle = '',
+  }) async {
+    final raw = await ShareCore.instance.voteStatusDual(
+      voteId,
+      optionIds.join(','),
+      ext: ext,
+      cancel: cancel,
+    );
+    final json = decodeObject(raw);
+    final updated = VoteInfo.tryFromVoteObject(
+      json['vote_object'] ?? json['data']?['vote_object'] ?? json,
+      fallbackTitle: fallbackTitle,
+    );
+    if (updated != null && updated.errorMsg.isNotEmpty) {
+      throw StateError(updated.errorMsg);
+    }
+    return updated;
+  }
+
   Future<void> repost(String statusId, String text, {bool alsoComment = false}) =>
       _useDual
           ? ShareCore.instance.repostDual(statusId, text, alsoComment: alsoComment)

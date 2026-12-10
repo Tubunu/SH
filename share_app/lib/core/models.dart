@@ -679,6 +679,382 @@ class Pic {
 }
 
 // ---------------------------------------------------------------------------
+// VoteInfo / VoteOption
+// ---------------------------------------------------------------------------
+
+class VoteOption {
+  final String id;
+  final String content;
+  final bool selected;
+  final int partNum;
+  final String partNumText;
+  final double partRatio;
+  final String? pic;
+  final String? pid;
+  final List<String> avatarList;
+
+  const VoteOption({
+    required this.id,
+    required this.content,
+    this.selected = false,
+    this.partNum = 0,
+    this.partNumText = '',
+    this.partRatio = 0.0,
+    this.pic,
+    this.pid,
+    this.avatarList = const [],
+  });
+
+  factory VoteOption.fromJson(Map<String, dynamic> json, {int totalCount = 0}) {
+    final id = jsonStr(json['id']).trim();
+    final content =
+        RichTextParser._decodeEntities(jsonStr(json['content'])).trim();
+    final selected = jsonInt(json['selected']) == 1 || jsonBool(json['selected']);
+    final rawPartNum = jsonStr(json['part_num']).trim();
+    final partNum = _parseCompactCount(
+      rawPartNum,
+      fallback: jsonInt(json['part_num']),
+    );
+    var ratio = jsonDouble(json['part_ratio']);
+    if (ratio <= 0 && json['part_ratio'] is String) {
+      final cleaned =
+          (json['part_ratio'] as String).replaceAll('%', '').trim();
+      ratio = double.tryParse(cleaned) ?? 0.0;
+    }
+    if (ratio > 1.0 && ratio <= 100.0) {
+      ratio = ratio / 100.0;
+    }
+    if (ratio <= 0 && partNum > 0 && totalCount > 0) {
+      ratio = partNum / totalCount;
+    }
+    ratio = ratio.clamp(0.0, 1.0).toDouble();
+
+    final avatars = <String>[];
+    if (json['avatar_list'] is List) {
+      for (final raw in (json['avatar_list'] as List)) {
+        final u = _normalizeMediaUrl(raw?.toString());
+        if (u != null && u.isNotEmpty) {
+          avatars.add(u.replaceFirst('http://', 'https://'));
+        }
+      }
+    }
+
+    return VoteOption(
+      id: id,
+      content: content,
+      selected: selected,
+      partNum: partNum,
+      partNumText: rawPartNum.isNotEmpty ? rawPartNum : '$partNum',
+      partRatio: ratio,
+      pic: _picUrl(json['pic']),
+      pid: jsonNullableStr(json['pid']),
+      avatarList: avatars,
+    );
+  }
+
+  VoteOption copyWith({
+    bool? selected,
+    int? partNum,
+    String? partNumText,
+    double? partRatio,
+  }) =>
+      VoteOption(
+        id: id,
+        content: content,
+        selected: selected ?? this.selected,
+        partNum: partNum ?? this.partNum,
+        partNumText: partNumText ?? this.partNumText,
+        partRatio: partRatio ?? this.partRatio,
+        pic: pic,
+        pid: pid,
+        avatarList: avatarList,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'content': content,
+        'selected': selected ? 1 : 0,
+        'part_num': partNumText.isNotEmpty ? partNumText : '$partNum',
+        'part_ratio': partRatio,
+        if (pic != null) 'pic': pic,
+        if (pid != null) 'pid': pid,
+        if (avatarList.isNotEmpty) 'avatar_list': avatarList,
+      };
+}
+
+class VoteInfo {
+  final String id;
+  final int voteType;
+  final String title;
+  final String content;
+  final bool parted;
+  final String partInfo;
+  final int? rawState;
+  final int expireDate;
+  final int minimum;
+  final int maximum;
+  final bool isMultiSelect;
+  final String participantTypeDesc;
+  final String userId;
+  final String userNick;
+  final String ext;
+  final String targetUrl;
+  final String shareScheme;
+  final String errorMsg;
+  final List<VoteOption> options;
+
+  const VoteInfo({
+    required this.id,
+    this.voteType = 0,
+    this.title = '',
+    this.content = '',
+    this.parted = false,
+    this.partInfo = '0',
+    this.rawState,
+    this.expireDate = 0,
+    this.minimum = 1,
+    this.maximum = 1,
+    this.isMultiSelect = false,
+    this.participantTypeDesc = '',
+    this.userId = '',
+    this.userNick = '',
+    this.ext = '',
+    this.targetUrl = '',
+    this.shareScheme = '',
+    this.errorMsg = '',
+    this.options = const [],
+  });
+
+  /// Parses `vote_object` from either `/2/*` (`card_info.vote_object` or `url_struct`)
+  /// or `/ajax/*` (`page_info.card_info.vote_object`).
+  static VoteInfo? tryFromVoteObject(
+    dynamic rawVoteObj, {
+    String fallbackTitle = '',
+  }) {
+    final m = jsonMap(rawVoteObj);
+    if (m == null) return null;
+
+    final rawList = m['vote_list'];
+    final list = rawList is List ? rawList : const <dynamic>[];
+    final id = jsonStr(m['id']).trim();
+    if (id.isEmpty && list.isEmpty) return null;
+
+    final partInfo = jsonStr(m['part_info']).trim();
+    final totalCount = _parseCompactCount(partInfo);
+    final options = <VoteOption>[];
+    for (final item in list) {
+      final optMap = jsonMap(item);
+      if (optMap != null) {
+        options.add(VoteOption.fromJson(optMap, totalCount: totalCount));
+      }
+    }
+
+    final choiceCount = jsonInt(m['choice_count']);
+    var minimum = jsonInt(m['minimum'], 1);
+    if (minimum <= 0) minimum = 1;
+    var maximum = jsonInt(m['maximum']);
+    if (maximum <= 0) {
+      maximum = choiceCount > 0 ? choiceCount : 1;
+    }
+    final isMulti =
+        jsonInt(m['is_multi_select']) == 1 || jsonBool(m['is_multi_select']) || maximum > 1;
+    if (isMulti && maximum <= 1 && options.length > 1) {
+      maximum = options.length;
+    }
+    if (maximum < minimum) maximum = minimum;
+
+    final rawState = jsonNullableInt(m['state']);
+    final content =
+        RichTextParser._decodeEntities(jsonStr(m['content'])).trim();
+    final title = RichTextParser._decodeEntities(
+      jsonStr(m['title']).trim().isNotEmpty
+          ? jsonStr(m['title']).trim()
+          : fallbackTitle.trim(),
+    );
+
+    return VoteInfo(
+      id: id,
+      voteType: jsonInt(m['vote_type']),
+      title: title,
+      content: content,
+      parted: jsonInt(m['parted']) > 0 || jsonBool(m['parted']),
+      partInfo: partInfo.isNotEmpty ? partInfo : '0',
+      rawState: rawState,
+      expireDate: jsonInt(m['expire_date']),
+      minimum: minimum,
+      maximum: maximum,
+      isMultiSelect: isMulti,
+      participantTypeDesc: jsonStr(m['participant_type_desc']).trim(),
+      userId: jsonStr(m['user_id']).trim(),
+      userNick: jsonStr(m['user_nick']).trim(),
+      ext: jsonStr(m['ext']).trim(),
+      targetUrl: jsonStr(m['target_url']).trim(),
+      shareScheme: jsonStr(m['share_scheme']).trim(),
+      errorMsg: jsonStr(m['error_msg']).trim(),
+      options: options,
+    );
+  }
+
+  /// Extracts a [VoteInfo] from any supported status envelope (`page_info`,
+  /// `url_struct`, `card_info`, or direct `vote_object`).
+  static VoteInfo? tryFromStatusJson(Map<String, dynamic> json) {
+    final pageInfo = jsonMap(json['page_info']);
+    final pageTitle = jsonStr(pageInfo?['page_title']).trim();
+    if (pageInfo != null) {
+      final pageCardInfo = jsonMap(pageInfo['card_info']);
+      final fromPageCard = tryFromVoteObject(
+        pageCardInfo?['vote_object'],
+        fallbackTitle: pageTitle,
+      );
+      if (fromPageCard != null) return fromPageCard;
+
+      final fromPageDirect = tryFromVoteObject(
+        pageInfo['vote_object'],
+        fallbackTitle: pageTitle,
+      );
+      if (fromPageDirect != null) return fromPageDirect;
+
+      if (pageInfo['cards'] is List) {
+        for (final entry in (pageInfo['cards'] as List)) {
+          final cardMap = jsonMap(entry);
+          if (cardMap == null) continue;
+          final cTitle = jsonStr(cardMap['page_title']).trim();
+          final found = tryFromVoteObject(
+            jsonMap(cardMap['card_info'])?['vote_object'] ??
+                cardMap['vote_object'],
+            fallbackTitle: cTitle.isNotEmpty ? cTitle : pageTitle,
+          );
+          if (found != null) return found;
+        }
+      }
+    }
+
+    final topCardInfo = jsonMap(json['card_info']);
+    final fromTopCard = tryFromVoteObject(
+      topCardInfo?['vote_object'],
+      fallbackTitle: pageTitle,
+    );
+    if (fromTopCard != null) return fromTopCard;
+
+    final fromDirect = tryFromVoteObject(
+      json['vote_object'],
+      fallbackTitle: pageTitle,
+    );
+    if (fromDirect != null) return fromDirect;
+
+    if (json['url_struct'] is List) {
+      for (final rawEntry in (json['url_struct'] as List)) {
+        final entry = jsonMap(rawEntry);
+        if (entry == null) continue;
+        final uTitle = jsonStr(entry['url_title']).trim();
+        final entryCard = jsonMap(entry['card_info']);
+        final found = tryFromVoteObject(
+          entryCard?['vote_object'] ?? entry['vote_object'],
+          fallbackTitle: uTitle,
+        );
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  /// Note: in both Share mobile (`/2/*`) and Weibo Web (`/ajax/*`), `state == 0`
+  /// marks an ended poll (alongside `expire_date * 1000 <= now`).
+  bool isEndedAt([DateTime? now]) {
+    if (rawState == 0) return true;
+    if (expireDate > 0) {
+      final ms = expireDate * 1000;
+      if (ms <= (now ?? DateTime.now()).millisecondsSinceEpoch) return true;
+    }
+    return false;
+  }
+
+  bool get isEnded => isEndedAt();
+
+  bool get showResults => parted || isEnded;
+
+  int get partCount => _parseCompactCount(
+        partInfo,
+        fallback: options.fold<int>(0, (sum, o) => sum + o.partNum),
+      );
+
+  String get formattedParticipants {
+    final trimmed = partInfo.trim();
+    if (trimmed.isEmpty) return '0 人参与';
+    if (trimmed.contains('人')) return trimmed;
+    return '$trimmed 人参与';
+  }
+
+  String remainingTextAt([DateTime? now]) {
+    if (isEndedAt(now)) return '投票已结束';
+    if (expireDate <= 0) return '进行中';
+    final diffMs =
+        expireDate * 1000 - (now ?? DateTime.now()).millisecondsSinceEpoch;
+    if (diffMs <= 0) return '投票已结束';
+    final hours = diffMs ~/ 3600000;
+    if (hours > 50) {
+      final days = diffMs ~/ 86400000;
+      return '还有$days天结束';
+    }
+    if (hours >= 1) return '还有$hours小时结束';
+    final mins = (diffMs ~/ 60000).clamp(1, 59);
+    return '还有$mins分结束';
+  }
+
+  String get selectionRuleText {
+    if (participantTypeDesc.isNotEmpty) return participantTypeDesc;
+    if (isMultiSelect && maximum > 1) return '可选 $minimum~$maximum 项';
+    return '';
+  }
+
+  String get displayTitle {
+    if (content.isNotEmpty) return content;
+    if (title.isNotEmpty) return title;
+    return '';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'vote_type': voteType,
+        if (title.isNotEmpty) 'title': title,
+        'content': content,
+        'parted': parted ? 1 : 0,
+        'part_info': partInfo,
+        if (rawState != null) 'state': rawState,
+        'expire_date': expireDate,
+        'minimum': minimum,
+        'maximum': maximum,
+        'choice_count': maximum,
+        'is_multi_select': isMultiSelect ? 1 : 0,
+        if (participantTypeDesc.isNotEmpty)
+          'participant_type_desc': participantTypeDesc,
+        if (userId.isNotEmpty) 'user_id': userId,
+        if (userNick.isNotEmpty) 'user_nick': userNick,
+        if (ext.isNotEmpty) 'ext': ext,
+        if (targetUrl.isNotEmpty) 'target_url': targetUrl,
+        if (shareScheme.isNotEmpty) 'share_scheme': shareScheme,
+        if (errorMsg.isNotEmpty) 'error_msg': errorMsg,
+        'vote_list': options.map((o) => o.toJson()).toList(),
+      };
+}
+
+int _parseCompactCount(String raw, {int fallback = 0}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return fallback;
+  final direct = int.tryParse(trimmed);
+  if (direct != null) return direct;
+  if (trimmed.endsWith('万')) {
+    final n = double.tryParse(trimmed.substring(0, trimmed.length - 1).trim());
+    if (n != null) return (n * 10000).round();
+  }
+  if (trimmed.endsWith('亿')) {
+    final n = double.tryParse(trimmed.substring(0, trimmed.length - 1).trim());
+    if (n != null) return (n * 100000000).round();
+  }
+  return fallback;
+}
+
+// ---------------------------------------------------------------------------
 // Status
 // ---------------------------------------------------------------------------
 
@@ -712,6 +1088,7 @@ class Status {
   final String? topic;
   final Comment? hotComment;
   final Map<String, List<Pic>> inlineLinkPics;
+  final VoteInfo? voteInfo;
 
   const Status({
     required this.id,
@@ -743,6 +1120,7 @@ class Status {
     this.topic,
     this.hotComment,
     this.inlineLinkPics = const {},
+    this.voteInfo,
   });
 
   factory Status.fromJson(Map<String, dynamic> json) {
@@ -860,8 +1238,9 @@ class Status {
     final longTextObj = jsonMap(json['longText']);
     final longTextStr =
         longTextObj != null ? jsonStr(longTextObj['longTextContent']) : '';
-    final resolvedText =
+    var resolvedText =
         longTextStr.isNotEmpty ? longTextStr : jsonStr(json['text']);
+    resolvedText = _rewriteUrlStructShortLinks(resolvedText, json['url_struct']);
     final attStatus = jsonInt(json['attitudes_status']);
 
     final picInfoMap = videoSourceMap?['pic_info'];
@@ -978,7 +1357,47 @@ class Status {
       topic: _topicTitle(json['topic_struct']),
       hotComment: (hotComment != null && hotComment.textHtml.isNotEmpty) ? hotComment : null,
       inlineLinkPics: Pic.parseUrlStructLinks(json['url_struct']),
+      voteInfo: VoteInfo.tryFromStatusJson(json),
     );
+  }
+
+  /// Replaces bare short links (`http://t.cn/...`) outside HTML tags when
+  /// `url_struct` provides a human-readable `url_title` (e.g. `xxx的微博投票`).
+  static String _rewriteUrlStructShortLinks(String text, dynamic rawUrlStruct) {
+    if (text.isEmpty || rawUrlStruct is! List || rawUrlStruct.isEmpty) {
+      return text;
+    }
+    var updated = text;
+    for (final rawEntry in rawUrlStruct) {
+      final entry = jsonMap(rawEntry);
+      if (entry == null) continue;
+      final shortUrl = jsonStr(entry['short_url']).trim();
+      final title = jsonStr(entry['url_title']).trim();
+      if (shortUrl.isEmpty || title.isEmpty || !updated.contains(shortUrl)) {
+        continue;
+      }
+      final href = jsonStr(
+        entry['long_url'] ?? entry['ori_url'] ?? entry['url'] ?? shortUrl,
+      ).trim();
+      final safeHref = (href.isNotEmpty ? href : shortUrl).replaceAll('"', '&quot;');
+      final escapedTitle = title
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+      // Only rewrite bare URL tokens outside `<...>` / `<a ...>...</a>`.
+      final tokenPattern = RegExp(
+        '<a\\b[^>]*>.*?</a>|<[^>]+>|(${RegExp.escape(shortUrl)})',
+        dotAll: true,
+        caseSensitive: false,
+      );
+      updated = updated.replaceAllMapped(tokenPattern, (m) {
+        if (m.group(1) != null) {
+          return '<a href="$safeHref">$escapedTitle</a>';
+        }
+        return m.group(0)!;
+      });
+    }
+    return updated;
   }
 
   static Status _mergeRetweetVideo(
@@ -1104,6 +1523,7 @@ class Status {
     String? videoUrl,
     String? videoObjectId,
     int? videoMixIndex,
+    VoteInfo? voteInfo,
   }) {
     return Status(
       id: id,
@@ -1135,10 +1555,31 @@ class Status {
       topic: topic,
       hotComment: hotComment,
       inlineLinkPics: inlineLinkPics,
+      voteInfo: voteInfo ?? this.voteInfo,
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson() {
+    final serializedPageInfo = <String, dynamic>{
+      if (isVideo || hasPlayableVideo) ...{
+        'type': 'video',
+        if (videoCover != null) 'page_pic': videoCover,
+        if (videoObjectId != null) 'object_id': videoObjectId,
+        'media_info': {
+          'duration': videoDuration,
+          if (videoUrl != null) 'mp4_720p_mp4': videoUrl,
+        },
+      },
+      if (voteInfo != null) ...{
+        if (!isVideo && !hasPlayableVideo) 'type': 'hudongvote',
+        'object_type': 'hudongvote',
+        if (voteInfo!.title.isNotEmpty) 'page_title': voteInfo!.title,
+        'card_info': {
+          'vote_object': voteInfo!.toJson(),
+        },
+      },
+    };
+    return {
         'idstr': id,
         'mblogid': mblogid,
         'created_at': createdAt,
@@ -1159,16 +1600,7 @@ class Status {
         if (visible != 0) 'visible': visible,
         if (visibleTitle.isNotEmpty) 'title': {'text': visibleTitle},
         if (region.isNotEmpty) 'region_name': region,
-        if (isVideo || hasPlayableVideo)
-          'page_info': {
-            'type': 'video',
-            if (videoCover != null) 'page_pic': videoCover,
-            if (videoObjectId != null) 'object_id': videoObjectId,
-            'media_info': {
-              'duration': videoDuration,
-              if (videoUrl != null) 'mp4_720p_mp4': videoUrl,
-            },
-          },
+        if (serializedPageInfo.isNotEmpty) 'page_info': serializedPageInfo,
         if (videoMixIndex != null && pics.isNotEmpty)
           'mix_media_ids': [
             for (var i = 0; i <= pics.length; i++) ...[
@@ -1181,6 +1613,7 @@ class Status {
             {'topic_title': topic},
           ],
       };
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_session_has_gsid`, `active_uid`, `active_user`, `any_non_empty_array`, `apply_blacklist_to_response`, `apply_user_to_session`, `blacklist_to_dto`, `clean_active_web_cookie`, `clean_and_sort_chronological_statuses`, `comments_empty`, `core`, `dm_json_failure`, `dm_messages_len`, `draft_to_dto`, `ensure_visitor_web_client`, `extract_cookie_pair`, `extract_flat_cookie`, `extract_mblogs_from_cardlist`, `extract_users_from_cardlist`, `filter_value_with_uid`, `get_kv`, `is_promoted_status`, `is_status_blocked`, `likers_empty`, `migrate_legacy_session_if_present`, `non_empty`, `now_millis`, `open`, `parse_string_map`, `persist_guest_snapshot`, `reposts_empty`, `restore_session_into_client`, `save_login_json_to_db`, `set_kv`, `status_numeric_id`, `statuses_empty`, `user_to_summary`, `web_ajax_get_or_visitor`, `web_ajax_get`, `web_ajax_post`, `web_request`
+// These functions are ignored because they are not marked as `pub`: `absorb_set_cookie_into_string`, `absorb_unread_object`, `active_session_has_gsid`, `active_uid`, `active_user`, `any_non_empty_array`, `apply_blacklist_to_response`, `apply_user_to_session`, `blacklist_to_dto`, `clean_active_web_cookie`, `clean_and_sort_chronological_statuses`, `collect_ad_ids`, `comments_empty`, `core`, `dm_json_failure`, `dm_messages_len`, `draft_to_dto`, `ensure_visitor_web_client`, `extract_cookie_pair`, `extract_flat_cookie`, `extract_mblogs_from_cardlist`, `extract_users_from_cardlist`, `filter_value_with_uid`, `first_int_by_keys`, `get_kv`, `has_ad_label`, `is_ad_promotion_object`, `is_promoted_status_with_ids`, `is_promoted_status`, `is_status_blocked`, `json_non_neg_i64`, `likers_empty`, `m_weibo_get`, `merge_web_unread_values`, `migrate_legacy_session_if_present`, `non_empty`, `normalize_m_feed_response`, `now_millis`, `open`, `parse_json_id`, `parse_string_map`, `persist_active_web_cookie`, `persist_guest_snapshot`, `refresh_weibo_xsrf_with_cookie`, `reposts_empty`, `restore_session_into_client`, `save_login_json_to_db`, `set_kv`, `status_numeric_id`, `statuses_empty`, `sum_dm_unread_from_value`, `user_to_summary`, `web_ajax_get_or_visitor`, `web_ajax_get`, `web_ajax_post`, `web_request`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CoreEngine`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -339,6 +339,20 @@ Future<void> favoriteDual({required String statusId, required bool undo}) =>
       undo: undo,
     );
 
+/// Submits or cancels a Weibo poll vote (`POST /2/vote/vote` for mobile `gsid`
+/// accounts; `POST /ajax/statuses/setVote` / `cancelVote` for Web cookie accounts).
+Future<String> voteStatusDual({
+  required String voteId,
+  required String voteItems,
+  String? ext,
+  required bool cancel,
+}) => RustLib.instance.api.crateApiShareApiVoteStatusDual(
+  voteId: voteId,
+  voteItems: voteItems,
+  ext: ext,
+  cancel: cancel,
+);
+
 Future<String> favoritesDual({required int page, required int count}) => RustLib
     .instance
     .api
@@ -412,6 +426,20 @@ Future<void> deleteStatusDual({required String statusId}) =>
 
 Future<String> groupsDual() =>
     RustLib.instance.api.crateApiShareApiGroupsDual();
+
+/// 主页内搜索某人的微博 —— 优先走原版 Share `/2/searchall` (`containerid=100303type=401&q=...&t=0`, `container_ext=profile_uid:...`)，
+/// 失败或无结果时回退至 Web `ajax/profile/searchblog`。
+Future<String> searchProfileDual({
+  required String uid,
+  required String q,
+  required int page,
+  required int count,
+}) => RustLib.instance.api.crateApiShareApiSearchProfileDual(
+  uid: uid,
+  q: q,
+  page: page,
+  count: count,
+);
 
 Future<String> searchStatusesDual({
   required String keyword,

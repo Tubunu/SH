@@ -16,6 +16,7 @@ import '../detail/status_detail_page.dart';
 import '../media/gallery_page.dart';
 import 'card_shot.dart';
 import '../widgets/pic_grid.dart';
+import '../widgets/vote_card.dart';
 import '../widgets/weibo_rich_text.dart';
 
 /// Feed card — reproduces the Share/Weibo status row structure:
@@ -726,10 +727,24 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     required void Function(int index)? imageTapHandler,
     required VoidCallback? videoTapHandler,
     double topSpacing = 10,
+    bool inRetweet = false,
   }) {
     final hasPics = target.pics.isNotEmpty;
     final showVideo = allowVideo && target.hasVideoMedia;
-    if (!hasPics && !showVideo) return const [];
+    final vote = target.voteInfo;
+    if (!hasPics && !showVideo && vote == null) return const [];
+
+    final voteBlock = vote == null
+        ? const <Widget>[]
+        : <Widget>[
+            SizedBox(height: (hasPics || showVideo) ? 8 : topSpacing),
+            VoteCard(
+              vote: vote,
+              maxWidth: maxWidth,
+              expanded: widget.fullText,
+              inRetweet: inRetweet,
+            ),
+          ];
 
     // 混排图文（图片 <= 8 张 + 1 个视频）：借鉴官方九宫格，将视频直接拼入统一九宫格。
     if (hasPics && showVideo && target.pics.length <= 8) {
@@ -756,6 +771,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
             onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
           ),
         ),
+        ...voteBlock,
       ];
     }
 
@@ -790,6 +806,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           ),
         ),
       ],
+      ...voteBlock,
     ];
   }
 
@@ -870,6 +887,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                 settings: settings,
                 allowVideo: true,
                 topSpacing: 8,
+                inRetweet: true,
                 imageTapHandler: openOrigImage,
                 videoTapHandler: original.hasPlayableVideo
                     ? () => _openRetweetVideo(context, original)

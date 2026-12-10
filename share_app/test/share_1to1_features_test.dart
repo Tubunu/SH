@@ -53,6 +53,7 @@ import 'package:share_app/ui/shell/share_drawer.dart';
 import 'package:share_app/ui/theme/theme_page.dart';
 import 'package:share_app/ui/widgets/pic_grid.dart';
 import 'package:share_app/ui/widgets/qr_code_box.dart';
+import 'package:share_app/ui/widgets/vote_card.dart';
 import 'package:share_app/ui/widgets/weibo_rich_text.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -4479,5 +4480,220 @@ void main() {
     final ok = await notifier.loginWithCookie('SUBP=0033Wrxs; XSRF-TOKEN=abc');
     expect(ok, isFalse);
     expect(notifier.state.error, contains('HttpOnly'));
+  });
+
+  test('Status parses Web page_info and Mobile url_struct votes cleanly and preserves cache roundtrip', () {
+    final futureExpire = (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 7200;
+    final webStatusJson = {
+      'idstr': '5374620000000001',
+      'mblogid': 'RviVote01',
+      'text': '你现在都在使用哪些Harness工具?',
+      'text_raw': '你现在都在使用哪些Harness工具?',
+      'page_info': {
+        'object_type': 'hudongvote',
+        'page_title': '',
+        'card_info': {
+          'page_id': '2317162026_123456',
+          'vote_object': {
+            'id': '2026_999001',
+            'vote_type': 0,
+            'content': '#',
+            'parted': 0,
+            'part_info': '270',
+            'state': 1,
+            'expire_date': futureExpire,
+            'minimum': 1,
+            'maximum': 12,
+            'is_multi_select': 1,
+            'participant_type_desc': '可选 1~12 项',
+            'user_id': '2987585965',
+            'user_nick': '快乐肥宅庆先森',
+            'vote_list': [
+              {'id': '1', 'content': 'Antigravity', 'selected': 0, 'part_num': '110', 'part_ratio': 0.41},
+              {'id': '2', 'content': 'Codex', 'selected': 0, 'part_num': '85', 'part_ratio': 0.31},
+              {'id': '3', 'content': 'Cursor', 'selected': 0, 'part_num': '95', 'part_ratio': 0.35},
+              {'id': '4', 'content': 'Claude Code', 'selected': 0, 'part_num': '120', 'part_ratio': 0.44},
+              {'id': '5', 'content': 'Kimi Code', 'selected': 0, 'part_num': '30', 'part_ratio': 0.11},
+              {'id': '6', 'content': 'ZCode', 'selected': 0, 'part_num': '15', 'part_ratio': 0.05},
+            ],
+          },
+        },
+      },
+    };
+
+    final parsedWeb = Status.fromJson(webStatusJson);
+    expect(parsedWeb.voteInfo, isNotNull);
+    final v = parsedWeb.voteInfo!;
+    expect(v.id, '2026_999001');
+    expect(v.isMultiSelect, isTrue);
+    expect(v.maximum, 12);
+    expect(v.parted, isFalse);
+    expect(v.isEnded, isFalse);
+    expect(v.options.length, 6);
+    expect(v.userNick, '快乐肥宅庆先森');
+    expect(v.selectionRuleText, '可选 1~12 项');
+
+    final roundtrip = Status.fromJson(parsedWeb.toJson());
+    expect(roundtrip.voteInfo?.id, '2026_999001');
+    expect(roundtrip.voteInfo?.options.length, 6);
+    expect(roundtrip.voteInfo?.options.last.content, 'ZCode');
+
+    // Mobile /2/* format with url_struct short_url + hudongvote card_info
+    final mobileStatusJson = {
+      'idstr': '5374620000000002',
+      'mblogid': 'RviVote02',
+      'text': '你现在都在使用哪些Harness工具? http://t.cn/AXvote1',
+      'url_struct': [
+        {
+          'short_url': 'http://t.cn/AXvote1',
+          'long_url': 'https://vote.weibo.com/h5/index/index?vote_id=2026_888',
+          'url_title': '快乐肥宅庆先森的微博投票',
+          'object_type': 'hudongvote',
+          'card_info': {
+            'vote_object': {
+              'id': '2026_888',
+              'vote_type': 0,
+              'parted': 1,
+              'part_info': '270',
+              'state': 0,
+              'vote_list': [
+                {'id': '1', 'content': 'Antigravity', 'selected': 1, 'part_num': '162', 'part_ratio': 0.6},
+                {'id': '2', 'content': 'Other', 'selected': 0, 'part_num': '108', 'part_ratio': 0.4},
+              ],
+            },
+          },
+        },
+      ],
+    };
+    final parsedMobile = Status.fromJson(mobileStatusJson);
+    expect(parsedMobile.textHtml, contains('快乐肥宅庆先森的微博投票</a>'));
+    expect(parsedMobile.voteInfo, isNotNull);
+    expect(parsedMobile.voteInfo!.isEnded, isTrue);
+    expect(parsedMobile.voteInfo!.showResults, isTrue);
+    expect(parsedMobile.voteInfo!.options.first.selected, isTrue);
+  });
+
+  testWidgets('StatusCard and VoteCard support collapsing, multi-select submit, and retweet vote display',
+      (tester) async {
+    final futureExpire = (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 7200;
+    final options = [
+      for (var i = 1; i <= 7; i++)
+        VoteOption(
+          id: '$i',
+          content: i == 7 ? 'ZCode' : 'Option$i',
+          partNum: 10 * i,
+          partNumText: '${10 * i}',
+          partRatio: i / 28,
+        ),
+    ];
+    final vote = VoteInfo(
+      id: 'v_multi_1',
+      content: '#',
+      partInfo: '270',
+      rawState: 1,
+      expireDate: futureExpire,
+      minimum: 1,
+      maximum: 7,
+      isMultiSelect: true,
+      participantTypeDesc: '可选 1~7 项',
+      userId: '2987585965',
+      userNick: '快乐肥宅庆先森',
+      options: options,
+    );
+
+    final status = Status(
+      id: '5374620000000003',
+      mblogid: 'RviVote03',
+      createdAt: '',
+      textHtml: '你现在都在使用哪些Harness工具?',
+      textRaw: '你现在都在使用哪些Harness工具?',
+      source: '微博网页版',
+      user: const User(id: '2987585965', name: '快乐肥宅庆先森', avatar: ''),
+      voteInfo: vote,
+    );
+
+    // 1. Timeline StatusCard collapses >5 options until expanded, and also renders retweeted votes.
+    final retweetWrapper = Status(
+      id: '5374620000000004',
+      mblogid: 'RviVote04',
+      createdAt: '',
+      textHtml: '转发投票',
+      textRaw: '转发投票',
+      source: 'Share',
+      user: const User(id: '100', name: '转发者', avatar: ''),
+      retweeted: status,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StatusCard(
+                status: retweetWrapper,
+                showActions: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Option1'), findsOneWidget);
+    expect(find.text('ZCode'), findsNothing);
+    expect(find.text('展开全部选项 (7)'), findsOneWidget);
+    expect(find.textContaining('270 人参与'), findsOneWidget);
+
+    await tester.tap(find.text('展开全部选项 (7)'));
+    await tester.pump();
+    expect(find.text('ZCode'), findsOneWidget);
+
+    // 2. Interactive VoteCard multi-select submission -> transitions to results mode
+    List<String>? submittedIds;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(12),
+            child: VoteCard(
+              vote: vote,
+              maxWidth: 360,
+              expanded: true,
+              onSubmitVote: (ids, {bool cancel = false}) async {
+                submittedIds = ids;
+                return VoteInfo(
+                  id: vote.id,
+                  parted: true,
+                  partInfo: '271',
+                  rawState: 1,
+                  expireDate: futureExpire,
+                  userNick: vote.userNick,
+                  options: [
+                    for (final o in vote.options)
+                      o.id == '1' || o.id == '7'
+                          ? o.copyWith(selected: true, partNum: o.partNum + 1, partNumText: '${o.partNum + 1}')
+                          : o,
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Option1'));
+    await tester.pump();
+    await tester.tap(find.text('ZCode'));
+    await tester.pump();
+    expect(find.text('提交投票 (2/7)'), findsOneWidget);
+
+    await tester.tap(find.text('提交投票 (2/7)'));
+    await tester.pumpAndSettle();
+
+    expect(submittedIds, unorderedEquals(['1', '7']));
+    expect(find.textContaining('271 人参与'), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_rounded), findsNWidgets(2));
   });
 }

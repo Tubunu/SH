@@ -1285,6 +1285,19 @@ impl ApiCnClient {
         self.post_2(path, BTreeMap::new(), form).await
     }
 
+    pub async fn vote_status(
+        &self,
+        vote_id: &str,
+        vote_items: &str,
+        ext: Option<&str>,
+    ) -> Result<Value, ApiCnError> {
+        let mut form = single_kv("id", vote_id);
+        form.insert("vote_items".to_string(), vote_items.to_string());
+        let resolved_ext = ext.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("4");
+        form.insert("ext".to_string(), resolved_ext.to_string());
+        self.post_2("vote/vote", BTreeMap::new(), form).await
+    }
+
     pub async fn favorites_list(&self, page: u32, count: u32) -> Result<Value, ApiCnError> {
         self.get_2("favorites", page_params(None, None, count, page)).await
     }

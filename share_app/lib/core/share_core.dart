@@ -903,6 +903,21 @@ class ShareCore {
     return rust.favoriteDual(statusId: statusId, undo: undo);
   }
 
+  Future<String> voteStatusDual(
+    String voteId,
+    String voteItems, {
+    String? ext,
+    bool cancel = false,
+  }) async {
+    await ensureInit();
+    return rust.voteStatusDual(
+      voteId: voteId,
+      voteItems: voteItems,
+      ext: ext,
+      cancel: cancel,
+    );
+  }
+
   Future<String> favoritesDual({int page = 1, int count = 20}) async {
     await ensureInit();
     return rust.favoritesDual(page: page, count: count);

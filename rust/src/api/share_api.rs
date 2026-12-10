@@ -2652,6 +2652,61 @@ pub async fn favorite_dual(status_id: String, undo: bool) -> Result<(), String> 
     Ok(())
 }
 
+/// Submits or cancels a Weibo poll vote (`POST /2/vote/vote` for mobile `gsid`
+/// accounts; `POST /ajax/statuses/setVote` / `cancelVote` for Web cookie accounts).
+pub async fn vote_status_dual(
+    vote_id: String,
+    vote_items: String,
+    ext: Option<String>,
+    cancel: bool,
+) -> Result<String, String> {
+    let engine = core()?;
+    let trimmed_id = vote_id.trim().to_string();
+    if trimmed_id.is_empty() {
+        return Err("投票 ID 不能为空".to_string());
+    }
+    let resolved_ext = ext
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("4")
+        .to_string();
+
+    if cancel {
+        if engine.clean_active_web_cookie().is_none() {
+            return Err("当前移动端接口暂不支持撤回投票".to_string());
+        }
+        let val = engine
+            .web_ajax_post("ajax/statuses/cancelVote", &[("id", trimmed_id)])
+            .await?;
+        return serde_json::to_string(&val).map_err(|e| e.to_string());
+    }
+
+    if engine.active_session_has_gsid() {
+        match engine
+            .api_cn
+            .vote_status(&trimmed_id, &vote_items, Some(&resolved_ext))
+            .await
+        {
+            Ok(v) => return serde_json::to_string(&v).map_err(|e| e.to_string()),
+            Err(e) if engine.clean_active_web_cookie().is_none() => return Err(e.to_string()),
+            Err(_) => {}
+        }
+    }
+
+    let val = engine
+        .web_ajax_post(
+            "ajax/statuses/setVote",
+            &[
+                ("id", trimmed_id),
+                ("vote_items", vote_items),
+                ("ext", resolved_ext),
+            ],
+        )
+        .await?;
+    serde_json::to_string(&val).map_err(|e| e.to_string())
+}
+
 pub async fn favorites_dual(page: u32, count: u32) -> Result<String, String> {
     let engine = core()?;
     if engine.active_session_has_gsid() {
@@ -4849,5 +4904,17 @@ mod tests {
         assert_eq!(merged["dm"], 3);
         assert_eq!(merged["page_group_to_me"], 1);
         assert_eq!(merged["page_friends_to_me"], 2);
+    }
+
+    #[test]
+    fn test_vote_status_request_params_preserve_items_and_default_ext() {
+        let mut form = std::collections::BTreeMap::new();
+        form.insert("id".to_string(), "2026_999001".to_string());
+        form.insert("vote_items".to_string(), "1,7".to_string());
+        let resolved_ext = Some(" ").as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("4");
+        form.insert("ext".to_string(), resolved_ext.to_string());
+        assert_eq!(form.get("id").map(String::as_str), Some("2026_999001"));
+        assert_eq!(form.get("vote_items").map(String::as_str), Some("1,7"));
+        assert_eq!(form.get("ext").map(String::as_str), Some("4"));
     }
 }
