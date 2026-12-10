@@ -1291,6 +1291,16 @@ class Status {
       effectiveVideoMixIndex = null;
     }
 
+    var effectiveVoteInfo = VoteInfo.tryFromStatusJson(json);
+    if (retweeted != null && effectiveVoteInfo != null) {
+      final origVote = retweeted.voteInfo;
+      if (origVote == null ||
+          (origVote.options.isEmpty && effectiveVoteInfo.options.isNotEmpty)) {
+        retweeted = retweeted.copyWith(voteInfo: effectiveVoteInfo);
+      }
+      effectiveVoteInfo = null;
+    }
+
     final rawHotComment = json['hot_comment'] ??
         json['recommend_comment'] ??
         (json['hot_comments'] is List && (json['hot_comments'] as List).isNotEmpty
@@ -1357,7 +1367,7 @@ class Status {
       topic: _topicTitle(json['topic_struct']),
       hotComment: (hotComment != null && hotComment.textHtml.isNotEmpty) ? hotComment : null,
       inlineLinkPics: Pic.parseUrlStructLinks(json['url_struct']),
-      voteInfo: VoteInfo.tryFromStatusJson(json),
+      voteInfo: effectiveVoteInfo,
     );
   }
 
@@ -1472,17 +1482,24 @@ class Status {
   /// Prefer full original post when outer `retweeted_status` is present, and
   /// preserve merged video metadata if the feed hoisted `page_info` onto the wrapper.
   Status? get resolvedRetweeted {
-    final rt = retweeted;
+    var rt = retweeted;
     if (rt == null) return null;
-    if (!isVideo) return rt;
-    return _mergeRetweetVideo(
-      rt,
-      outerDuration: videoDuration,
-      outerCover: videoCover,
-      outerUrl: videoUrl,
-      outerObjectId: videoObjectId,
-      outerMixIndex: videoMixIndex,
-    );
+    if (isVideo) {
+      rt = _mergeRetweetVideo(
+        rt,
+        outerDuration: videoDuration,
+        outerCover: videoCover,
+        outerUrl: videoUrl,
+        outerObjectId: videoObjectId,
+        outerMixIndex: videoMixIndex,
+      );
+    }
+    if (voteInfo != null &&
+        (rt.voteInfo == null ||
+            (rt.voteInfo!.options.isEmpty && voteInfo!.options.isNotEmpty))) {
+      rt = rt.copyWith(voteInfo: voteInfo);
+    }
+    return rt;
   }
 
   /// 点击播放时定位真实视频所在的微博（优先外层可播视频，否则回退至引用原博）。

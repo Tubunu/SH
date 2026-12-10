@@ -533,6 +533,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           maxWidth: gridWidth,
           settings: settings,
           allowVideo: effectiveRetweeted == null,
+          allowVote: !(widget.showRetweet && effectiveRetweeted != null),
           imageTapHandler: onImageTap,
           videoTapHandler: onVideoTap ??
               () => ShareActions.openStatusVideo(
@@ -724,6 +725,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     required double maxWidth,
     required AppSettings settings,
     required bool allowVideo,
+    bool allowVote = true,
     required void Function(int index)? imageTapHandler,
     required VoidCallback? videoTapHandler,
     double topSpacing = 10,
@@ -731,7 +733,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   }) {
     final hasPics = target.pics.isNotEmpty;
     final showVideo = allowVideo && target.hasVideoMedia;
-    final vote = target.voteInfo;
+    final vote = allowVote ? target.voteInfo : null;
     if (!hasPics && !showVideo && vote == null) return const [];
 
     final voteBlock = vote == null

@@ -4696,4 +4696,95 @@ void main() {
     expect(find.textContaining('271 人参与'), findsOneWidget);
     expect(find.byIcon(Icons.check_circle_rounded), findsNWidgets(2));
   });
+
+  testWidgets('Retweeted vote status renders single VoteCard inside quote box without outer duplicate',
+      (tester) async {
+    final futureExpire = (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 7200;
+    final votePayload = {
+      'object_type': 'hudongvote',
+      'card_info': {
+        'vote_object': {
+          'id': '2026_retweet_dup_1',
+          'vote_type': 0,
+          'content': '#',
+          'parted': 0,
+          'part_info': '390',
+          'state': 1,
+          'expire_date': futureExpire,
+          'minimum': 1,
+          'maximum': 12,
+          'is_multi_select': 1,
+          'participant_type_desc': '可选1~12项',
+          'user_nick': '快乐肥宅庆先森',
+          'vote_list': [
+            {'id': '1', 'content': 'Antigravity'},
+            {'id': '2', 'content': 'Codex'},
+          ],
+        },
+      },
+    };
+
+    // Case A: Both outer retweet wrapper and inner retweeted_status contain page_info vote_object
+    final duplicatedRetweet = Status.fromJson({
+      'idstr': '5374630000000001',
+      'mblogid': 'RtVote1',
+      'text': '最意外的应该是Antigravity//@小红薯546328:选完发现大家重合度太高了',
+      'page_info': votePayload,
+      'retweeted_status': {
+        'idstr': '5374620000000001',
+        'mblogid': 'OrigVote1',
+        'text': '你现在都在使用哪些Harness工具?',
+        'user': {'id': 2987585965, 'screen_name': '快乐肥宅庆先森'},
+        'page_info': votePayload,
+      },
+    });
+    expect(duplicatedRetweet.voteInfo, isNull);
+    expect(duplicatedRetweet.retweeted?.voteInfo?.id, '2026_retweet_dup_1');
+
+    // Case B: Feed hoists page_info ONLY onto outer retweet wrapper while retweeted_status omits it
+    final hoistedOnlyRetweet = Status.fromJson({
+      'idstr': '5374630000000002',
+      'mblogid': 'RtVote2',
+      'text': '转发支持',
+      'page_info': votePayload,
+      'retweeted_status': {
+        'idstr': '5374620000000002',
+        'mblogid': 'OrigVote2',
+        'text': '原博投票',
+        'user': {'id': 2987585965, 'screen_name': '快乐肥宅庆先森'},
+      },
+    });
+    expect(hoistedOnlyRetweet.voteInfo, isNull);
+    expect(hoistedOnlyRetweet.retweeted?.voteInfo?.id, '2026_retweet_dup_1');
+
+    // Case C: Cached/stale Status with outer voteInfo ALSO set only renders 1 VoteCard inside quote box
+    final cachedDuplicate = duplicatedRetweet.copyWith(
+      voteInfo: duplicatedRetweet.retweeted!.voteInfo,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StatusCard(
+                status: cachedDuplicate,
+                showActions: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(VoteCard), findsOneWidget);
+    final quoteBoxFinder = find.byWidgetPredicate(
+      (w) => w is Material && w.color == ShareColors.repostBg,
+    );
+    expect(quoteBoxFinder, findsOneWidget);
+    expect(
+      find.descendant(of: quoteBoxFinder, matching: find.byType(VoteCard)),
+      findsOneWidget,
+    );
+  });
 }
