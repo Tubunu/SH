@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../src/rust/api/web_api.dart' as rust;
 import 'dm.dart';
 import 'emotions.dart';
+import 'following_directory.dart';
 import 'groups.dart';
 import 'models.dart';
 import 'notice.dart';
@@ -1097,8 +1098,19 @@ class WeiboApi {
     );
   }
 
-  Future<void> follow(String uid, bool undo) =>
-      _useDual ? ShareCore.instance.followDual(uid, undo: undo) : rust.follow(uid: uid, undo: undo);
+  Future<void> follow(String uid, bool undo) async {
+    if (_useDual) {
+      await ShareCore.instance.followDual(uid, undo: undo);
+    } else {
+      await rust.follow(uid: uid, undo: undo);
+    }
+    final activeUid = ShareCore.instance.lastInit?.activeUid ?? '';
+    FollowingDirectory.instance.handleFollowChange(
+      activeUid,
+      targetUid: uid,
+      undo: undo,
+    );
+  }
 
   // -------------------------------------------------------------------------
   // 收藏 / 图片上传
@@ -1203,8 +1215,27 @@ class WeiboApi {
     return UserSearchResult.parse(await rust.searchUsers(keyword: query));
   }
 
-  /// 搜索实时联想：优先原版 Share 移动端 `/2/page/get_search_suggest`，
-  /// 回退至 Web `/ajax/side/search`，并合并本地关注列表匹配。
+  Future<bool> _hasActiveMobileGsid() async {
+    if (!_useDual) return false;
+    try {
+      final list = await ShareCore.instance.accounts();
+      final activeUid = ShareCore.instance.lastInit?.activeUid ?? '';
+      return list.any(
+        (a) =>
+            a.hasGsid &&
+            (a.isActive || (activeUid.isNotEmpty && a.uid == activeUid)),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 搜索实时联想：
+  /// 1. 优先模糊匹配本地已关注的博主（内存 + SQLite KV + FOLLOWER 表）；
+  /// 2. 拥有移动端 `gsid` 时优先走 `/2/page/get_search_suggest`，
+  ///    Web Cookie / OAuth 账号优先走已同步 Cookie 的 Web `/ajax/side/search`，
+  ///    避免游客 `gsid` 屏蔽登录态关注关系联想；
+  /// 3. 将命中的关注博主置顶并去重合并。
   Future<List<SearchSuggestion>> searchSuggestions(
     String keyword, {
     String? localUid,
@@ -1212,30 +1243,40 @@ class WeiboApi {
     final query = keyword.trim();
     if (query.isEmpty) return const [];
 
-    final localUsers = <User>[];
-    final uid = localUid?.trim() ?? '';
-    if (_useDual && uid.isNotEmpty) {
+    final trimmedLocal = localUid?.trim() ?? '';
+    final uid = trimmedLocal.isNotEmpty
+        ? trimmedLocal
+        : (ShareCore.instance.lastInit?.activeUid ?? '');
+
+    var localUsers = uid.isNotEmpty
+        ? await FollowingDirectory.instance.search(uid, query, limit: 5)
+        : const <User>[];
+
+    if (localUsers.isEmpty && _useDual && uid.isNotEmpty) {
       try {
         final cached = await ShareCore.instance.followersSearch(
           uid,
           query: query,
-          limit: 3,
+          limit: 5,
         );
-        for (final f in cached) {
-          if (f.tid.isEmpty && f.name.isEmpty) continue;
-          localUsers.add(User(
-            id: f.tid,
-            name: f.name,
-            avatar: f.avatar,
-            description: f.description,
-            verified: f.verified,
-            following: f.following,
-          ));
-        }
+        localUsers = cached
+            .where((f) => f.tid.isNotEmpty || f.name.isNotEmpty)
+            .map(
+              (f) => User(
+                id: f.tid,
+                name: f.name,
+                avatar: f.avatar,
+                description: f.description,
+                verified: f.verified,
+                following: true,
+              ),
+            )
+            .toList(growable: false);
       } catch (_) {}
     }
 
-    if (_useDual) {
+    Future<List<SearchSuggestion>?> tryMobileSuggest() async {
+      if (!_useDual) return null;
       try {
         final raw = await ShareCore.instance.mobileGetRaw(
           'page/get_search_suggest',
@@ -1254,18 +1295,35 @@ class WeiboApi {
           );
         }
       } catch (_) {}
+      return null;
     }
 
-    try {
-      final webRes = await searchUsers(query);
-      if (!webRes.isEmpty) {
-        return SearchSuggestion.fromUserSearchResult(
-          webRes,
-          query: query,
-          localMatches: localUsers,
-        );
-      }
-    } catch (_) {}
+    Future<List<SearchSuggestion>?> tryWebSuggest() async {
+      try {
+        final webRes = await searchUsers(query);
+        if (!webRes.isEmpty) {
+          return SearchSuggestion.fromUserSearchResult(
+            webRes,
+            query: query,
+            localMatches: localUsers,
+          );
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    final hasMobileGsid = await _hasActiveMobileGsid();
+    if (hasMobileGsid) {
+      final mobileRes = await tryMobileSuggest();
+      if (mobileRes != null) return mobileRes;
+      final webRes = await tryWebSuggest();
+      if (webRes != null) return webRes;
+    } else {
+      final webRes = await tryWebSuggest();
+      if (webRes != null) return webRes;
+      final mobileRes = await tryMobileSuggest();
+      if (mobileRes != null) return mobileRes;
+    }
 
     return SearchSuggestion.fromUserSearchResult(
       UserSearchResult.empty,

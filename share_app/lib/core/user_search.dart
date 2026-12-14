@@ -166,8 +166,39 @@ class SearchSuggestion {
     return results;
   }
 
+  static String _userKey(User u) =>
+      u.id.isNotEmpty ? 'id:${u.id}' : 'name:${u.displayName.toLowerCase()}';
+
+  static User _mergeUserDetails(User local, User remote) {
+    final remark = (local.remark != null && local.remark!.isNotEmpty)
+        ? local.remark
+        : remote.remark;
+    return User(
+      id: local.id.isNotEmpty ? local.id : remote.id,
+      name: local.name.isNotEmpty ? local.name : remote.name,
+      avatar: local.avatar.isNotEmpty ? local.avatar : remote.avatar,
+      remark: remark,
+      verified: local.verified || remote.verified,
+      verifiedType:
+          local.verifiedType >= 0 ? local.verifiedType : remote.verifiedType,
+      verifiedReason: local.verifiedReason.isNotEmpty
+          ? local.verifiedReason
+          : remote.verifiedReason,
+      description: local.description.isNotEmpty
+          ? local.description
+          : remote.description,
+      followers: local.followers > 0 ? local.followers : remote.followers,
+      friends: local.friends > 0 ? local.friends : remote.friends,
+      statuses: local.statuses > 0 ? local.statuses : remote.statuses,
+      following: local.following || remote.following,
+      gender: local.gender.isNotEmpty ? local.gender : remote.gender,
+      location: local.location.isNotEmpty ? local.location : remote.location,
+      cover: local.cover.isNotEmpty ? local.cover : remote.cover,
+    );
+  }
+
   /// Interleaves `/ajax/side/search` keywords + matched users (plus optional
-  /// local SQLite followed-user hits) in original Share's layout:
+  /// local followed-user hits) in original Share's layout:
   /// top 3 keywords -> matched users -> remaining keywords -> raw query fallback.
   static List<SearchSuggestion> fromUserSearchResult(
     UserSearchResult res, {
@@ -175,17 +206,31 @@ class SearchSuggestion {
     List<User> localMatches = const [],
   }) {
     final trimmedQuery = query.trim();
+    final remoteByKey = <String, User>{};
+    for (final u in res.mentionCandidates) {
+      if (u.id.isEmpty && u.displayName.isEmpty) continue;
+      remoteByKey.putIfAbsent(_userKey(u), () => u);
+    }
+
     final users = <User>[];
     final seenUserKeys = <String>{};
-    for (final u in [...localMatches, ...res.mentionCandidates]) {
-      final key = u.id.isNotEmpty
-          ? 'id:${u.id}'
-          : 'name:${u.displayName.toLowerCase()}';
-      if ((u.id.isNotEmpty || u.displayName.isNotEmpty) &&
-          seenUserKeys.add(key)) {
-        users.add(u);
+    for (final rawLocal in localMatches) {
+      if (rawLocal.id.isEmpty && rawLocal.displayName.isEmpty) continue;
+      final key = _userKey(rawLocal);
+      if (!seenUserKeys.add(key)) continue;
+      final remote = remoteByKey[key];
+      users.add(remote == null ? rawLocal : _mergeUserDetails(rawLocal, remote));
+      if (users.length >= 5) break;
+    }
+    if (users.length < 5) {
+      for (final u in res.mentionCandidates) {
+        if (u.id.isEmpty && u.displayName.isEmpty) continue;
+        final key = _userKey(u);
+        if (seenUserKeys.add(key)) {
+          users.add(u);
+        }
+        if (users.length >= 5) break;
       }
-      if (users.length >= 4) break;
     }
 
     final keywords = <String>[];
@@ -217,8 +262,8 @@ class SearchSuggestion {
     return out;
   }
 
-  /// Merges locally cached followed users ahead of existing user rows without
-  /// duplicating already-present users.
+  /// Merges locally cached followed users ahead of existing user rows,
+  /// deduplicating and enriching any matching remote user entry.
   static List<SearchSuggestion> mergeLocalUsers(
     List<SearchSuggestion> base,
     List<User> localMatches, {
@@ -226,25 +271,41 @@ class SearchSuggestion {
   }) {
     final out = List<SearchSuggestion>.from(base);
     if (localMatches.isNotEmpty) {
-      final existingUserKeys = <String>{};
-      var firstUserIdx = -1;
-      for (var i = 0; i < out.length; i++) {
-        final u = out[i].user;
-        if (u != null) {
-          if (firstUserIdx < 0) firstUserIdx = i;
-          existingUserKeys.add(
-            u.id.isNotEmpty ? 'id:${u.id}' : 'name:${u.displayName.toLowerCase()}',
-          );
+      final localKeys = <String>{};
+      for (final u in localMatches) {
+        if (u.id.isNotEmpty || u.displayName.isNotEmpty) {
+          localKeys.add(_userKey(u));
         }
       }
+
+      final remoteDetailsByKey = <String, User>{};
+      var firstUserIdx = -1;
+      for (var i = out.length - 1; i >= 0; i--) {
+        final u = out[i].user;
+        if (u == null) continue;
+        firstUserIdx = i;
+        final key = _userKey(u);
+        if (localKeys.contains(key)) {
+          remoteDetailsByKey.putIfAbsent(key, () => u);
+          out.removeAt(i);
+        }
+      }
+      if (firstUserIdx > out.length) {
+        firstUserIdx = out.length;
+      }
+
+      final insertedKeys = <String>{};
       final toInsert = <SearchSuggestion>[];
       for (final u in localMatches) {
-        final key = u.id.isNotEmpty
-            ? 'id:${u.id}'
-            : 'name:${u.displayName.toLowerCase()}';
-        if ((u.id.isNotEmpty || u.displayName.isNotEmpty) &&
-            existingUserKeys.add(key)) {
-          toInsert.add(SearchSuggestion.user(u));
+        if (u.id.isEmpty && u.displayName.isEmpty) continue;
+        final key = _userKey(u);
+        if (insertedKeys.add(key)) {
+          final remote = remoteDetailsByKey[key];
+          toInsert.add(
+            SearchSuggestion.user(
+              remote == null ? u : _mergeUserDetails(u, remote),
+            ),
+          );
         }
       }
       if (toInsert.isNotEmpty) {

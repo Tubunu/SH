@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api.dart';
+import '../../core/following_directory.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
@@ -75,8 +76,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    FollowingDirectory.instance.version.addListener(_onFollowingDirectoryChanged);
     _loadViewedHistory();
     _loadSearchHistory();
+    if (widget.suggestLoader == null) {
+      final activeUid = _activeLocalUid();
+      if (activeUid.isNotEmpty) {
+        unawaited(FollowingDirectory.instance.ensureSynced(activeUid));
+      }
+    }
     final keyword = widget.initialKeyword?.trim() ?? '';
     if (keyword.isNotEmpty) {
       _input.text = keyword;
@@ -88,11 +96,42 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   @override
   void dispose() {
+    FollowingDirectory.instance.version.removeListener(_onFollowingDirectoryChanged);
     _suggestDebounce?.cancel();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _input.dispose();
     super.dispose();
+  }
+
+  String _activeLocalUid() {
+    final session = ref.read(sessionProvider);
+    if (!session.isLoggedIn) return '';
+    return session.account?.uid.trim() ?? '';
+  }
+
+  void _onFollowingDirectoryChanged() {
+    if (!mounted ||
+        !_showSuggestions ||
+        _draftQuery.isEmpty ||
+        widget.suggestLoader != null) {
+      return;
+    }
+    final uid = _activeLocalUid();
+    if (uid.isEmpty) return;
+    final localHits = FollowingDirectory.instance.searchSync(
+      uid,
+      _draftQuery,
+      limit: 5,
+    );
+    if (localHits.isEmpty) return;
+    setState(() {
+      _suggestions = SearchSuggestion.mergeLocalUsers(
+        _suggestions,
+        localHits,
+        query: _draftQuery,
+      );
+    });
   }
 
   void _onScroll() {
@@ -312,10 +351,26 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
 
     final seq = ++_suggestSeq;
+    final uid = widget.suggestLoader == null ? _activeLocalUid() : '';
+    final immediateLocal = uid.isNotEmpty
+        ? FollowingDirectory.instance.searchSync(uid, q, limit: 5)
+        : const <User>[];
+    if (uid.isNotEmpty) {
+      unawaited(FollowingDirectory.instance.ensureSynced(uid));
+    }
     setState(() {
       _draftQuery = q;
       _showSuggestions = true;
       _loadingSuggest = true;
+      if (widget.suggestLoader == null) {
+        _suggestions = immediateLocal.isNotEmpty
+            ? SearchSuggestion.mergeLocalUsers(
+                const [],
+                immediateLocal,
+                query: q,
+              )
+            : const [];
+      }
     });
 
     _suggestDebounce = Timer(const Duration(milliseconds: 250), () async {
@@ -325,7 +380,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             ? await widget.suggestLoader!(q)
             : await WeiboApi.instance.searchSuggestions(
                 q,
-                localUid: ref.read(sessionProvider).account?.uid,
+                localUid: uid,
               );
       } catch (_) {
         items = [SearchSuggestion.keyword(q)];
@@ -465,6 +520,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   Widget _suggestUserTile(User u) {
     final bio = u.verifiedReason.isNotEmpty ? u.verifiedReason : u.description;
+    final remark = u.remark?.trim() ?? '';
+    final title = (remark.isNotEmpty && remark != u.name && u.name.isNotEmpty)
+        ? '$remark (${u.name})'
+        : u.displayName;
     return InkWell(
       onTap: () {
         FocusManager.instance.primaryFocus?.unfocus();
@@ -503,7 +562,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                     children: [
                       Flexible(
                         child: _highlightedText(
-                          u.displayName,
+                          title,
                           _draftQuery,
                           fontSize: 15,
                           fontWeight: FontWeight.w500,
@@ -518,6 +577,27 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                           color: u.verifiedType == 2 || u.verifiedType == 3
                               ? const Color(0xFF4285F4)
                               : const Color(0xFFF5A623),
+                        ),
+                      ],
+                      if (u.following) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: ShareColors.accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '已关注',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: ShareColors.accent,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                         ),
                       ],
                     ],
@@ -560,7 +640,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       color: color,
     );
     final q = query.trim();
-    if (q.isEmpty || text.isEmpty) {
+    final ranges = FollowingDirectory.highlightRanges(text, q);
+    if (ranges.isEmpty) {
       return Text(
         text,
         maxLines: 1,
@@ -568,29 +649,25 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         style: baseStyle,
       );
     }
-    final lowerText = text.toLowerCase();
-    final lowerQuery = q.toLowerCase();
     final spans = <InlineSpan>[];
-    var start = 0;
-    while (start < text.length) {
-      final idx = lowerText.indexOf(lowerQuery, start);
-      if (idx < 0) {
-        spans.add(TextSpan(text: text.substring(start)));
-        break;
-      }
-      if (idx > start) {
-        spans.add(TextSpan(text: text.substring(start, idx)));
+    var cursor = 0;
+    for (final (start, end) in ranges) {
+      if (start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, start)));
       }
       spans.add(
         TextSpan(
-          text: text.substring(idx, idx + q.length),
+          text: text.substring(start, end),
           style: baseStyle.copyWith(
             color: ShareColors.accent,
             fontWeight: FontWeight.w500,
           ),
         ),
       );
-      start = idx + q.length;
+      cursor = end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
     }
     return Text.rich(
       TextSpan(style: baseStyle, children: spans),

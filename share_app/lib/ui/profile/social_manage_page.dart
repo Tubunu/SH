@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../core/following_directory.dart';
 import '../../core/models.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
@@ -211,6 +212,13 @@ class _MyFriendPageState extends State<MyFriendPage> {
       );
       final res = decodeObject(raw);
       final parsed = _parseUsers(res);
+      if (!widget.showFollowers && parsed.isNotEmpty) {
+        FollowingDirectory.instance.recordUsers(
+          widget.uid,
+          parsed,
+          onlyMarkedFollowing: false,
+        );
+      }
       final nextCursorRaw = res['next_cursor'] ?? res['next_cursor_str'];
       final nextCursor = int.tryParse('${nextCursorRaw ?? 0}') ?? 0;
       if (!mounted) return;
@@ -246,10 +254,24 @@ class _MyFriendPageState extends State<MyFriendPage> {
       );
       final res = decodeObject(raw);
       final parsed = _parseUsers(res);
+      if (!widget.showFollowers && parsed.isNotEmpty) {
+        FollowingDirectory.instance.recordUsers(
+          widget.uid,
+          parsed,
+          onlyMarkedFollowing: false,
+        );
+      }
       final nextCursorRaw = res['next_cursor'] ?? res['next_cursor_str'];
       final nextCursor = int.tryParse('${nextCursorRaw ?? 0}') ?? 0;
       final existingIds = _users.map((u) => u.id).toSet();
       final fresh = parsed.where((u) => !existingIds.contains(u.id)).toList();
+      if (!widget.showFollowers && fresh.isNotEmpty) {
+        FollowingDirectory.instance.recordUsers(
+          widget.uid,
+          fresh,
+          onlyMarkedFollowing: false,
+        );
+      }
       if (!mounted) return;
       setState(() {
         _users.addAll(fresh);

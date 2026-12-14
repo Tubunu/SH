@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../src/rust/api/share_api.dart' show CoreInitResult;
 import 'api.dart';
+import 'following_directory.dart';
 import 'share_core.dart';
 
 class SessionState {
@@ -110,6 +112,9 @@ class SessionNotifier extends StateNotifier<SessionState> {
           state.account?.screenName != account?.screenName ||
           state.account?.avatar != account?.avatar) {
         state = SessionState(account: account, loading: false);
+      }
+      if (account != null && !account.isGuest && account.uid.isNotEmpty) {
+        unawaited(FollowingDirectory.instance.ensureSynced(account.uid));
       }
     } catch (e) {
       if (!silent || state.loading) {
@@ -233,6 +238,11 @@ class SessionNotifier extends StateNotifier<SessionState> {
       account: syncedAccount,
       loading: false,
     );
+    if (!syncedAccount.isGuest && syncedAccount.uid.isNotEmpty) {
+      unawaited(
+        FollowingDirectory.instance.ensureSynced(syncedAccount.uid, force: true),
+      );
+    }
   }
 
   Future<bool> loginWithCookie(String cookie) async {
@@ -277,6 +287,12 @@ class SessionNotifier extends StateNotifier<SessionState> {
         }
       } catch (_) {}
       state = SessionState(account: resolvedAccount, loading: false);
+      if (!resolvedAccount.isGuest && resolvedAccount.uid.isNotEmpty) {
+        unawaited(
+          FollowingDirectory.instance
+              .ensureSynced(resolvedAccount.uid, force: true),
+        );
+      }
       return true;
     } catch (e) {
       try {
@@ -302,6 +318,11 @@ class SessionNotifier extends StateNotifier<SessionState> {
               ),
             );
         state = SessionState(account: synced, loading: false);
+        if (!synced.isGuest && synced.uid.isNotEmpty) {
+          unawaited(
+            FollowingDirectory.instance.ensureSynced(synced.uid, force: true),
+          );
+        }
         return true;
       } catch (sqlErr) {
         state = state.copyWith(loading: false, error: _humanize(sqlErr));

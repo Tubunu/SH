@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/feedback.dart';
 import '../../core/feed_cache.dart';
+import '../../core/following_directory.dart';
 import '../../core/groups.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
@@ -349,6 +350,9 @@ class FeedPageState extends ConsumerState<FeedPage>
 
   void _applyRestoredSnapshot(CachedTimelineSnapshot snap) {
     setState(() => _applyRestoredSnapshotFields(snap));
+    if (_loggedIn && !_usingGuestFeed && _accountUid.isNotEmpty) {
+      FollowingDirectory.instance.recordStatuses(_accountUid, _items);
+    }
     _restoreScrollPosition(
       snap.scrollOffset,
       anchorStatusId: snap.anchorStatusId,
@@ -865,6 +869,9 @@ class FeedPageState extends ConsumerState<FeedPage>
         });
       }
       if (filtered.isNotEmpty) {
+        if (!_usingGuestFeed && _loggedIn && _accountUid.isNotEmpty) {
+          FollowingDirectory.instance.recordStatuses(_accountUid, filtered);
+        }
         ShareFeedback.playSound(
           ref.read(settingsProvider),
           ShareFeedback.soundNewFeed,
@@ -936,9 +943,10 @@ class FeedPageState extends ConsumerState<FeedPage>
         page = await api.hotTimeline(maxId: _maxId, count: count);
       }
       if (!mounted) return;
+      late final List<Status> appended;
       setState(() {
         final seen = _items.map((s) => s.id).toSet();
-        final appended = _filter(page.items).where((s) => seen.add(s.id)).toList();
+        appended = _filter(page.items).where((s) => seen.add(s.id)).toList();
         if (!_usingGuestFeed && _group?.isHotChannel != true && appended.length > 1) {
           WeiboApi.sortStatusesChronologically(appended);
         }
@@ -948,6 +956,12 @@ class FeedPageState extends ConsumerState<FeedPage>
         _page = nextPage;
         _loadingMore = false;
       });
+      if (!_usingGuestFeed &&
+          _loggedIn &&
+          _accountUid.isNotEmpty &&
+          appended.isNotEmpty) {
+        FollowingDirectory.instance.recordStatuses(_accountUid, appended);
+      }
       unawaited(_saveCacheSnapshot());
     } catch (_) {
       if (!mounted) return;

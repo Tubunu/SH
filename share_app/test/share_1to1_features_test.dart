@@ -12,6 +12,7 @@ import 'package:share_app/core/deep_link.dart';
 import 'package:share_app/core/dm.dart';
 import 'package:share_app/core/emotions.dart';
 import 'package:share_app/core/feed_cache.dart';
+import 'package:share_app/core/following_directory.dart';
 import 'package:share_app/core/groups.dart';
 import 'package:share_app/core/models.dart';
 import 'package:share_app/core/network_status.dart';
@@ -5134,5 +5135,285 @@ void main() {
     expect(field.controller?.text, '天天赤脚');
     expect(find.text('天天你刚刚是发疯了吗', findRichText: true), findsNothing);
     expect(find.text('综合'), findsOneWidget);
+  });
+
+  test('FollowingDirectory.highlightRanges matches contiguous substrings, ordered subsequences, whitespace queries, and surrogate emojis', () {
+    expect(
+      FollowingDirectory.highlightRanges('天天座萝世', '天天'),
+      [(0, 2)],
+    );
+    expect(
+      FollowingDirectory.highlightRanges('AbC_abc', 'abc'),
+      [(0, 3), (4, 7)],
+    );
+    expect(
+      FollowingDirectory.highlightRanges('天天座萝世', '天萝'),
+      [(0, 1), (3, 4)],
+    );
+    expect(
+      FollowingDirectory.highlightRanges('快乐肥宅庆先森', '肥 庆'),
+      [(2, 3), (4, 5)],
+    );
+    expect(
+      FollowingDirectory.highlightRanges('天天座萝世', '萝天'),
+      isEmpty,
+    );
+    expect(
+      FollowingDirectory.highlightRanges('🐱天天座萝世', '🐱萝'),
+      [(0, 2), (5, 6)],
+    );
+  });
+
+  test('FollowingDirectory.fuzzyMatch ranks exact > prefix > substring > subsequence (tighter span) > bio (len>=2) and deduplicates', () {
+    const exact = User(id: '1', name: '天天', avatar: '', followers: 10);
+    const prefix = User(id: '2', name: '天天谈事儿', avatar: '', followers: 5000);
+    const sub = User(id: '3', name: '我是天天粉', avatar: '', followers: 9000);
+    const seqTight = User(id: '5', name: '天宇座萝世', avatar: '', followers: 100);
+    const bioHit = User(
+      id: '6',
+      name: '普通昵称',
+      avatar: '',
+      description: '天天座萝世粉丝',
+      followers: 500,
+    );
+    const remarkHit = User(
+      id: '7',
+      name: '路人甲',
+      remark: '快乐萝莉控',
+      avatar: '',
+      followers: 20,
+    );
+
+    final tierOrder = FollowingDirectory.fuzzyMatch(
+      [bioHit, sub, prefix, exact],
+      '天天',
+      limit: 10,
+    );
+    expect(tierOrder.map((u) => u.id).toList(), ['1', '2', '3', '6']);
+    expect(tierOrder.every((u) => u.following), isTrue);
+
+    // Tighter subsequence span ('天...萝', span 4) beats wider span when both are tier 3,
+    // and remark match is included in fuzzy search.
+    const seqWideTianLuo = User(
+      id: '8',
+      name: '今天很开心呀我的小萝莉',
+      avatar: '',
+      followers: 99999,
+    );
+    final fuzzySeq = FollowingDirectory.fuzzyMatch(
+      [seqWideTianLuo, seqTight, remarkHit],
+      '天萝',
+      limit: 10,
+    );
+    expect(fuzzySeq.map((u) => u.id).toList(), ['5', '8']);
+
+    // Remark substring match beats description and single-char queries never match bio only.
+    final remarkRes = FollowingDirectory.fuzzyMatch([bioHit, remarkHit], '萝莉');
+    expect(remarkRes.map((u) => u.id).toList(), ['7']);
+    expect(FollowingDirectory.fuzzyMatch([bioHit], '天'), isEmpty);
+
+    // Deduplicate same id & break ties by followers desc.
+    const lowFollow = User(id: '10', name: '快乐小A', avatar: '', followers: 50);
+    const highFollow = User(id: '11', name: '快乐大B', avatar: '', followers: 5000);
+    final tieBreak = FollowingDirectory.fuzzyMatch(
+      [lowFollow, lowFollow, highFollow],
+      '快乐',
+    );
+    expect(tieBreak.map((u) => u.id).toList(), ['11', '10']);
+  });
+
+  test('FollowingDirectory.ensureSynced paginates Web & Mobile responses, persists KV/SQLite, respects TTL, harvests statuses, and handles unfollow', () async {
+    addTearDown(FollowingDirectory.instance.resetForTest);
+    final kvStore = <String, String>{};
+    String? sqlUid;
+    String? sqlPayload;
+    var pageCalls = 0;
+
+    FollowingDirectory.instance.resetForTest(
+      kvGet: (k) async => kvStore[k],
+      kvSet: (k, v) async => kvStore[k] = v,
+      replaceSql: (uid, json) async {
+        sqlUid = uid;
+        sqlPayload = json;
+        return 2;
+      },
+      fetchPage: (uid, {required page, required cursor, required count}) async {
+        pageCalls++;
+        if (page == 1) {
+          return jsonEncode({
+            'users': [
+              for (var i = 0; i < 15; i++)
+                {
+                  'idstr': 'u$i',
+                  'screen_name': i == 0 ? '天天座萝世' : '关注博主$i',
+                  'followers_count': 1000 + i,
+                },
+            ],
+            'next_cursor': 999,
+            'total_number': 16,
+          });
+        }
+        expect(cursor, 999);
+        return jsonEncode({
+          'users': [
+            {
+              'idstr': 'u15',
+              'screen_name': '快乐肥宅庆先森',
+              'followers_count': 8800,
+            },
+          ],
+          'next_cursor': 0,
+          'total_number': 16,
+        });
+      },
+    );
+
+    await FollowingDirectory.instance.ensureSynced('me_1');
+    expect(pageCalls, 2);
+    expect(kvStore.containsKey('share_following_dir_v1_me_1'), isTrue);
+    expect(sqlUid, 'me_1');
+    expect(sqlPayload, contains('天天座萝世'));
+    expect(FollowingDirectory.instance.searchSync('me_1', '天萝').first.id, 'u0');
+    expect(FollowingDirectory.instance.searchSync('me_1', '肥宅庆').first.id, 'u15');
+
+    // Second call within TTL must hit cache without extra network requests.
+    await FollowingDirectory.instance.ensureSynced('me_1');
+    expect(pageCalls, 2);
+
+    // Harvesting from statuses adds newly seen following=true users (ignores non-followed).
+    FollowingDirectory.instance.recordStatuses('me_1', [
+      Status.fromJson({
+        'idstr': 's1',
+        'text': 'hi',
+        'user': {'idstr': 'u_new', 'screen_name': '大魔王FCP', 'following': true},
+        'retweeted_status': {
+          'idstr': 's0',
+          'text': 'rt',
+          'user': {'idstr': 'u_stranger', 'screen_name': '路人账号', 'following': false},
+        },
+      }),
+    ]);
+    expect(FollowingDirectory.instance.searchSync('me_1', '魔王').map((u) => u.id), ['u_new']);
+    expect(FollowingDirectory.instance.searchSync('me_1', '路人'), isEmpty);
+
+    // Unfollowing removes immediately.
+    FollowingDirectory.instance.handleFollowChange(
+      'me_1',
+      targetUid: 'u_new',
+      undo: true,
+    );
+    expect(FollowingDirectory.instance.searchSync('me_1', '魔王'), isEmpty);
+  });
+
+  test('SearchSuggestion.mergeLocalUsers replaces duplicate remote user, enriches metadata, and hoists followed users to top', () {
+    final base = [
+      const SearchSuggestion.keyword('天天赤脚'),
+      const SearchSuggestion.keyword('天天你刚刚是发疯了吗'),
+      const SearchSuggestion.user(
+        User(id: '900', name: '无关大V', avatar: '', followers: 500000),
+      ),
+      const SearchSuggestion.user(
+        User(
+          id: '2283100957',
+          name: '天天座萝世',
+          avatar: 'https://example.com/a.jpg',
+          verified: true,
+          followers: 129000,
+          following: false,
+        ),
+      ),
+    ];
+
+    final merged = SearchSuggestion.mergeLocalUsers(
+      base,
+      const [
+        User(
+          id: '2283100957',
+          name: '天天座萝世',
+          avatar: '',
+          following: true,
+        ),
+      ],
+      query: '天萝',
+    );
+
+    final userRows = merged.where((s) => s.kind == SearchSuggestionKind.user).toList();
+    expect(userRows.length, 2);
+    expect(userRows.first.user?.id, '2283100957');
+    expect(userRows.first.user?.following, isTrue);
+    expect(userRows.first.user?.followers, 129000);
+    expect(userRows.first.user?.avatar, 'https://example.com/a.jpg');
+    expect(userRows[1].user?.id, '900');
+  });
+
+  testWidgets('SearchPage shows fuzzy-matched followed bloggers immediately with highlight spans and 已关注 badge',
+      (tester) async {
+    addTearDown(FollowingDirectory.instance.resetForTest);
+    SharedPreferences.setMockInitialValues({});
+    FollowingDirectory.instance.resetForTest(
+      kvGet: (_) async => jsonEncode({
+        'syncedAt': DateTime.now().millisecondsSinceEpoch,
+        'users': [
+          {
+            'idstr': '2283100957',
+            'screen_name': '天天座萝世',
+            'verified': true,
+            'verified_type': 0,
+            'description': '谁不喜欢大天使紫阳花呢?',
+            'followers_count': 129000,
+            'following': true,
+          },
+        ],
+      }),
+    );
+    await FollowingDirectory.instance.loadCache('me_99');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith(
+            (_) => SessionNotifier(
+              initialAccount: const SessionAccount(
+                uid: 'me_99',
+                screenName: '测试用户',
+                avatar: '',
+                isGuest: false,
+                active: true,
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: SearchPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Frame-1 immediate local followed-blogger match on subsequence query '天萝'.
+    await tester.enterText(find.byType(TextField), '天萝');
+    await tester.pump();
+
+    expect(find.text('天天座萝世', findRichText: true), findsOneWidget);
+    expect(find.text('已关注'), findsOneWidget);
+    expect(find.text('粉丝：${formatCount(129000)}'), findsOneWidget);
+
+    final richText =
+        tester.widget<RichText>(find.text('天天座萝世', findRichText: true));
+    final highlighted = <String>[];
+    (richText.text as TextSpan).visitChildren((span) {
+      if (span is TextSpan &&
+          span.text != null &&
+          span.text!.isNotEmpty &&
+          span.style?.color == ShareColors.accent) {
+        highlighted.add(span.text!);
+      }
+      return true;
+    });
+    expect(highlighted, ['天', '萝']);
+
+    // Flush the 250ms debounce timer cleanly before teardown.
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pump();
   });
 }
