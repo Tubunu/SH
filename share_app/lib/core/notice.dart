@@ -159,7 +159,7 @@ class NoticeFeed {
         textHtml: jsonStr(item['text']),
         status: statusMap != null ? Status.fromJson(statusMap) : null,
         myComment: reply != null ? jsonNullableStr(reply['text']) : null,
-        pics: Pic.parseFromMapList(item),
+        pics: Pic.parseFromCommentJson(item),
       ));
     }
     return NoticeFeed(

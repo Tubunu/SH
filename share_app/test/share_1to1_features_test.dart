@@ -4787,4 +4787,203 @@ void main() {
       findsOneWidget,
     );
   });
+
+  test('Child replies drop inherited parent url_struct photos across Web and Mobile payloads',
+      () {
+    final parentUrlEntry = {
+      'url_title': '查看图片',
+      'ori_url': 'https://photo.weibo.com/h5/comment/compic_id/1022:parent_obj',
+      'short_url': 'http://t.cn/AXParentPic',
+      'long_url': 'https://photo.weibo.com/h5/comment/compic_id/1022:parent_obj',
+      'pic_ids': ['parent_pid_001'],
+      'pic_infos': {
+        'parent_pid_001': {
+          'bmiddle': {'url': 'http://wx3.sinaimg.cn/bmiddle/parent_pid_001.jpg'},
+          'large': {'url': 'http://wx3.sinaimg.cn/large/parent_pid_001.jpg'},
+        },
+      },
+      'vip_gif': {
+        'comment_id': '7001',
+        'pic_ids': ['parent_pid_001'],
+      },
+    };
+
+    // 1. Web buildComments parent + child reply without own pic (inherited url_struct)
+    final comments = WeiboApi.extractCommentsFromPayload({
+      'data': [
+        {
+          'idstr': '7001',
+          'rootidstr': '7001',
+          'text': '谁敢点开私信 ',
+          'text_raw': '谁敢点开私信 http://t.cn/AXParentPic',
+          'pic_num': 1,
+          'user': {'id': 1, 'screen_name': 'Ssenyaaa'},
+          'url_struct': [parentUrlEntry],
+          'comments': [
+            {
+              'idstr': '7002',
+              'rootidstr': '7001',
+              'is_sub_cmt': true,
+              'pic_num': 0,
+              'text': '卧槽你这有点过了',
+              'text_raw': '卧槽你这有点过了',
+              'user': {'id': 2, 'screen_name': '天天座萝世'},
+              'reply_comment': {'idstr': '7001', 'rootidstr': '7001'},
+              'url_struct': [parentUrlEntry],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(comments.length, 1);
+    final root = comments.single;
+    expect(root.pics.length, 1);
+    expect(root.pics.single.pid, 'parent_pid_001');
+    expect(root.replies.length, 1);
+    expect(root.replies.single.pics, isEmpty);
+    expect(root.replies.single.inlineLinkPics, isEmpty);
+
+    // 2. Web child reply WITH its own pic/GIF + inherited parent entry in url_struct
+    final childWithOwnPic = Comment.fromJson({
+      'idstr': '7003',
+      'rootidstr': '7001',
+      'is_sub_cmt': true,
+      'pic_num': 1,
+      'text': '我自己发了图 <a href="https://wx3.sinaimg.cn/large/child_pid_002.gif"><img title="http://t.cn/AXChildPic"/>查看图片</a>',
+      'text_raw': '我自己发了图 http://t.cn/AXChildPic',
+      'reply_comment': {'idstr': '7001', 'rootidstr': '7001'},
+      'url_struct': [
+        {
+          'url_title': '查看图片',
+          'short_url': 'http://t.cn/AXChildPic',
+          'pic_ids': ['child_pid_002'],
+          'pic_infos': {
+            'child_pid_002': {
+              'large': {'url': 'http://wx3.sinaimg.cn/large/child_pid_002.gif'},
+            },
+          },
+        },
+        parentUrlEntry,
+      ],
+    });
+    expect(childWithOwnPic.pics.length, 1);
+    expect(childWithOwnPic.pics.single.pid, 'child_pid_002');
+    expect(
+      childWithOwnPic.pics.single.url,
+      'https://wx3.sinaimg.cn/large/child_pid_002.gif',
+    );
+
+    // 3. Mobile /2/comments/build_comments child reply (no text_raw, no vip_gif, rootid != id)
+    final mobileSubReply = Comment.fromJson({
+      'idstr': '8002',
+      'rootidstr': '8001',
+      'text': '纯文字手机端回复',
+      'reply_comment': {'idstr': '8001'},
+      'url_struct': [
+        {
+          'url_title': '查看图片',
+          'short_url': 'http://t.cn/AXMobileParent',
+          'pic_ids': ['mobile_parent_pid'],
+          'pic_infos': {
+            'mobile_parent_pid': {
+              'large': {'url': 'https://wx1.sinaimg.cn/large/mobile_parent_pid.jpg'},
+            },
+          },
+        },
+      ],
+    });
+    expect(mobileSubReply.pics, isEmpty);
+
+    // 4. NoticeFeed drops inherited parent url_struct photo on received sub-reply notice
+    final noticeFeed = NoticeFeed.parse(
+      jsonEncode({
+        'ok': 1,
+        'data': {
+          'total_number': 1,
+          'comments': [
+            {
+              'idstr': '7002',
+              'rootidstr': '7001',
+              'pic_num': 0,
+              'text': '回复通知无配图',
+              'text_raw': '回复通知无配图',
+              'user': {'id': 2, 'screen_name': '天天座萝世'},
+              'reply_comment': {'idstr': '7001', 'text': '谁敢点开私信'},
+              'url_struct': [parentUrlEntry],
+            },
+          ],
+        },
+      }),
+      NoticeKind.comment,
+    );
+    expect(noticeFeed.notices.single.pics, isEmpty);
+  });
+
+  testWidgets('CommentFloorPage renders parent photo without duplicating it onto text-only child reply',
+      (tester) async {
+    final parentUrlEntry = {
+      'url_title': '查看图片',
+      'short_url': 'http://t.cn/AXFloorParent',
+      'pic_ids': ['floor_parent_pid'],
+      'pic_infos': {
+        'floor_parent_pid': {
+          'bmiddle': {'url': 'https://wx3.sinaimg.cn/bmiddle/floor_parent_pid.jpg'},
+        },
+      },
+      'vip_gif': {'comment_id': '9101'},
+    };
+    final comments = WeiboApi.extractCommentsFromPayload({
+      'data': [
+        {
+          'idstr': '9101',
+          'rootidstr': '9101',
+          'floor_number': 5,
+          'text': '谁敢点开私信',
+          'text_raw': '谁敢点开私信 http://t.cn/AXFloorParent',
+          'pic_num': 1,
+          'user': {'id': '10', 'screen_name': 'Ssenyaaa', 'avatar_large': ''},
+          'url_struct': [parentUrlEntry],
+          'comments': [
+            {
+              'idstr': '9102',
+              'rootidstr': '9101',
+              'is_sub_cmt': true,
+              'pic_num': 0,
+              'text': '卧槽你这有点过了',
+              'text_raw': '卧槽你这有点过了',
+              'user': {'id': '20', 'screen_name': '天天座萝世', 'avatar_large': ''},
+              'reply_comment': {'idstr': '9101'},
+              'url_struct': [parentUrlEntry],
+            },
+          ],
+        },
+      ],
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: CommentFloorPage(
+            root: comments.single,
+            statusAuthor: '天天座萝世',
+            statusId: 'status_floor_1',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('谁敢点开私信'), findsOneWidget);
+    expect(find.textContaining('卧槽你这有点过了'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is NetworkImage &&
+            (w.image as NetworkImage).url.contains('floor_parent_pid'),
+      ),
+      findsOneWidget,
+    );
+  });
 }

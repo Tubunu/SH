@@ -491,7 +491,10 @@ class Pic {
     return _fromPicInfoEntry(jsonStr(raw['pid']), raw);
   }
 
-  static List<Pic> parseFromMapList(Map<String, dynamic> json) {
+  static List<Pic> parseFromMapList(
+    Map<String, dynamic> json, {
+    List<dynamic>? urlStructOverride,
+  }) {
     final pics = <Pic>[];
     final seen = <String>{};
 
@@ -556,8 +559,10 @@ class Pic {
 
     // Web `/ajax/statuses/buildComments` & mobile `/2/comments/build_comments`
     // often attach comment pictures inside `url_struct[].pic_infos`.
-    if (json['url_struct'] is List) {
-      for (final rawStruct in (json['url_struct'] as List)) {
+    final urlStructList = urlStructOverride ??
+        (json['url_struct'] is List ? json['url_struct'] as List : null);
+    if (urlStructList != null) {
+      for (final rawStruct in urlStructList) {
         final structMap = jsonMap(rawStruct);
         if (structMap == null) continue;
         for (final p in parseFromMapList(structMap)) {
@@ -582,6 +587,81 @@ class Pic {
 
     return pics;
   }
+
+  /// Filters out inherited `url_struct` attachments copied from a parent /
+  /// replied comment onto child replies across Web `buildComments` and mobile
+  /// `/2/comments/build_comments`.
+  static List<dynamic> ownCommentUrlStruct(Map<String, dynamic> json) {
+    final rawList = json['url_struct'];
+    if (rawList is! List || rawList.isEmpty) return const [];
+
+    final commentId = '${json['idstr'] ?? json['id'] ?? ''}'.trim();
+    final rootId = '${json['rootidstr'] ?? json['rootid'] ?? ''}'.trim();
+    final replyMap = jsonMap(json['reply_comment']);
+    final replyId =
+        replyMap != null ? '${replyMap['idstr'] ?? replyMap['id'] ?? ''}'.trim() : '';
+    final isSubReply = jsonBool(json['is_sub_cmt']) ||
+        replyMap != null ||
+        (rootId.isNotEmpty && commentId.isNotEmpty && rootId != commentId);
+    final text = jsonStr(json['text']);
+    final textRaw = jsonStr(json['text_raw']);
+    final picNum = jsonNullableInt(json['pic_num']);
+
+    final owned = <dynamic>[];
+    for (final rawEntry in rawList) {
+      final entry = jsonMap(rawEntry);
+      if (entry == null) continue;
+
+      final vipGif = jsonMap(entry['vip_gif']);
+      final ownerId =
+          '${vipGif?['comment_id'] ?? entry['comment_id'] ?? ''}'.trim();
+      // Rule 1: explicit comment_id mismatch means this entry belongs to another comment.
+      if (ownerId.isNotEmpty && commentId.isNotEmpty && ownerId != commentId) {
+        continue;
+      }
+
+      final shortUrl = jsonStr(entry['short_url']).trim();
+      final oriUrl = jsonStr(entry['ori_url']).trim();
+      final longUrl = jsonStr(entry['long_url']).trim();
+      final picIds = <String>[
+        if (entry['pic_ids'] is List)
+          for (final id in (entry['pic_ids'] as List))
+            if ('$id'.trim().isNotEmpty) '$id'.trim(),
+        if (entry['pic_infos'] is Map)
+          for (final key in (entry['pic_infos'] as Map).keys)
+            if ('$key'.trim().isNotEmpty) '$key'.trim(),
+      ];
+
+      bool inText(String token) =>
+          token.isNotEmpty && (text.contains(token) || textRaw.contains(token));
+      final referencedInText = inText(shortUrl) ||
+          inText(oriUrl) ||
+          inText(longUrl) ||
+          picIds.any(inText);
+
+      // Rule 2: Weibo Web keeps own http://t.cn/... in text_raw even when stripped from HTML text.
+      if (shortUrl.isNotEmpty && textRaw.isNotEmpty && !referencedInText) {
+        continue;
+      }
+
+      // Rule 3: Child reply carrying unreferenced parent attachment.
+      if (isSubReply && !referencedInText) {
+        if (picNum == 0) continue;
+        if (shortUrl.isNotEmpty && (ownerId.isEmpty || ownerId != commentId)) {
+          continue;
+        }
+        if (replyId.isNotEmpty && ownerId == replyId) {
+          continue;
+        }
+      }
+
+      owned.add(entry);
+    }
+    return owned;
+  }
+
+  static List<Pic> parseFromCommentJson(Map<String, dynamic> json) =>
+      parseFromMapList(json, urlStructOverride: ownCommentUrlStruct(json));
 
   /// Indexes pictures inside `url_struct[]` by `short_url`, `ori_url`, `long_url`,
   /// `h5_target_url`, and fallback `url_title` so clicking inline `查看图片` links
@@ -1704,6 +1784,7 @@ class Comment {
 
     final userMap = jsonMap(json['user']);
     final replyMap = jsonMap(reply);
+    final ownUrlStruct = Pic.ownCommentUrlStruct(json);
 
     return Comment(
       id: '${json['idstr'] ?? json['id'] ?? ''}',
@@ -1720,8 +1801,8 @@ class Comment {
       likedByAuthor: jsonBool(json['isLikedByMblogAuthor']),
       likedByMe: likeFlag,
       replies: parsedReplies,
-      pics: Pic.parseFromMapList(json),
-      inlineLinkPics: Pic.parseUrlStructLinks(json['url_struct']),
+      pics: Pic.parseFromMapList(json, urlStructOverride: ownUrlStruct),
+      inlineLinkPics: Pic.parseUrlStructLinks(ownUrlStruct),
     );
   }
 
