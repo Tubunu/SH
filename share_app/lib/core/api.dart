@@ -1203,6 +1203,77 @@ class WeiboApi {
     return UserSearchResult.parse(await rust.searchUsers(keyword: query));
   }
 
+  /// 搜索实时联想：优先原版 Share 移动端 `/2/page/get_search_suggest`，
+  /// 回退至 Web `/ajax/side/search`，并合并本地关注列表匹配。
+  Future<List<SearchSuggestion>> searchSuggestions(
+    String keyword, {
+    String? localUid,
+  }) async {
+    final query = keyword.trim();
+    if (query.isEmpty) return const [];
+
+    final localUsers = <User>[];
+    final uid = localUid?.trim() ?? '';
+    if (_useDual && uid.isNotEmpty) {
+      try {
+        final cached = await ShareCore.instance.followersSearch(
+          uid,
+          query: query,
+          limit: 3,
+        );
+        for (final f in cached) {
+          if (f.tid.isEmpty && f.name.isEmpty) continue;
+          localUsers.add(User(
+            id: f.tid,
+            name: f.name,
+            avatar: f.avatar,
+            description: f.description,
+            verified: f.verified,
+            following: f.following,
+          ));
+        }
+      } catch (_) {}
+    }
+
+    if (_useDual) {
+      try {
+        final raw = await ShareCore.instance.mobileGetRaw(
+          'page/get_search_suggest',
+          {
+            'page_id': '100303type=1&q=$query&t=3',
+            'wb_search_suggest_cardlist_enable': '1',
+            'count': '20',
+          },
+        );
+        final mobileItems = SearchSuggestion.parseMobileSuggestPayload(raw);
+        if (mobileItems.isNotEmpty) {
+          return SearchSuggestion.mergeLocalUsers(
+            mobileItems,
+            localUsers,
+            query: query,
+          );
+        }
+      } catch (_) {}
+    }
+
+    try {
+      final webRes = await searchUsers(query);
+      if (!webRes.isEmpty) {
+        return SearchSuggestion.fromUserSearchResult(
+          webRes,
+          query: query,
+          localMatches: localUsers,
+        );
+      }
+    } catch (_) {}
+
+    return SearchSuggestion.fromUserSearchResult(
+      UserSearchResult.empty,
+      query: query,
+      localMatches: localUsers,
+    );
+  }
+
   // -------------------------------------------------------------------------
   // 超话
   // -------------------------------------------------------------------------

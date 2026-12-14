@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,7 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/api.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
+import '../../core/session.dart';
 import '../../core/settings.dart';
+import '../../core/user_search.dart';
 import '../app_theme.dart';
 import '../common/share_actions.dart';
 import '../detail/status_detail_page.dart';
@@ -21,7 +25,10 @@ class SearchPage extends ConsumerStatefulWidget {
   /// When opened from a tapped `#topic#` this pre-fills and runs the search.
   final String? initialKeyword;
 
-  const SearchPage({super.key, this.initialKeyword});
+  /// Optional override for loading live autocomplete suggestions (used in tests).
+  final Future<List<SearchSuggestion>> Function(String query)? suggestLoader;
+
+  const SearchPage({super.key, this.initialKeyword, this.suggestLoader});
 
   @override
   ConsumerState<SearchPage> createState() => _SearchPageState();
@@ -57,6 +64,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   String? _error;
   String _query = '';
   int _page = 1;
+  Timer? _suggestDebounce;
+  int _suggestSeq = 0;
+  String _draftQuery = '';
+  List<SearchSuggestion> _suggestions = const [];
+  bool _loadingSuggest = false;
+  bool _showSuggestions = false;
 
   @override
   void initState() {
@@ -75,6 +88,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   @override
   void dispose() {
+    _suggestDebounce?.cancel();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _input.dispose();
@@ -192,11 +206,16 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   Future<void> _submit(String value, {int? tabIndex}) async {
     final query = value.trim();
     if (query.isEmpty) return;
+    _suggestDebounce?.cancel();
+    _suggestSeq++;
     FocusManager.instance.primaryFocus?.unfocus();
     final nextTab = (tabIndex ?? _tabIndex).clamp(0, _resultTabs.length - 1);
     final type = _resultTabs[nextTab].$1;
     _recordSearchHistory(query);
     setState(() {
+      _draftQuery = query;
+      _showSuggestions = false;
+      _loadingSuggest = false;
       _query = query;
       _tabIndex = nextTab;
       _loading = true;
@@ -271,6 +290,56 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     return text;
   }
 
+  void _onInputChanged(String raw) {
+    final q = raw.trim();
+    _suggestDebounce?.cancel();
+    if (q.isEmpty) {
+      setState(() {
+        _draftQuery = '';
+        _showSuggestions = false;
+        _suggestions = const [];
+        _loadingSuggest = false;
+        _suggestSeq++;
+        if (_query.isNotEmpty) {
+          _query = '';
+          _results = [];
+          _userResults = [];
+          _error = null;
+        }
+      });
+      if (_categories.isEmpty && !_loadingHot) _loadHot();
+      return;
+    }
+
+    final seq = ++_suggestSeq;
+    setState(() {
+      _draftQuery = q;
+      _showSuggestions = true;
+      _loadingSuggest = true;
+    });
+
+    _suggestDebounce = Timer(const Duration(milliseconds: 250), () async {
+      List<SearchSuggestion> items;
+      try {
+        items = widget.suggestLoader != null
+            ? await widget.suggestLoader!(q)
+            : await WeiboApi.instance.searchSuggestions(
+                q,
+                localUid: ref.read(sessionProvider).account?.uid,
+              );
+      } catch (_) {
+        items = [SearchSuggestion.keyword(q)];
+      }
+      if (!mounted || seq != _suggestSeq || _draftQuery != q || !_showSuggestions) {
+        return;
+      }
+      setState(() {
+        _suggestions = items.isEmpty ? [SearchSuggestion.keyword(q)] : items;
+        _loadingSuggest = false;
+      });
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasInitialKeyword = (widget.initialKeyword?.trim() ?? '').isNotEmpty;
@@ -287,12 +356,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             controller: _input,
             autofocus: !hasInitialKeyword,
             textInputAction: TextInputAction.search,
+            onChanged: _onInputChanged,
             onSubmitted: _submit,
             style: const TextStyle(fontSize: 14),
             decoration: InputDecoration(
               isDense: true,
               border: InputBorder.none,
               prefixIcon: Icon(Icons.search, size: 18, color: ShareColors.textHint),
+              suffixIcon: (_draftQuery.isEmpty && _query.isEmpty)
+                  ? null
+                  : IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      icon: Icon(Icons.cancel, size: 17, color: ShareColors.textHint),
+                      onPressed: () {
+                        _input.clear();
+                        _onInputChanged('');
+                      },
+                    ),
               hintText: '搜索微博',
               hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
               contentPadding: const EdgeInsets.symmetric(vertical: 8),
@@ -302,28 +383,219 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         actions: [
           TextButton(
             onPressed: () {
-              if (_query.isNotEmpty) {
+              if (_query.isNotEmpty || _showSuggestions) {
                 _input.clear();
-                setState(() {
-                  _query = '';
-                  _tabIndex = 0;
-                  _results = [];
-                  _userResults = [];
-                  _error = null;
-                });
-                if (_categories.isEmpty && !_loadingHot) _loadHot();
+                _onInputChanged('');
               } else {
                 Navigator.of(context).maybePop();
               }
             },
             child: Text(
-              _query.isEmpty ? '取消' : '清除',
+              (_query.isEmpty && !_showSuggestions) ? '取消' : '清除',
               style: TextStyle(color: ShareColors.textSecondary, fontSize: 14),
             ),
           ),
         ],
       ),
-      body: _query.isEmpty ? _hotBody() : _resultBody(),
+      body: _showSuggestions
+          ? _suggestBody()
+          : (_query.isEmpty ? _hotBody() : _resultBody()),
+    );
+  }
+
+  Widget _suggestBody() {
+    final items = _suggestions.isEmpty && _draftQuery.isNotEmpty
+        ? [SearchSuggestion.keyword(_draftQuery)]
+        : _suggestions;
+    return Container(
+      color: ShareColors.cardBg,
+      child: Column(
+        children: [
+          if (_loadingSuggest)
+            LinearProgressIndicator(
+              minHeight: 2,
+              backgroundColor: Colors.transparent,
+              color: ShareColors.accent,
+            ),
+          Expanded(
+            child: ListView.separated(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              itemCount: items.length,
+              separatorBuilder: (_, _) => Divider(
+                height: 0.6,
+                thickness: 0.5,
+                color: ShareColors.divider,
+              ),
+              itemBuilder: (context, index) {
+                final item = items[index];
+                if (item.kind == SearchSuggestionKind.user && item.user != null) {
+                  return _suggestUserTile(item.user!);
+                }
+                final kw = item.keyword;
+                return InkWell(
+                  onTap: () {
+                    _input.text = kw;
+                    _submit(kw);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                    child: Row(
+                      children: [
+                        Icon(Icons.search, size: 19, color: ShareColors.textHint),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _highlightedText(
+                            kw,
+                            _draftQuery,
+                            fontSize: 15,
+                            color: ShareColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _suggestUserTile(User u) {
+    final bio = u.verifiedReason.isNotEmpty ? u.verifiedReason : u.description;
+    return InkWell(
+      onTap: () {
+        FocusManager.instance.primaryFocus?.unfocus();
+        _recordSearchHistory(u.displayName);
+        _openUserPage(u);
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        child: Row(
+          children: [
+            ClipOval(
+              child: SizedBox(
+                width: 44,
+                height: 44,
+                child: u.avatar.isNotEmpty
+                    ? Image.network(
+                        u.avatar,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => ColoredBox(
+                          color: ShareColors.placeholder,
+                          child: Icon(Icons.person, size: 22, color: ShareColors.textHint),
+                        ),
+                      )
+                    : ColoredBox(
+                        color: ShareColors.placeholder,
+                        child: Icon(Icons.person, size: 22, color: ShareColors.textHint),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: _highlightedText(
+                          u.displayName,
+                          _draftQuery,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                          color: ShareColors.textPrimary,
+                        ),
+                      ),
+                      if (u.verified) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.verified,
+                          size: 15,
+                          color: u.verifiedType == 2 || u.verifiedType == 3
+                              ? const Color(0xFF4285F4)
+                              : const Color(0xFFF5A623),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (bio.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      bio,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: ShareColors.textSecondary),
+                    ),
+                  ],
+                  if (u.followers > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '粉丝：${formatCount(u.followers)}',
+                      style: TextStyle(fontSize: 11.5, color: ShareColors.textHint),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _highlightedText(
+    String text,
+    String query, {
+    required double fontSize,
+    FontWeight fontWeight = FontWeight.w400,
+    required Color color,
+  }) {
+    final baseStyle = TextStyle(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+    );
+    final q = query.trim();
+    if (q.isEmpty || text.isEmpty) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
+    }
+    final lowerText = text.toLowerCase();
+    final lowerQuery = q.toLowerCase();
+    final spans = <InlineSpan>[];
+    var start = 0;
+    while (start < text.length) {
+      final idx = lowerText.indexOf(lowerQuery, start);
+      if (idx < 0) {
+        spans.add(TextSpan(text: text.substring(start)));
+        break;
+      }
+      if (idx > start) {
+        spans.add(TextSpan(text: text.substring(start, idx)));
+      }
+      spans.add(
+        TextSpan(
+          text: text.substring(idx, idx + q.length),
+          style: baseStyle.copyWith(
+            color: ShareColors.accent,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      );
+      start = idx + q.length;
+    }
+    return Text.rich(
+      TextSpan(style: baseStyle, children: spans),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
     );
   }
 

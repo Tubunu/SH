@@ -21,6 +21,7 @@ import 'package:share_app/core/scroll_idle_controller.dart';
 import 'package:share_app/core/session.dart';
 import 'package:share_app/core/settings.dart';
 import 'package:share_app/core/share_core.dart';
+import 'package:share_app/core/user_search.dart';
 import 'package:share_app/src/rust/api/share_api.dart';
 import 'package:share_app/src/rust/frb_generated.dart';
 import 'package:share_app/ui/app_theme.dart';
@@ -4985,5 +4986,153 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  test('SearchSuggestion parses mobile page/get_search_suggest and interleaves web side search',
+      () {
+    final mobilePayload = jsonEncode([
+      {'ok': 1},
+      [
+        {'desc': '天天赤脚', 'type': 'query', 'scheme': 'sinaweibo://searchall?q=天天赤脚'},
+        {'desc': '天天你刚刚是发疯了吗', 'type': 'query'},
+        {'desc': '天天赤脚', 'type': 'query'},
+        {
+          'card': {
+            'card_type': 10,
+            'scheme': 'sinaweibo://userinfo?uid=2283100957',
+            'user': {
+              'id': 2283100957,
+              'screen_name': '天天座萝世',
+              'verified': true,
+              'verified_type': 0,
+              'description': '谁不喜欢大天使紫阳花呢?',
+              'followers_count': 129000,
+            },
+          },
+        },
+        {
+          'card_group': [
+            {'desc': '天天姐'},
+            {
+              'user': {
+                'id': 2283100957,
+                'screen_name': '天天座萝世',
+              },
+            },
+          ],
+        },
+      ],
+    ]);
+
+    final parsedMobile = SearchSuggestion.parseMobileSuggestPayload(mobilePayload);
+    expect(parsedMobile.length, 4);
+    expect(parsedMobile[0].kind, SearchSuggestionKind.keyword);
+    expect(parsedMobile[0].keyword, '天天赤脚');
+    expect(parsedMobile[1].keyword, '天天你刚刚是发疯了吗');
+    expect(parsedMobile[2].kind, SearchSuggestionKind.user);
+    expect(parsedMobile[2].user?.displayName, '天天座萝世');
+    expect(parsedMobile[2].user?.followers, 129000);
+    expect(parsedMobile[3].keyword, '天天姐');
+
+    final webRes = UserSearchResult.parse(jsonEncode({
+      'ok': 1,
+      'data': {
+        'hotquery': [
+          {'suggestion': '天天赤脚'},
+          {'suggestion': '天天你刚刚是发疯了吗'},
+          {'suggestion': '天天开心研究院'},
+          {'suggestion': '天天姐'},
+        ],
+        'users': [
+          {
+            'id': 3089496430,
+            'screen_name': '天天谈事儿',
+            'followers_count': 3520000,
+          },
+        ],
+      },
+    }));
+
+    final interleaved = SearchSuggestion.fromUserSearchResult(
+      webRes,
+      query: '天天',
+      localMatches: const [
+        User(
+          id: '2283100957',
+          name: '天天座萝世',
+          avatar: '',
+          verified: true,
+          followers: 129000,
+        ),
+        User(id: '3089496430', name: '天天谈事儿', avatar: ''),
+      ],
+    );
+    expect(interleaved[0].keyword, '天天赤脚');
+    expect(interleaved[1].keyword, '天天你刚刚是发疯了吗');
+    expect(interleaved[2].keyword, '天天开心研究院');
+    expect(interleaved[3].user?.displayName, '天天座萝世');
+    expect(interleaved[4].user?.displayName, '天天谈事儿');
+    expect(interleaved[5].keyword, '天天姐');
+    expect(interleaved.last.keyword, '天天');
+  });
+
+  testWidgets('SearchPage shows debounced highlighted suggestions, searches on tap, and restores hot search on clear',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final calls = <String>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: SearchPage(
+            suggestLoader: (q) async {
+              calls.add(q);
+              return const [
+                SearchSuggestion.keyword('天天赤脚'),
+                SearchSuggestion.keyword('天天你刚刚是发疯了吗'),
+                SearchSuggestion.user(
+                  User(
+                    id: '2283100957',
+                    name: '天天座萝世',
+                    avatar: '',
+                    verified: true,
+                    description: '谁不喜欢大天使紫阳花呢?',
+                    followers: 129000,
+                  ),
+                ),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.enterText(find.byType(TextField), '天天');
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pump();
+
+    expect(calls, ['天天']);
+    expect(find.text('天天赤脚', findRichText: true), findsOneWidget);
+    expect(find.text('天天你刚刚是发疯了吗', findRichText: true), findsOneWidget);
+    expect(find.text('天天座萝世', findRichText: true), findsOneWidget);
+    expect(find.text('粉丝：${formatCount(129000)}'), findsOneWidget);
+
+    // Clear via suffix cancel button -> hides suggestions cleanly.
+    await tester.tap(find.byIcon(Icons.cancel));
+    await tester.pump();
+    expect(find.text('天天赤脚', findRichText: true), findsNothing);
+    expect(find.text('天天座萝世', findRichText: true), findsNothing);
+
+    // Type again, then tap keyword suggestion -> fills input and triggers search submission.
+    await tester.enterText(find.byType(TextField), '天天');
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pump();
+    await tester.tap(find.text('天天赤脚', findRichText: true));
+    await tester.pump();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller?.text, '天天赤脚');
+    expect(find.text('天天你刚刚是发疯了吗', findRichText: true), findsNothing);
+    expect(find.text('综合'), findsOneWidget);
   });
 }

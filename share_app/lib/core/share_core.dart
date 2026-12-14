@@ -273,6 +273,16 @@ class ShareCore {
     return _decodeMap(raw);
   }
 
+  /// Returns raw JSON text from signed `GET /2/{path}` (supports top-level JSON
+  /// arrays such as `/2/page/get_search_suggest`).
+  Future<String> mobileGetRaw(
+    String path, [
+    Map<String, dynamic> params = const {},
+  ]) async {
+    await ensureInit();
+    return rust.mobileGet(path: path, paramsJson: jsonEncode(params));
+  }
+
   Future<Map<String, dynamic>> mobilePost(
     String path, {
     Map<String, dynamic> query = const {},
