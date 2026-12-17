@@ -36,6 +36,7 @@ import 'package:share_app/ui/common/swipe_back_wrapper.dart';
 import 'package:share_app/ui/common/text_boom_dialog.dart';
 import 'package:share_app/ui/compose/compose_page.dart';
 import 'package:share_app/ui/detail/comment_floor_page.dart';
+import 'package:share_app/ui/detail/edit_history_page.dart';
 import 'package:share_app/ui/detail/likers_list.dart';
 import 'package:share_app/ui/detail/repost_list_page.dart';
 import 'package:share_app/ui/detail/status_detail_page.dart';
@@ -5415,5 +5416,282 @@ void main() {
     // Flush the 250ms debounce timer cleanly before teardown.
     await tester.pump(const Duration(milliseconds: 280));
     await tester.pump();
+  });
+
+  test('Status parses Web edit_count/edit_at and Mobile edit_config.menu_edit_history.scheme with cache roundtrip', () {
+    final webEdited = Status.fromJson({
+      'idstr': '510001',
+      'mblogid': 'QwebEdit1',
+      'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+      'text': '修改后的正文',
+      'edit_count': 2,
+      'edit_at': 'Thu Dec 17 09:05:00 +0800 2026',
+    });
+    expect(webEdited.isEdited, isTrue);
+    expect(webEdited.editCount, 2);
+    expect(webEdited.editAt, 'Thu Dec 17 09:05:00 +0800 2026');
+
+    final mobileEdited = Status.fromJson({
+      'idstr': '510002',
+      'mblogid': 'QmobEdit2',
+      'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+      'text': '移动端已编辑正文',
+      'edit_config': {
+        'edited': true,
+        'menu_edit_history': {
+          'title': '查看编辑记录',
+          'scheme': 'sinaweibo://cardlist?containerid=231440_-_510002',
+        },
+      },
+    });
+    expect(mobileEdited.isEdited, isTrue);
+    expect(mobileEdited.editHistoryContainerId, '231440_-_510002');
+
+    final roundtrip = Status.fromJson(mobileEdited.toJson());
+    expect(roundtrip.isEdited, isTrue);
+    expect(roundtrip.editHistoryContainerId, '231440_-_510002');
+
+    final unedited = Status.fromJson({
+      'idstr': '510003',
+      'text': '普通未编辑微博',
+    });
+    expect(unedited.isEdited, isFalse);
+    expect(unedited.editHistoryContainerId, isNull);
+  });
+
+  test('WeiboApi.parseEditHistoryPayload parses Web statuses & Mobile cardlist cards, preserves same-id revisions, and throws on API errors', () {
+    final webRaw = jsonEncode({
+      'ok': 1,
+      'total_number': 2,
+      'statuses': [
+        {
+          'idstr': '510010',
+          'text': '第二版正文',
+          'edit_at': 'Thu Dec 17 09:10:00 +0800 2026',
+          'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+        },
+        {
+          'idstr': '510010',
+          'text': '第一版正文',
+          'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+        },
+      ],
+    });
+    final webPaged = WeiboApi.instance.parseEditHistoryPayload(webRaw, page: 1);
+    expect(webPaged.items.length, 2);
+    expect(webPaged.items[0].textRaw, '第二版正文');
+    expect(webPaged.items[1].textRaw, '第一版正文');
+    expect(webPaged.hasMore, isFalse);
+
+    final mobileRaw = jsonEncode({
+      'cardlistInfo': {'total': 25},
+      'cards': [
+        {
+          'card_type': 11,
+          'card_group': [
+            {
+              'card_type': 9,
+              'mblog': {
+                'idstr': '510011',
+                'text': '卡片版修订二',
+                'created_at': 'Thu Dec 17 09:15:00 +0800 2026',
+              },
+            },
+            {
+              'card_type': 9,
+              'mblog': {
+                'idstr': '510011',
+                'text': '卡片版修订一',
+                'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+              },
+            },
+          ],
+        },
+      ],
+    });
+    final mobilePaged =
+        WeiboApi.instance.parseEditHistoryPayload(mobileRaw, page: 1);
+    expect(mobilePaged.items.length, 2);
+    expect(mobilePaged.items[0].textRaw, '卡片版修订二');
+    expect(mobilePaged.items[1].textRaw, '卡片版修订一');
+    expect(mobilePaged.hasMore, isTrue);
+
+    final errRaw = jsonEncode({'ok': 0, 'msg': '请先登录后查看编辑记录'});
+    expect(
+      () => WeiboApi.instance.parseEditHistoryPayload(errRaw),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
+  testWidgets('StatusCard shows clickable 已编辑 labels on outer and retweeted posts and opens EditHistoryPage',
+      (tester) async {
+    final status = Status.fromJson({
+      'idstr': '520001',
+      'mblogid': 'QcardEdit',
+      'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+      'text': '别人发的已编辑微博',
+      'edit_count': 1,
+      'user': {'idstr': 'other_1', 'screen_name': '其他博主'},
+      'retweeted_status': {
+        'idstr': '520000',
+        'mblogid': 'QrtEdit',
+        'created_at': 'Thu Dec 17 08:30:00 +0800 2026',
+        'text': '原博也编辑过',
+        'edit_config': {'edited': true},
+        'user': {'idstr': 'other_0', 'screen_name': '原作者'},
+      },
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: StatusCard(
+              status: status,
+              showActions: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('已编辑'), findsOneWidget);
+    expect(find.text('已编辑 · 查看编辑记录'), findsOneWidget);
+
+    await tester.tap(find.text('已编辑'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byType(EditHistoryPage), findsOneWidget);
+    expect(find.text('编辑历史'), findsOneWidget);
+  });
+
+  testWidgets('StatusActionSheet shows 编辑历史 and 原微博编辑历史 for non-owner edited posts, and StatusDetailPage exposes 查看编辑历史',
+      (tester) async {
+    final status = Status.fromJson({
+      'idstr': '520101',
+      'mblogid': 'QsheetEdit',
+      'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+      'text': '非本人已编辑微博',
+      'edit_count': 3,
+      'user': {'idstr': 'other_user', 'screen_name': '其他博主'},
+      'retweeted_status': {
+        'idstr': '520100',
+        'text': '被转发的已编辑原博',
+        'edit_count': 1,
+        'user': {'idstr': 'orig_user', 'screen_name': '原博主'},
+      },
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith(
+            (_) => SessionNotifier(
+              initialAccount: const SessionAccount(
+                uid: 'my_uid',
+                screenName: '当前用户',
+                avatar: '',
+                isGuest: false,
+                active: true,
+              ),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) => ElevatedButton(
+                onPressed: () => showStatusActionSheet(context, ref, status),
+                child: const Text('打开菜单'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开菜单'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('编辑历史'), findsOneWidget);
+    expect(find.text('原微博编辑历史'), findsOneWidget);
+    // Owner-only action must stay hidden for non-owner posts.
+    expect(find.text('删除'), findsNothing);
+
+    await tester.ensureVisible(find.text('取消'));
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // Verify StatusDetailPage overflow menu includes 查看编辑历史.
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('detail_scope'),
+        child: MaterialApp(
+          home: StatusDetailPage(status: status),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byType(PopupMenuButton<String>));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('查看编辑历史'), findsOneWidget);
+  });
+
+  testWidgets('EditHistoryPage renders same-id revisions with 当前版本 / 最初版本 badges and historical PicGrid',
+      (tester) async {
+    final target = Status.fromJson({
+      'idstr': '530001',
+      'mblogid': 'QhistUi',
+      'text': '当前正文',
+      'edit_count': 2,
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: EditHistoryPage(
+            status: target,
+            loader: (page) async => Paged(
+              hasMore: false,
+              items: [
+                Status.fromJson({
+                  'idstr': '530001',
+                  'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+                  'edit_at': 'Thu Dec 17 09:10:00 +0800 2026',
+                  'text': '修改后的第二版',
+                  'source': '<a href="#">iPhone 16</a>',
+                  'pics': [
+                    {'url': 'https://wx1.sinaimg.cn/orj360/rev2_pic.jpg'},
+                  ],
+                }),
+                Status.fromJson({
+                  'idstr': '530001',
+                  'created_at': 'Thu Dec 17 09:00:00 +0800 2026',
+                  'text': '最初的第一版',
+                }),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('当前版本'), findsOneWidget);
+    expect(find.text('修改后的第二版', findRichText: true), findsOneWidget);
+    expect(find.byType(PicGrid), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('最初版本'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.text('最初版本'), findsOneWidget);
+    expect(find.text('最初的第一版', findRichText: true), findsOneWidget);
   });
 }

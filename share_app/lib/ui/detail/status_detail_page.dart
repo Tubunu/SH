@@ -16,6 +16,7 @@ import '../feed/status_card.dart';
 import '../profile/user_page.dart';
 import '../media/gallery_page.dart';
 import 'comment_floor_page.dart';
+import 'edit_history_page.dart';
 import 'likers_list.dart';
 import 'repost_list_page.dart';
 import '../widgets/weibo_rich_text.dart';
@@ -109,11 +110,32 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         }
         final origRt = _status.retweeted;
         final freshRt = merged.retweeted;
-        if (freshRt != null &&
-            freshRt.voteInfo == null &&
-            origRt?.voteInfo != null) {
+        if (freshRt != null && origRt != null) {
+          var nextRt = freshRt;
+          var changedRt = false;
+          if (nextRt.voteInfo == null && origRt.voteInfo != null) {
+            nextRt = nextRt.copyWith(voteInfo: origRt.voteInfo);
+            changedRt = true;
+          }
+          if (!nextRt.isEdited && origRt.isEdited) {
+            nextRt = nextRt.copyWith(
+              edited: origRt.edited,
+              editCount: origRt.editCount,
+              editAt: origRt.editAt,
+              editHistoryScheme: origRt.editHistoryScheme,
+            );
+            changedRt = true;
+          }
+          if (changedRt) {
+            merged = merged.copyWith(retweeted: nextRt);
+          }
+        }
+        if (!merged.isEdited && _status.isEdited) {
           merged = merged.copyWith(
-            retweeted: freshRt.copyWith(voteInfo: origRt!.voteInfo),
+            edited: _status.edited,
+            editCount: _status.editCount,
+            editAt: _status.editAt,
+            editHistoryScheme: _status.editHistoryScheme,
           );
         }
         setState(() => _status = merged);
@@ -291,6 +313,12 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
           PopupMenuButton<String>(
             onSelected: (action) {
               switch (action) {
+                case 'edit_history':
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => EditHistoryPage(status: _status),
+                    ),
+                  );
                 case 'long_image':
                   _openLongImage();
                 case 'copy':
@@ -309,11 +337,13 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                   );
               }
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'long_image', child: Text('生成长图')),
-              PopupMenuItem(value: 'copy', child: Text('复制全文')),
-              PopupMenuItem(value: 'link', child: Text('复制链接')),
-              PopupMenuItem(value: 'share', child: Text('分享微博')),
+            itemBuilder: (_) => [
+              if (_status.isEdited)
+                const PopupMenuItem(value: 'edit_history', child: Text('查看编辑历史')),
+              const PopupMenuItem(value: 'long_image', child: Text('生成长图')),
+              const PopupMenuItem(value: 'copy', child: Text('复制全文')),
+              const PopupMenuItem(value: 'link', child: Text('复制链接')),
+              const PopupMenuItem(value: 'share', child: Text('分享微博')),
             ],
           ),
         ],

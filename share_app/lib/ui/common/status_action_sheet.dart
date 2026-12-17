@@ -209,6 +209,20 @@ Future<void> showStatusActionSheet(
                         ));
                       }
                     }),
+                  if (status.isEdited || isMine)
+                    row(Icons.history_rounded, '编辑历史', () {
+                      Navigator.pop(ctx);
+                      Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => EditHistoryPage(status: status),
+                      ));
+                    }),
+                  if (status.retweeted != null && status.retweeted!.isEdited)
+                    row(Icons.history_rounded, '原微博编辑历史', () {
+                      Navigator.pop(ctx);
+                      Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => EditHistoryPage(status: status.retweeted!),
+                      ));
+                    }),
                   if (isMine) ...[
                     Divider(height: 8, thickness: 0.5, color: ShareColors.divider),
                     row(Icons.edit_outlined, '编辑微博', () async {
@@ -273,12 +287,6 @@ Future<void> showStatusActionSheet(
                       } catch (e) {
                         if (context.mounted) _toast(context, _humanize(e));
                       }
-                    }),
-                    row(Icons.history_rounded, '编辑历史', () {
-                      Navigator.pop(ctx);
-                      Navigator.of(context).push(MaterialPageRoute(
-                        builder: (_) => EditHistoryPage(status: status),
-                      ));
                     }),
                     row(
                       Icons.delete_outline_rounded,

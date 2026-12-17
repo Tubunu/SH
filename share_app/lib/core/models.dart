@@ -1169,6 +1169,10 @@ class Status {
   final Comment? hotComment;
   final Map<String, List<Pic>> inlineLinkPics;
   final VoteInfo? voteInfo;
+  final int editCount;
+  final String editAt;
+  final bool edited;
+  final String? editHistoryScheme;
 
   const Status({
     required this.id,
@@ -1201,6 +1205,10 @@ class Status {
     this.hotComment,
     this.inlineLinkPics = const {},
     this.voteInfo,
+    this.editCount = 0,
+    this.editAt = '',
+    this.edited = false,
+    this.editHistoryScheme,
   });
 
   factory Status.fromJson(Map<String, dynamic> json) {
@@ -1415,8 +1423,22 @@ class Status {
     if (rawPicNum > effectivePicNum) effectivePicNum = rawPicNum;
     if (picIdsLen > effectivePicNum) effectivePicNum = picIdsLen;
 
+    final editConfig = jsonMap(json['edit_config']);
+    final editCount = jsonInt(json['edit_count']);
+    final editAt = jsonStr(json['edit_at']);
+    final menuHistory = jsonMap(editConfig?['menu_edit_history']);
+    final rawHistoryScheme = jsonStr(
+      menuHistory?['scheme'] ?? json['edit_history_scheme'],
+    ).trim();
+    final editHistoryScheme =
+        rawHistoryScheme.isNotEmpty ? rawHistoryScheme : null;
+    final edited = jsonBool(editConfig?['edited']) ||
+        editCount > 0 ||
+        editAt.isNotEmpty ||
+        editHistoryScheme != null;
+
     return Status(
-      id: '${json['idstr'] ?? json['id'] ?? ''}',
+      id: '${json['idstr'] ?? json['id'] ?? json['mid'] ?? ''}',
       mblogid: '${json['mblogid'] ?? json['mid'] ?? json['idstr'] ?? json['id'] ?? ''}',
       createdAt: jsonStr(json['created_at']),
       textHtml: resolvedText,
@@ -1448,6 +1470,10 @@ class Status {
       hotComment: (hotComment != null && hotComment.textHtml.isNotEmpty) ? hotComment : null,
       inlineLinkPics: Pic.parseUrlStructLinks(json['url_struct']),
       voteInfo: effectiveVoteInfo,
+      editCount: editCount,
+      editAt: editAt,
+      edited: edited,
+      editHistoryScheme: editHistoryScheme,
     );
   }
 
@@ -1601,6 +1627,21 @@ class Status {
         retweeted?.resolveLinkPics(href, linkText: linkText);
   }
 
+  bool get isEdited =>
+      edited ||
+      editCount > 0 ||
+      editAt.isNotEmpty ||
+      (editHistoryScheme != null && editHistoryScheme!.isNotEmpty);
+
+  String? get editHistoryContainerId {
+    final raw = editHistoryScheme?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    final cid = Uri.tryParse(raw)?.queryParameters['containerid']?.trim();
+    if (cid != null && cid.isNotEmpty) return cid;
+    if (!raw.contains('://')) return raw;
+    return null;
+  }
+
   Status copyWith({
     int? reposts,
     int? comments,
@@ -1621,6 +1662,10 @@ class Status {
     String? videoObjectId,
     int? videoMixIndex,
     VoteInfo? voteInfo,
+    int? editCount,
+    String? editAt,
+    bool? edited,
+    String? editHistoryScheme,
   }) {
     return Status(
       id: id,
@@ -1653,6 +1698,10 @@ class Status {
       hotComment: hotComment,
       inlineLinkPics: inlineLinkPics,
       voteInfo: voteInfo ?? this.voteInfo,
+      editCount: editCount ?? this.editCount,
+      editAt: editAt ?? this.editAt,
+      edited: edited ?? this.edited,
+      editHistoryScheme: editHistoryScheme ?? this.editHistoryScheme,
     );
   }
 
@@ -1709,6 +1758,14 @@ class Status {
           'topic_struct': [
             {'topic_title': topic},
           ],
+        if (editCount > 0) 'edit_count': editCount,
+        if (editAt.isNotEmpty) 'edit_at': editAt,
+        if (isEdited)
+          'edit_config': {
+            'edited': true,
+            if (editHistoryScheme != null)
+              'menu_edit_history': {'scheme': editHistoryScheme},
+          },
       };
   }
 }

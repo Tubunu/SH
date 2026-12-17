@@ -289,13 +289,168 @@ class WeiboApi {
         .toList();
   }
 
-  /// 编辑历史。
-  Future<List<Status>> editHistory(String mid, {int page = 1}) async {
-    final raw = await rust.editHistory(mid: mid, page: page);
+  /// 解析编辑历史响应（兼容 Web `/ajax/statuses/editHistory` 与 Mobile `/2/cardlist`）。
+  Paged<Status> parseEditHistoryPayload(String raw, {int page = 1}) {
     final json = decodeObject(raw);
-    final list = (json['statuses'] as List?) ?? const [];
-    return list.whereType<Map<String, dynamic>>().map(Status.fromJson).toList();
+    final data = json['data'];
+    final listCandidates = <dynamic>[
+      json['statuses'],
+      if (data is Map) ...[data['statuses'], data['list'], data['cards']],
+      if (data is List) data,
+      json['cards'],
+    ];
+    List<dynamic> rawList = const [];
+    for (final c in listCandidates) {
+      if (c is List && c.isNotEmpty) {
+        rawList = c;
+        break;
+      }
+    }
+    var items = _extractStatusesFromList(rawList);
+    if (items.isEmpty && rawList.isNotEmpty) {
+      // Fallback for minimal revision maps that carry text / edit_at without user/created_at.
+      final fallbackItems = <Status>[];
+      for (final entry in rawList) {
+        if (entry is! Map) continue;
+        final map = Map<String, dynamic>.from(entry);
+        final nested = map['mblog'] ?? map['status'];
+        final target =
+            nested is Map ? Map<String, dynamic>.from(nested) : map;
+        if (target['text'] != null ||
+            target['edit_at'] != null ||
+            target['created_at'] != null) {
+          fallbackItems.add(Status.fromJson(target));
+        }
+      }
+      items = fallbackItems;
+    }
+
+    if (items.isEmpty) {
+      final okVal = json['ok'];
+      final errno = json['errno'];
+      final msg =
+          '${json['errmsg'] ?? json['msg'] ?? json['error'] ?? ''}'.trim();
+      if ((okVal != null && jsonInt(okVal, 1) <= 0) ||
+          errno != null ||
+          msg.isNotEmpty) {
+        throw FormatException(msg.isNotEmpty ? msg : '获取编辑历史失败');
+      }
+    }
+
+    final cardInfo = json['cardlistInfo'];
+    final sinceId = (cardInfo is Map ? cardInfo['since_id'] : null)?.toString() ??
+        (data is Map ? data['since_id']?.toString() : null);
+    final total = jsonInt(
+      json['total_number'] ??
+          (data is Map ? (data['total_number'] ?? data['total']) : null) ??
+          (cardInfo is Map ? cardInfo['total'] : null),
+    );
+    final hasMore = items.isNotEmpty &&
+        ((sinceId != null && sinceId.isNotEmpty && sinceId != '0') ||
+            (total > 0 && page * items.length < total) ||
+            (total == 0 && items.length >= 15));
+    return Paged(
+      items: items,
+      maxId: '${page + 1}',
+      hasMore: hasMore,
+    );
   }
+
+  /// 编辑历史（兼容仅传入 mid 的旧调用方）。
+  Future<List<Status>> editHistory(String mid, {int page = 1}) async {
+    final res = await editHistoryPaged(mid: mid, page: page);
+    return res.items;
+  }
+
+  /// 分页获取编辑历史，支持 Web `/ajax/statuses/editHistory` 与 Mobile `/2/cardlist`。
+  Future<Paged<Status>> editHistoryPaged({
+    required String mid,
+    String? mblogid,
+    String? containerId,
+    int page = 1,
+  }) async {
+    final numericMid =
+        mid.trim().isNotEmpty ? mid.trim() : (mblogid?.trim() ?? '');
+    var cid = containerId?.trim() ?? '';
+    if (numericMid.isEmpty && cid.isEmpty) {
+      return const Paged(items: [], hasMore: false);
+    }
+
+    Future<Paged<Status>> tryWeb() async {
+      final raw = await rust.editHistory(mid: numericMid, page: page);
+      return parseEditHistoryPayload(raw, page: page);
+    }
+
+    Future<Paged<Status>> tryMobile(String targetCid) async {
+      final raw = await ShareCore.instance.mobileGetRaw('cardlist', {
+        'containerid': targetCid,
+        'page': '$page',
+        'count': '20',
+      });
+      return parseEditHistoryPayload(raw, page: page);
+    }
+
+    final hasMobileGsid = await _hasActiveMobileGsid();
+    Object? lastError;
+
+    if (hasMobileGsid && cid.isNotEmpty && _useDual) {
+      try {
+        final mobileRes = await tryMobile(cid);
+        if (mobileRes.items.isNotEmpty) return mobileRes;
+      } catch (e) {
+        lastError = e;
+      }
+      if (numericMid.isNotEmpty) {
+        try {
+          return await tryWeb();
+        } catch (e) {
+          lastError ??= e;
+        }
+      }
+      if (lastError != null) throw lastError;
+      return const Paged(items: [], hasMore: false);
+    }
+
+    if (numericMid.isNotEmpty) {
+      try {
+        final webRes = await tryWeb();
+        if (webRes.items.isNotEmpty) return webRes;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    if (_useDual) {
+      if (cid.isEmpty && page == 1 && numericMid.isNotEmpty) {
+        try {
+          final fresh = await status(numericMid);
+          cid = fresh.editHistoryContainerId ?? '';
+        } catch (_) {}
+      }
+      if (cid.isNotEmpty) {
+        try {
+          return await tryMobile(cid);
+        } catch (e) {
+          lastError ??= e;
+        }
+      }
+    }
+
+    if (lastError != null) throw lastError;
+    return const Paged(items: [], hasMore: false);
+  }
+
+  /// 按 `Status` 获取编辑历史（自动提取数字 `id` 与移动端的 `editHistoryContainerId`）。
+  Future<Paged<Status>> editHistoryForStatus(
+    Status target, {
+    int page = 1,
+  }) =>
+      editHistoryPaged(
+        mid: target.id,
+        mblogid: target.mblogid,
+        containerId: target.editHistoryContainerId,
+        page: page,
+      );
 
   /// 机器翻译，返回译文纯文本。
   Future<({String text, String source})> translate(String idstr,

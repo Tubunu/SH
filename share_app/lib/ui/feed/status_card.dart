@@ -12,6 +12,7 @@ import '../app_theme.dart';
 import '../common/segment_actions.dart';
 import '../common/share_actions.dart';
 import '../common/status_action_sheet.dart';
+import '../detail/edit_history_page.dart';
 import '../detail/status_detail_page.dart';
 import '../media/gallery_page.dart';
 import 'card_shot.dart';
@@ -366,12 +367,49 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                 ],
               ),
               const SizedBox(height: 3),
-              Text(
-                meta,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.5, color: ShareColors.textSecondary, height: 1.2),
-              ),
+              if (status.isEdited)
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: ShareColors.textSecondary,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _openEditHistory(context, status),
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 6, top: 1, bottom: 1, right: 4),
+                        child: Text(
+                          '已编辑',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: ShareColors.link,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(
+                  meta,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: ShareColors.textSecondary,
+                    height: 1.2,
+                  ),
+                ),
             ],
           ),
         ),
@@ -704,6 +742,17 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
+  void _openEditHistory(BuildContext context, Status target) {
+    if (target.id.isEmpty &&
+        target.mblogid.isEmpty &&
+        (target.editHistoryContainerId ?? '').isEmpty) {
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => EditHistoryPage(status: target)),
+    );
+  }
+
   void _openRetweetDetail(BuildContext context, Status original) {
     if (original.id.isEmpty && original.mblogid.isEmpty) return;
     Navigator.of(context).push(
@@ -895,6 +944,32 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                     ? () => _openRetweetVideo(context, original)
                     : onVideoTap,
               ),
+              if (original.isEdited)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _openEditHistory(context, original),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.history_rounded,
+                          size: 12,
+                          color: ShareColors.link,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '已编辑 · 查看编辑记录',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: ShareColors.link,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
