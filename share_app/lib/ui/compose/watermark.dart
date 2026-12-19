@@ -11,11 +11,39 @@ import 'package:flutter/painting.dart';
 ///
 /// 失败时**返回传入的同一个实例**（`identical` 为 true），调用方据此判断是否
 /// 需要改用 PNG 的 mime / 文件名；不抛异常，避免因为水印把整条微博卡死。
+const int _maxWatermarkShortSide = 2048;
+const int _maxWatermarkPixels = 16 * 1024 * 1024;
+
 Future<Uint8List> applyWatermark(Uint8List source, {required String text}) async {
+  ui.ImmutableBuffer? buffer;
+  ui.ImageDescriptor? descriptor;
   ui.Image? image;
   ui.Codec? codec;
   try {
-    codec = await ui.instantiateImageCodec(source);
+    buffer = await ui.ImmutableBuffer.fromUint8List(source);
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final origW = descriptor.width;
+    final origH = descriptor.height;
+    if (origW <= 0 || origH <= 0) return source;
+
+    // Preserve tall scrolling screenshots (e.g. 1080x12000 = 12.96MP) at crisp
+    // width while capping huge camera photos by short side & total pixel budget.
+    double scale = 1.0;
+    final shortSide = math.min(origW, origH);
+    if (shortSide > _maxWatermarkShortSide) {
+      scale = math.min(scale, _maxWatermarkShortSide / shortSide);
+    }
+    final pixels = origW * origH;
+    if (pixels * scale * scale > _maxWatermarkPixels) {
+      scale = math.min(scale, math.sqrt(_maxWatermarkPixels / pixels));
+    }
+    final int? targetW =
+        scale < 0.999 ? (origW * scale).round().clamp(1, origW) : null;
+
+    codec = await ui.instantiateImageCodec(
+      source,
+      targetWidth: targetW,
+    );
     final frame = await codec.getNextFrame();
     image = frame.image;
 
@@ -25,7 +53,6 @@ Future<Uint8List> applyWatermark(Uint8List source, {required String text}) async
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    // 原图 1:1 draw 上去：不缩放、不旋转、不裁剪，宽高比保持不变。
     canvas.drawImage(image, Offset.zero, Paint());
 
     // 字号按图片宽度的 3% 走，缩略图不被糊满、大图也不至于看不见；14 是下限。
@@ -72,6 +99,8 @@ Future<Uint8List> applyWatermark(Uint8List source, {required String text}) async
   } finally {
     codec?.dispose();
     image?.dispose();
+    descriptor?.dispose();
+    buffer?.dispose();
   }
 }
 

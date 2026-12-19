@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'emotions.dart';
 import 'offline_emoticons.dart';
@@ -374,6 +375,8 @@ class Pic {
     this.pid,
   });
 
+  static final RegExp _pidRe = RegExp(r'^[A-Za-z0-9]{16,40}$');
+
   static String? extractPid(String url) {
     final uri = Uri.tryParse(url);
     final seg = (uri != null && uri.pathSegments.isNotEmpty)
@@ -381,7 +384,7 @@ class Pic {
         : url;
     final dot = seg.indexOf('.');
     final stem = dot > 0 ? seg.substring(0, dot) : seg;
-    return RegExp(r'^[A-Za-z0-9]{16,40}$').hasMatch(stem) ? stem : null;
+    return _pidRe.hasMatch(stem) ? stem : null;
   }
 
   double get aspectRatio => (width > 0 && height > 0) ? width / height : 1;
@@ -1173,6 +1176,16 @@ class Status {
   final String editAt;
   final bool edited;
   final String? editHistoryScheme;
+  /// Precomputed plain source tail (HTML tags stripped once in `fromJson`).
+  final String? _cleanSource;
+  /// Precomputed epoch milliseconds for `createdAt` (`0` if unparseable).
+  final int? _createdAtMs;
+
+  String get cleanSource =>
+      _cleanSource ??
+      (source.isEmpty ? '' : source.replaceAll(_htmlTagRe, '').trim());
+
+  int get createdAtMs => _createdAtMs ?? parseWeiboTimeMs(createdAt);
 
   const Status({
     required this.id,
@@ -1209,7 +1222,12 @@ class Status {
     this.editAt = '',
     this.edited = false,
     this.editHistoryScheme,
-  });
+    String? cleanSource,
+    int? createdAtMs,
+    // ignore: prefer_initializing_formals
+  })  : _cleanSource = cleanSource,
+        // ignore: prefer_initializing_formals
+        _createdAtMs = createdAtMs;
 
   factory Status.fromJson(Map<String, dynamic> json) {
     final pageInfo = jsonMap(json['page_info']);
@@ -1446,6 +1464,10 @@ class Status {
           ? textRawStr
           : RichTextParser.toPlain(resolvedText),
       source: jsonStr(json['source']),
+      cleanSource: jsonStr(json['source']).isEmpty
+          ? ''
+          : jsonStr(json['source']).replaceAll(_htmlTagRe, '').trim(),
+      createdAtMs: parseWeiboTimeMs(jsonStr(json['created_at'])),
       user: userMap != null ? User.fromJson(userMap) : null,
       retweeted: retweeted,
       pics: pics,
@@ -1479,17 +1501,18 @@ class Status {
 
   /// Replaces bare short links (`http://t.cn/...`) outside HTML tags when
   /// `url_struct` provides a human-readable `url_title` (e.g. `xxx的微博投票`).
+  /// Combines all matching short URLs into a single regex pass per status.
   static String _rewriteUrlStructShortLinks(String text, dynamic rawUrlStruct) {
     if (text.isEmpty || rawUrlStruct is! List || rawUrlStruct.isEmpty) {
       return text;
     }
-    var updated = text;
+    final replacements = <String, String>{};
     for (final rawEntry in rawUrlStruct) {
       final entry = jsonMap(rawEntry);
       if (entry == null) continue;
       final shortUrl = jsonStr(entry['short_url']).trim();
       final title = jsonStr(entry['url_title']).trim();
-      if (shortUrl.isEmpty || title.isEmpty || !updated.contains(shortUrl)) {
+      if (shortUrl.isEmpty || title.isEmpty || !text.contains(shortUrl)) {
         continue;
       }
       final href = jsonStr(
@@ -1500,20 +1523,27 @@ class Status {
           .replaceAll('&', '&amp;')
           .replaceAll('<', '&lt;')
           .replaceAll('>', '&gt;');
-      // Only rewrite bare URL tokens outside `<...>` / `<a ...>...</a>`.
-      final tokenPattern = RegExp(
-        '<a\\b[^>]*>.*?</a>|<[^>]+>|(${RegExp.escape(shortUrl)})',
-        dotAll: true,
-        caseSensitive: false,
+      replacements.putIfAbsent(
+        shortUrl.toLowerCase(),
+        () => '<a href="$safeHref">$escapedTitle</a>',
       );
-      updated = updated.replaceAllMapped(tokenPattern, (m) {
-        if (m.group(1) != null) {
-          return '<a href="$safeHref">$escapedTitle</a>';
-        }
-        return m.group(0)!;
-      });
     }
-    return updated;
+    if (replacements.isEmpty) return text;
+    final sortedKeys = replacements.keys.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final alt = sortedKeys.map(RegExp.escape).join('|');
+    final tokenPattern = RegExp(
+      '<a\\b[^>]*>.*?</a>|<[^>]+>|($alt)',
+      dotAll: true,
+      caseSensitive: false,
+    );
+    return text.replaceAllMapped(tokenPattern, (m) {
+      final hit = m.group(1);
+      if (hit != null) {
+        return replacements[hit.toLowerCase()] ?? m.group(0)!;
+      }
+      return m.group(0)!;
+    });
   }
 
   static Status _mergeRetweetVideo(
@@ -1616,11 +1646,7 @@ class Status {
     return rt ?? this;
   }
 
-  String get cleanSource {
-    if (source.isEmpty) return '';
-    final text = source.replaceAll(RegExp(r'<[^>]+>'), '').trim();
-    return text;
-  }
+  static final RegExp _htmlTagRe = RegExp(r'<[^>]+>');
 
   List<Pic>? resolveLinkPics(String? href, {String? linkText}) {
     return Pic.resolveUrlStructPics(inlineLinkPics, href, linkText: linkText) ??
@@ -1702,6 +1728,8 @@ class Status {
       editAt: editAt ?? this.editAt,
       edited: edited ?? this.edited,
       editHistoryScheme: editHistoryScheme ?? this.editHistoryScheme,
+      cleanSource: _cleanSource,
+      createdAtMs: _createdAtMs,
     );
   }
 
@@ -1830,7 +1858,7 @@ class Comment {
     var replyCount = jsonInt(json['total_number']);
     if (replyCount <= 0 && json['more_info'] is Map) {
       final moreText = '${(json['more_info'] as Map)['text'] ?? ''}';
-      final digits = RegExp(r'\d+').firstMatch(moreText)?.group(0);
+      final digits = _digitsRe.firstMatch(moreText)?.group(0);
       if (digits != null) {
         replyCount = int.tryParse(digits) ?? 0;
       }
@@ -1908,10 +1936,19 @@ class Paged<T> {
   const Paged({required this.items, this.maxId, this.hasMore = true});
 }
 
+final RegExp _digitsRe = RegExp(r'\d+');
+final RegExp _wsSplitRe = RegExp(r'\s+');
+
 Map<String, dynamic> decodeObject(String raw) {
   final decoded = jsonDecode(raw);
   if (decoded is Map<String, dynamic>) return decoded;
   throw const FormatException('接口返回格式异常');
+}
+
+/// Decodes large JSON payloads (>= 16 KB) on a background isolate so the UI thread stays smooth.
+Future<Map<String, dynamic>> decodeObjectAsync(String raw) async {
+  if (raw.length < 16384) return decodeObject(raw);
+  return Isolate.run(() => decodeObject(raw));
 }
 
 Map<String, dynamic>? jsonMap(dynamic value) {
@@ -2105,7 +2142,7 @@ final _months = {
 int parseWeiboTimeMs(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return 0;
-  final parts = trimmed.split(RegExp(r'\s+'));
+  final parts = trimmed.split(_wsSplitRe);
   if (parts.length >= 6) {
     final month = _months[parts[1]];
     if (month != null) {
@@ -2132,11 +2169,9 @@ int parseWeiboTimeMs(String raw) {
   return parsedIso?.millisecondsSinceEpoch ?? 0;
 }
 
-/// Parses `Sun Nov 01 00:17:50 +0800 2026` and renders exact Share-style time
-/// (`刚刚` / `N分钟前` / `今天 HH:mm` / `昨天 HH:mm` / `MM月dd日 HH:mm` / `yyyy-MM-dd HH:mm`).
-String formatWeiboTime(String raw, {DateTime? now}) {
-  final ms = parseWeiboTimeMs(raw);
-  if (ms <= 0) return raw;
+/// Formats a precomputed epoch millisecond timestamp into Share-style relative time.
+String formatWeiboTimeMs(int ms, String fallbackRaw, {DateTime? now}) {
+  if (ms <= 0) return fallbackRaw;
   final local = DateTime.fromMillisecondsSinceEpoch(ms);
   final current = now ?? DateTime.now();
   final diff = current.difference(local);
@@ -2157,5 +2192,10 @@ String formatWeiboTime(String raw, {DateTime? now}) {
   }
   return '${local.year}-${_two(local.month)}-${_two(local.day)} $hhmm';
 }
+
+/// Parses `Sun Nov 01 00:17:50 +0800 2026` and renders exact Share-style time
+/// (`刚刚` / `N分钟前` / `今天 HH:mm` / `昨天 HH:mm` / `MM月dd日 HH:mm` / `yyyy-MM-dd HH:mm`).
+String formatWeiboTime(String raw, {DateTime? now}) =>
+    formatWeiboTimeMs(parseWeiboTimeMs(raw), raw, now: now);
 
 String _two(int v) => v.toString().padLeft(2, '0');

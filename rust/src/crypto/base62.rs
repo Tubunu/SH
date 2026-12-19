@@ -11,107 +11,225 @@
 pub const BASE62_ALPHABET: &[u8; 62] =
     b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+/// O(1) ASCII lookup table mapping Base62 byte -> value (0..61), or 0xFF if invalid.
+const fn build_base62_lut() -> [u8; 128] {
+    let mut lut = [0xFFu8; 128];
+    let mut i = 0;
+    while i < 62 {
+        lut[BASE62_ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    lut
+}
+
+const BASE62_LUT: [u8; 128] = build_base62_lut();
+
+#[inline]
+fn decode_base62_byte(b: u8) -> Option<u8> {
+    if b < 128 {
+        let v = BASE62_LUT[b as usize];
+        if v != 0xFF {
+            return Some(v);
+        }
+    }
+    None
+}
+
 /// Converts a numeric Weibo status ID (e.g. "4629471928471928") to a Base62 MID string (e.g. "KcmHmzxW0").
 ///
 /// Returns an empty string if `id_str` is empty or invalid.
 pub fn id_to_mid(id_str: &str) -> String {
     let trimmed = id_str.trim();
-    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+    let bytes = trimmed.as_bytes();
+    if bytes.is_empty() || !bytes.iter().all(|b| b.is_ascii_digit()) {
         return String::new();
     }
 
-    let mut result = String::new();
-    let mut len = trimmed.len() as isize - 7;
-    let mut step = 1;
+    let num_chunks = (bytes.len() + 6) / 7;
+    let mut out = Vec::with_capacity(num_chunks * 4);
+    let mut step = 1usize;
+    let mut end = bytes.len();
 
-    while len > -7 {
-        let start = if len < 0 { 0 } else { len as usize };
-        let chunk_len = if len < 0 {
-            trimmed.len() % 7
-        } else {
-            7
-        };
-        let slice = &trimmed[start..start + chunk_len];
-        if slice.is_empty() {
-            break;
+    // Use zero-allocation stack storage for normal IDs (<= 112 digits), Vec for oversize inputs.
+    if num_chunks <= 16 {
+        let mut chunks_rev = [[0u8; 8]; 16];
+        let mut chunk_lens = [0u8; 16];
+        let mut n = 0usize;
+
+        while end > 0 {
+            let start = end.saturating_sub(7);
+            let slice = &bytes[start..end];
+            let mut val: u64 = 0;
+            for &d in slice {
+                val = val * 10 + (d - b'0') as u64;
+            }
+            let mut tmp = [0u8; 8];
+            let mut tlen = 0usize;
+            while val != 0 {
+                tmp[tlen] = BASE62_ALPHABET[(val % 62) as usize];
+                tlen += 1;
+                val /= 62;
+            }
+            // As in PB.java: if step != 3 (not the 3rd chunk), pad to 4 characters with '0'
+            if step != 3 {
+                while tlen < 4 {
+                    tmp[tlen] = b'0';
+                    tlen += 1;
+                }
+            }
+            chunks_rev[n] = tmp;
+            chunk_lens[n] = tlen as u8;
+            n += 1;
+            step += 1;
+            end = start;
         }
 
-        let mut val: u64 = slice.parse().unwrap_or(0);
-        let mut sub = String::new();
-
-        while val != 0 {
-            let rem = (val % 62) as usize;
-            sub.insert(0, BASE62_ALPHABET[rem] as char);
-            val /= 62;
-        }
-
-        // As in PB.java: if step != 3 (not the 3rd chunk), pad to 4 characters with '0'
-        if step != 3 {
-            while sub.len() < 4 {
-                sub.insert(0, '0');
+        for i in (0..n).rev() {
+            let tlen = chunk_lens[i] as usize;
+            for j in (0..tlen).rev() {
+                out.push(chunks_rev[i][j]);
             }
         }
-
-        result = format!("{}{}", sub, result);
-        step += 1;
-        len -= 7;
+    } else {
+        let mut chunks_rev: Vec<([u8; 8], u8)> = Vec::with_capacity(num_chunks);
+        while end > 0 {
+            let start = end.saturating_sub(7);
+            let slice = &bytes[start..end];
+            let mut val: u64 = 0;
+            for &d in slice {
+                val = val * 10 + (d - b'0') as u64;
+            }
+            let mut tmp = [0u8; 8];
+            let mut tlen = 0usize;
+            while val != 0 {
+                tmp[tlen] = BASE62_ALPHABET[(val % 62) as usize];
+                tlen += 1;
+                val /= 62;
+            }
+            if step != 3 {
+                while tlen < 4 {
+                    tmp[tlen] = b'0';
+                    tlen += 1;
+                }
+            }
+            chunks_rev.push((tmp, tlen as u8));
+            step += 1;
+            end = start;
+        }
+        for (tmp, tlen) in chunks_rev.into_iter().rev() {
+            for j in (0..tlen as usize).rev() {
+                out.push(tmp[j]);
+            }
+        }
     }
 
-    result
+    // SAFETY: only ASCII bytes from BASE62_ALPHABET and '0'.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 /// Converts a Base62 Weibo MID string (e.g. "KcmHmzxW0") to a numeric ID string (e.g. "4629471928471928").
 ///
 /// Returns an empty string if `mid_str` is empty or contains characters not in the Base62 alphabet.
 pub fn mid_to_id(mid_str: &str) -> String {
-    let trimmed = mid_str.trim();
-    if trimmed.is_empty() {
+    let bytes = mid_str.trim().as_bytes();
+    if bytes.is_empty() {
         return String::new();
     }
 
-    // Validate that all characters exist in the Base62 alphabet
-    for byte in trimmed.bytes() {
-        if !BASE62_ALPHABET.contains(&byte) {
+    // Validate in O(N) using the 128-byte LUT.
+    for &b in bytes {
+        if decode_base62_byte(b).is_none() {
             return String::new();
         }
     }
 
-    let mut result = String::new();
-    let mut len = trimmed.len() as isize;
+    let num_chunks = (bytes.len() + 3) / 4;
+    let mut end = bytes.len();
+    let mut out = Vec::with_capacity(num_chunks * 7);
 
-    loop {
-        len -= 4;
-        if len <= -4 {
-            return result;
+    if num_chunks <= 16 {
+        let mut chunks_rev = [[0u8; 20]; 16];
+        let mut chunk_lens = [0u8; 16];
+        let mut n = 0usize;
+
+        while end > 0 {
+            let start = end.saturating_sub(4);
+            let slice = &bytes[start..end];
+            let mut val: u64 = 0;
+            for &b in slice {
+                val = val * 62 + decode_base62_byte(b).unwrap_or(0) as u64;
+            }
+            let mut tmp = [0u8; 20];
+            let mut tlen = 0usize;
+            if val == 0 {
+                tmp[0] = b'0';
+                tlen = 1;
+            } else {
+                let mut v = val;
+                while v > 0 {
+                    tmp[tlen] = b'0' + (v % 10) as u8;
+                    tlen += 1;
+                    v /= 10;
+                }
+            }
+            if start > 0 {
+                while tlen < 7 {
+                    tmp[tlen] = b'0';
+                    tlen += 1;
+                }
+            }
+            chunks_rev[n] = tmp;
+            chunk_lens[n] = tlen as u8;
+            n += 1;
+            end = start;
         }
 
-        let start = if len < 0 { 0 } else { len as usize };
-        let chunk_len = if len < 0 {
-            trimmed.len() % 4
-        } else {
-            4
-        };
-        let slice = &trimmed[start..start + chunk_len];
-
-        let mut val: u64 = 0;
-        for (idx, ch) in slice.chars().enumerate() {
-            let power = 62u64.pow((slice.len() - idx - 1) as u32);
-            let pos = BASE62_ALPHABET
-                .iter()
-                .position(|&c| c == ch as u8)
-                .unwrap_or(0) as u64;
-            val += power * pos;
-        }
-
-        let mut val_str = val.to_string();
-        if start > 0 {
-            while val_str.len() < 7 {
-                val_str.insert(0, '0');
+        for i in (0..n).rev() {
+            let tlen = chunk_lens[i] as usize;
+            for j in (0..tlen).rev() {
+                out.push(chunks_rev[i][j]);
             }
         }
-
-        result = format!("{}{}", val_str, result);
+    } else {
+        let mut chunks_rev: Vec<([u8; 20], u8)> = Vec::with_capacity(num_chunks);
+        while end > 0 {
+            let start = end.saturating_sub(4);
+            let slice = &bytes[start..end];
+            let mut val: u64 = 0;
+            for &b in slice {
+                val = val * 62 + decode_base62_byte(b).unwrap_or(0) as u64;
+            }
+            let mut tmp = [0u8; 20];
+            let mut tlen = 0usize;
+            if val == 0 {
+                tmp[0] = b'0';
+                tlen = 1;
+            } else {
+                let mut v = val;
+                while v > 0 {
+                    tmp[tlen] = b'0' + (v % 10) as u8;
+                    tlen += 1;
+                    v /= 10;
+                }
+            }
+            if start > 0 {
+                while tlen < 7 {
+                    tmp[tlen] = b'0';
+                    tlen += 1;
+                }
+            }
+            chunks_rev.push((tmp, tlen as u8));
+            end = start;
+        }
+        for (tmp, tlen) in chunks_rev.into_iter().rev() {
+            for j in (0..tlen as usize).rev() {
+                out.push(tmp[j]);
+            }
+        }
     }
+
+    // SAFETY: only ASCII digit bytes '0'..'9'.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 #[cfg(test)]
@@ -152,5 +270,14 @@ mod tests {
         // Invalid characters
         assert_eq!(id_to_mid("abc462947"), "");
         assert_eq!(mid_to_id("KcmHmzxW0!@#"), "");
+    }
+
+    #[test]
+    fn test_oversize_no_truncation() {
+        // >112 digits (>16 chunks of 7 digits) must not be silently truncated.
+        let long_id = "1234567".repeat(18); // 126 digits
+        let mid = id_to_mid(&long_id);
+        assert!(mid.len() > 64, "Expected >64-char mid, got len={}", mid.len());
+        assert_eq!(mid_to_id(&mid), long_id);
     }
 }

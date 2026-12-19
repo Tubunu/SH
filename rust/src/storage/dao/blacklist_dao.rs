@@ -30,29 +30,59 @@ impl<'a> BlackListDao<'a> {
     /// Adds a new blocking/filter rule.
     pub fn insert(&self, item: &BlackListEntity) -> Result<i64, StorageError> {
         self.db.with_conn(|conn| {
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO \"BLACK_LIST\" (\"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\")
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
-                params![
-                    item.key,
-                    item.uid,
-                    item.info,
-                    item.type_,
-                    item.state,
-                    item.black_type,
-                ],
             )?;
+            stmt.execute(params![
+                item.key,
+                item.uid,
+                item.info,
+                item.type_,
+                item.state,
+                item.black_type,
+            ])?;
             Ok(conn.last_insert_rowid())
+        })
+    }
+
+    /// Batch inserts blocking/filter rules in a single transaction with a cached statement.
+    pub fn insert_batch(&self, items: &[BlackListEntity]) -> Result<usize, StorageError> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        self.db.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            let mut inserted = 0usize;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO \"BLACK_LIST\" (\"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\")
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
+                )?;
+                for item in items {
+                    stmt.execute(params![
+                        item.key,
+                        item.uid,
+                        item.info,
+                        item.type_,
+                        item.state,
+                        item.black_type,
+                    ])?;
+                    inserted += 1;
+                }
+            }
+            tx.commit()?;
+            Ok(inserted)
         })
     }
 
     /// Toggles active state of a filter rule.
     pub fn update_state(&self, id: i64, state: i32) -> Result<bool, StorageError> {
         self.db.with_conn(|conn| {
-            let affected = conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "UPDATE \"BLACK_LIST\" SET \"STATE\" = ?1 WHERE \"_id\" = ?2;",
-                params![state, id],
             )?;
+            let affected = stmt.execute(params![state, id])?;
             Ok(affected > 0)
         })
     }
@@ -60,7 +90,10 @@ impl<'a> BlackListDao<'a> {
     /// Deletes a rule by ID.
     pub fn delete_by_id(&self, id: i64) -> Result<bool, StorageError> {
         self.db.with_conn(|conn| {
-            let affected = conn.execute("DELETE FROM \"BLACK_LIST\" WHERE \"_id\" = ?1;", params![id])?;
+            let mut stmt = conn.prepare_cached(
+                "DELETE FROM \"BLACK_LIST\" WHERE \"_id\" = ?1;",
+            )?;
+            let affected = stmt.execute(params![id])?;
             Ok(affected > 0)
         })
     }
@@ -73,7 +106,7 @@ impl<'a> BlackListDao<'a> {
     ) -> Result<Vec<BlackListEntity>, StorageError> {
         self.db.with_conn(|conn| {
             if let Some(t) = rule_type {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare_cached(
                     "SELECT \"_id\", \"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\"
                      FROM \"BLACK_LIST\"
                      WHERE \"UID\" = ?1 AND \"TYPE\" = ?2
@@ -86,7 +119,7 @@ impl<'a> BlackListDao<'a> {
                 }
                 Ok(list)
             } else {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare_cached(
                     "SELECT \"_id\", \"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\"
                      FROM \"BLACK_LIST\"
                      WHERE \"UID\" = ?1
@@ -109,7 +142,7 @@ impl<'a> BlackListDao<'a> {
         target_uid: &str,
     ) -> Result<Option<BlackListEntity>, StorageError> {
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\"
                  FROM \"BLACK_LIST\"
                  WHERE \"UID\" = ?1 AND \"TYPE\" = 0 AND \"STATE\" = 1 AND \"KEY\" = ?2
@@ -195,5 +228,27 @@ mod tests {
 
         let clean = dao.matches_keywords("1001001", "这是正常内容").unwrap();
         assert!(clean.is_none());
+    }
+
+    #[test]
+    fn test_blacklist_insert_batch() {
+        let db = DatabaseManager::open_in_memory().unwrap();
+        let dao = BlackListDao::new(&db);
+        let batch: Vec<BlackListEntity> = (0..1000)
+            .map(|i| BlackListEntity {
+                key: format!("kw_{i}"),
+                uid: "u_batch".to_string(),
+                type_: 1,
+                state: 1,
+                black_type: 1,
+                ..Default::default()
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let count = dao.insert_batch(&batch).unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(count, 1000);
+        assert_eq!(dao.list_by_uid("u_batch", None).unwrap().len(), 1000);
+        assert!(elapsed.as_millis() < 1000, "batch insert took {:?}", elapsed);
     }
 }

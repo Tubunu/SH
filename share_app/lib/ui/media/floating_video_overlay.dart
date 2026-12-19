@@ -251,6 +251,11 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
     return false;
   }
 
+  bool _lastIsPlaying = false;
+  double _lastAspectRatio = 0;
+  bool _lastHasError = false;
+  bool _lastInitialized = false;
+
   void _onTick() {
     if (!mounted) return;
     final c = _controller;
@@ -282,7 +287,16 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
         return;
       }
     }
-    setState(() {});
+    if (v.isPlaying != _lastIsPlaying ||
+        v.aspectRatio != _lastAspectRatio ||
+        v.hasError != _lastHasError ||
+        v.isInitialized != _lastInitialized) {
+      _lastIsPlaying = v.isPlaying;
+      _lastAspectRatio = v.aspectRatio;
+      _lastHasError = v.hasError;
+      _lastInitialized = v.isInitialized;
+      setState(() {});
+    }
   }
 
   void _moveBy(Offset delta, Size screenSize, EdgeInsets padding) {

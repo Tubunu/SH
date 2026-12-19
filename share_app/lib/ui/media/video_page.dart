@@ -575,7 +575,9 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         }
         final prev = _controller;
         _controller = controller;
+        prev?.removeListener(_onTick);
         await prev?.dispose();
+        _resetTickTracking();
         controller.addListener(_onTick);
         await controller.setVolume(1.0);
         await controller.play();
@@ -594,43 +596,68 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     return lastError;
   }
 
+  bool _lastIsPlaying = false;
+  bool _lastIsBuffering = false;
+  bool _lastHasError = false;
+  bool _lastInitialized = false;
+  double _lastAspectRatio = 0;
+
+  void _resetTickTracking() {
+    _lastIsPlaying = false;
+    _lastIsBuffering = false;
+    _lastHasError = false;
+    _lastInitialized = false;
+    _lastAspectRatio = 0;
+  }
+
   void _onTick() {
     if (!mounted) return;
     final c = _controller;
-    if (c != null && !_autoClosing) {
-      final v = c.value;
-      if (v.isInitialized &&
-          !v.isPlaying &&
-          v.duration > Duration.zero &&
-          v.position >= v.duration - const Duration(milliseconds: 250)) {
-        final settings = ref.read(settingsProvider);
-        if (settings.videoPlayList && _playlistIndex + 1 < widget.playlist.length) {
-          _autoClosing = true;
-          final nextIdx = _playlistIndex + 1;
-          final next = widget.playlist[nextIdx].resolvedVideoTarget;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            _playlistIndex = nextIdx;
-            _activeUrl = next.videoUrl ?? '';
-            _activeObjectId = next.videoObjectId;
-            _activeStatusId = next.mblogid.isNotEmpty ? next.mblogid : next.id;
-            _activeCover = next.videoCover;
-            _activeTitle = next.textRaw;
-            _flashHud('即将播放下一个视频 (${nextIdx + 1}/${widget.playlist.length})');
-            unawaited(_init());
-          });
-          return;
-        }
-        if (settings.flag('auto_close_video')) {
-          _autoClosing = true;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) Navigator.of(context).maybePop();
-          });
-          return;
-        }
+    if (c == null) return;
+    final v = c.value;
+    if (!_autoClosing &&
+        v.isInitialized &&
+        !v.isPlaying &&
+        v.duration > Duration.zero &&
+        v.position >= v.duration - const Duration(milliseconds: 250)) {
+      final settings = ref.read(settingsProvider);
+      if (settings.videoPlayList && _playlistIndex + 1 < widget.playlist.length) {
+        _autoClosing = true;
+        final nextIdx = _playlistIndex + 1;
+        final next = widget.playlist[nextIdx].resolvedVideoTarget;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _playlistIndex = nextIdx;
+          _activeUrl = next.videoUrl ?? '';
+          _activeObjectId = next.videoObjectId;
+          _activeStatusId = next.mblogid.isNotEmpty ? next.mblogid : next.id;
+          _activeCover = next.videoCover;
+          _activeTitle = next.textRaw;
+          _flashHud('即将播放下一个视频 (${nextIdx + 1}/${widget.playlist.length})');
+          unawaited(_init());
+        });
+        return;
+      }
+      if (settings.flag('auto_close_video')) {
+        _autoClosing = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) Navigator.of(context).maybePop();
+        });
+        return;
       }
     }
-    setState(() {});
+    if (v.isPlaying != _lastIsPlaying ||
+        v.isBuffering != _lastIsBuffering ||
+        v.hasError != _lastHasError ||
+        v.isInitialized != _lastInitialized ||
+        v.aspectRatio != _lastAspectRatio) {
+      _lastIsPlaying = v.isPlaying;
+      _lastIsBuffering = v.isBuffering;
+      _lastHasError = v.hasError;
+      _lastInitialized = v.isInitialized;
+      _lastAspectRatio = v.aspectRatio;
+      setState(() {});
+    }
   }
 
   @override
@@ -768,6 +795,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         if (wasPlaying) await nextCtrl.play();
         prev?.removeListener(_onTick);
         await prev?.dispose();
+        _resetTickTracking();
         nextCtrl.addListener(_onTick);
         if (!mounted) {
           await nextCtrl.dispose();
@@ -1049,25 +1077,37 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                           ),
                           onPressed: _togglePlay,
                         ),
-                        Text(
-                          _fmt(_controller!.value.position),
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                        ),
                         Expanded(
-                          child: Slider(
-                            value: _positionMs
-                                .clamp(0, _durationMs)
-                                .toDouble(),
-                            max: _durationMs.clamp(1, 1 << 31).toDouble(),
-                            activeColor: Colors.white,
-                            inactiveColor: Colors.white24,
-                            onChanged: (v) => _controller
-                                ?.seekTo(Duration(milliseconds: v.toInt())),
+                          child: ValueListenableBuilder<VideoPlayerValue>(
+                            valueListenable: _controller!,
+                            builder: (context, value, _) {
+                              final durMs = value.duration.inMilliseconds;
+                              final posMs = _seekPreview?.round() ??
+                                  value.position.inMilliseconds;
+                              return Row(
+                                children: [
+                                  Text(
+                                    _fmt(value.position),
+                                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                                  ),
+                                  Expanded(
+                                    child: Slider(
+                                      value: posMs.clamp(0, durMs).toDouble(),
+                                      max: durMs.clamp(1, 1 << 31).toDouble(),
+                                      activeColor: Colors.white,
+                                      inactiveColor: Colors.white24,
+                                      onChanged: (v) => _controller
+                                          ?.seekTo(Duration(milliseconds: v.toInt())),
+                                    ),
+                                  ),
+                                  Text(
+                                    _fmt(value.duration),
+                                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
-                        ),
-                        Text(
-                          _fmt(_controller!.value.duration),
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
                         ),
                         if (_qualities.length >= 2)
                           TextButton(

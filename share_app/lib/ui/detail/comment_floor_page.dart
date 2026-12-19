@@ -740,6 +740,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
                   pics[i].url,
                   width: 82,
                   height: 82,
+                  cacheWidth: 246,
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => Container(
                     width: 82,
@@ -936,6 +937,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
             ? _applyImageFilter(
                 Image.network(
                   url,
+                  cacheWidth: (size * 3).round(),
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => ColoredBox(
                     color: ShareColors.placeholder,

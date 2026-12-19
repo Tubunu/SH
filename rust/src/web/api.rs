@@ -415,29 +415,6 @@ pub async fn fetch_self(client: &WebClient) -> WebResult<Account> {
     };
 
     if account.screen_name.is_empty() || account.avatar.is_empty() {
-        if let Ok(info) = user_profile(client, &uid).await {
-            if let Some(user) = info.pointer("/data/user") {
-                if account.screen_name.is_empty() {
-                    account.screen_name = user
-                        .get("screen_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                }
-                if account.avatar.is_empty() {
-                    account.avatar = user
-                        .get("avatar_hd")
-                        .or_else(|| user.get("avatar_large"))
-                        .or_else(|| user.get("profile_image_url"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                }
-            }
-        }
-    }
-
-    if account.screen_name.is_empty() || account.avatar.is_empty() {
         if let Ok(info) = client
             .get_mobile_json(&format!("{M_BASE}/api/container/getIndex?type=uid&value={uid}"), M_BASE)
             .await
@@ -486,8 +463,7 @@ pub async fn home_timeline(
             url.push_str(&format!("&max_id={v}"));
         }
     }
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// Public "discover" timeline — works for guest sessions too.
@@ -500,15 +476,13 @@ pub async fn hot_timeline(
     let url = format!(
         "{WEIBO_BASE}/ajax/feed/hottimeline?since_id=0&refresh=0&group_id=102803&containerid=102803&extparam=discover%7Cnew_feed&max_id={max_id}&count={count}"
     );
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// Single status by its `mblogid` (e.g. `Rph1TsL3e`) or numeric id.
 pub async fn status_show(client: &WebClient, id: &str) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/statuses/show?id={id}");
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// Full body of a "long" status.
@@ -540,8 +514,7 @@ pub async fn comments(
             url.push_str(&format!("&max_id={v}"));
         }
     }
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// Replies of a first level comment (楼中楼).
@@ -558,8 +531,7 @@ pub async fn comment_replies(
             url.push_str(&format!("&max_id={v}"));
         }
     }
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// Reposts of a status.
@@ -567,13 +539,11 @@ pub async fn reposts(client: &WebClient, status_id: &str, page: u32) -> WebResul
     let url = format!(
         "{WEIBO_BASE}/ajax/statuses/repostTimeline?id={status_id}&page={page}&moduleID=feed"
     );
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 pub async fn hot_search(client: &WebClient) -> WebResult<String> {
-    let value = client.get(&format!("{WEIBO_BASE}/ajax/side/hotSearch"), WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&format!("{WEIBO_BASE}/ajax/side/hotSearch"), WEIBO_BASE).await
 }
 
 pub async fn search(client: &WebClient, keyword: &str, page: u32) -> WebResult<String> {
@@ -581,8 +551,7 @@ pub async fn search(client: &WebClient, keyword: &str, page: u32) -> WebResult<S
     let url = format!(
         "{WEIBO_BASE}/ajax/statuses/search?q={encoded}&count=20&page={page}"
     );
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// Resolves a nickname to a uid.
@@ -593,8 +562,7 @@ pub async fn search(client: &WebClient, keyword: &str, page: u32) -> WebResult<S
 pub async fn resolve_nickname(client: &WebClient, name: &str) -> WebResult<String> {
     let encoded = urlencode(name);
     let url = format!("{WEIBO_BASE}/ajax/side/search?q={encoded}");
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 pub async fn user_profile(client: &WebClient, uid: &str) -> WebResult<Value> {
@@ -611,23 +579,20 @@ pub async fn user_statuses(
     let url = format!(
         "{WEIBO_BASE}/ajax/statuses/mymblog?uid={uid}&page={page}&feature={feature}"
     );
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 pub async fn user_albums(client: &WebClient, uid: &str, page: u32) -> WebResult<String> {
     let url = format!(
         "{WEIBO_BASE}/ajax/profile/album?uid={uid}&page={page}&count=12"
     );
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// The signed-in account's favourites — `data[]` holds full status objects.
 pub async fn favorites(client: &WebClient, page: u32) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/favorites/all_fav?page={page}");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/fav")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/fav")).await
 }
 
 // ---------------------------------------------------------------------------
@@ -648,16 +613,14 @@ pub async fn favorites(client: &WebClient, page: u32) -> WebResult<String> {
 /// containerid）。分组**时间线**要登录，列表本身不要。
 pub async fn groups(client: &WebClient) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/feed/allGroups");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/")).await
 }
 
 /// 表情配置（`/ajax/statuses/config`）：10 个分类、348 个表情，含 `phrase`
 /// 与 `face.t.sinajs.cn` 的 PNG 地址。
 pub async fn emotions(client: &WebClient) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/statuses/config");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/")).await
 }
 
 /// 用户 / 话题联想（`/ajax/side/search`）：返回 `user`（精确）、`users`
@@ -667,14 +630,12 @@ pub async fn search_users(client: &WebClient, keyword: &str) -> WebResult<String
         "{WEIBO_BASE}/ajax/side/search?q={}",
         urlencode(keyword)
     );
-    let value = client.get(&url, &format!("{WEIBO_BASE}/")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/")).await
 }
 
 pub async fn stopic_cates(client: &WebClient) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/stopic/cates");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/topic")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/topic")).await
 }
 
 pub async fn stopic_list(
@@ -687,8 +648,7 @@ pub async fn stopic_list(
     if !keyword.is_empty() {
         url.push_str(&format!("&keyword={}", urlencode(keyword)));
     }
-    let value = client.get(&url, &format!("{WEIBO_BASE}/topic")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/topic")).await
 }
 
 // ---------------------------------------------------------------------------
@@ -704,34 +664,29 @@ pub async fn stopic_list(
 
 pub async fn at_weibo(client: &WebClient, page: u32) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/statuses/mentions?page={page}");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/at/weibo")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/at/weibo")).await
 }
 
 pub async fn at_comments(client: &WebClient, page: u32) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/comments/mentions?page={page}");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/at/comment")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/at/comment")).await
 }
 
 pub async fn received_comments(client: &WebClient, page: u32) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/message/cmt?page={page}");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/comment/inbox")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/comment/inbox")).await
 }
 
 pub async fn received_likes(client: &WebClient, page: u32) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/message/attitudes?page={page}");
-    let value = client.get(&url, &format!("{WEIBO_BASE}/at/like")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/at/like")).await
 }
 
 /// Header badges. Returns `data.apps` / `data.groups` plus the DM counters
 /// (`page_friends_to_me`, `page_group_to_me`).
 pub async fn unread_hint(client: &WebClient) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/message/unreadHint");
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 // ---------------------------------------------------------------------------
@@ -753,14 +708,14 @@ pub async fn dm_conversations(client: &WebClient, count: u32) -> WebResult<Strin
             "{API_BASE}/webim/2/direct_messages/user_list.json?count={count}&source=209678993"
         ),
     ] {
-        match client.get(&url, &format!("{API_BASE}/chat")).await {
-            Ok(v) => return Ok(v.to_string()),
+        match client.get_json_raw(&url, &format!("{API_BASE}/chat")).await {
+            Ok(v) => return Ok(v),
             Err(e) => last_err = Some(e),
         }
     }
     let m_url = format!("{M_BASE}/api/chat/list?count={count}&page=1");
-    match client.get(&m_url, M_BASE).await {
-        Ok(v) => Ok(v.to_string()),
+    match client.get_json_raw(&m_url, M_BASE).await {
+        Ok(v) => Ok(v),
         Err(e) => Err(last_err.unwrap_or(e)),
     }
 }
@@ -779,8 +734,7 @@ pub async fn dm_history(
             url.push_str(&format!("&max_id={m}"));
         }
     }
-    let value = client.get(&url, &format!("{API_BASE}/chat")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{API_BASE}/chat")).await
 }
 
 pub async fn dm_send(client: &WebClient, uid: &str, text: &str) -> WebResult<String> {
@@ -789,10 +743,9 @@ pub async fn dm_send(client: &WebClient, uid: &str, text: &str) -> WebResult<Str
         ("text".to_string(), text.to_string()),
         ("uid".to_string(), uid.to_string()),
     ];
-    let value = client
-        .post_form(&url, &form, &format!("{API_BASE}/chat"))
-        .await?;
-    Ok(value.to_string())
+    client
+        .post_form_json_raw(&url, &form, &format!("{API_BASE}/chat"))
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -867,19 +820,13 @@ pub async fn delete_status(client: &WebClient, status_id: &str) -> WebResult<()>
 /// 编辑历史 — `GET /ajax/statuses/editHistory?mid=&page=`.
 pub async fn edit_history(client: &WebClient, mid: &str, page: u32) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/statuses/editHistory?mid={mid}&page={page}");
-    let value = client
-        .get(&url, &format!("{WEIBO_BASE}/detail/{mid}"))
-        .await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/detail/{mid}")).await
 }
 
 /// 翻译 — `GET /ajax/statuses/translate?cid=<idstr>&locale=<lang>`.
 pub async fn translate_status(client: &WebClient, idstr: &str, locale: &str) -> WebResult<String> {
     let url = format!("{WEIBO_BASE}/ajax/statuses/translate?cid={idstr}&locale={locale}");
-    let value = client
-        .get(&url, &format!("{WEIBO_BASE}/detail/{idstr}"))
-        .await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/detail/{idstr}")).await
 }
 
 /// 分组时间线.
@@ -916,8 +863,7 @@ pub async fn feed_timeline(
         url.push_str(&format!("&fid={gid}"));
     }
 
-    let value = client.get(&url, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, WEIBO_BASE).await
 }
 
 /// 我赞过的微博 — `GET /ajax/statuses/likelist?uid=&page=&with_total=true`.
@@ -925,8 +871,7 @@ pub async fn liked_statuses(client: &WebClient, uid: &str, page: u32) -> WebResu
     let url = format!(
         "{WEIBO_BASE}/ajax/statuses/likelist?uid={uid}&page={page}&with_total=true"
     );
-    let value = client.get(&url, &format!("{WEIBO_BASE}/u/{uid}")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/u/{uid}")).await
 }
 
 /// 谁赞了这条微博 — 详情页「赞」Tab。
@@ -940,10 +885,7 @@ pub async fn status_likers(
     let url = format!(
         "{WEIBO_BASE}/ajax/statuses/likeShow?id={id}&attitude_type=0&attitude_enable=1&page={page}&count={count}"
     );
-    let value = client
-        .get(&url, &format!("{WEIBO_BASE}/detail/{id}"))
-        .await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/detail/{id}")).await
 }
 
 /// 主页内搜索微博 — `GET /ajax/profile/searchblog?uid=&page=&q=`.
@@ -957,8 +899,7 @@ pub async fn search_profile(
         "{WEIBO_BASE}/ajax/profile/searchblog?uid={uid}&page={page}&q={}",
         urlencode(q)
     );
-    let value = client.get(&url, &format!("{WEIBO_BASE}/u/{uid}")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/u/{uid}")).await
 }
 
 /// 新增粉丝 — `GET /ajax/friendships/friends?uid=&page=&count=&type=new_follows&relate=fans`.
@@ -972,8 +913,7 @@ pub async fn new_followers(
     let url = format!(
         "{WEIBO_BASE}/ajax/friendships/friends?uid={uid}&page={page}&count={count}&type=new_follows&relate=fans&newFollowerCount={new_follower_count}"
     );
-    let value = client.get(&url, &format!("{WEIBO_BASE}/u/{uid}")).await?;
-    Ok(value.to_string())
+    client.get_json_raw(&url, &format!("{WEIBO_BASE}/u/{uid}")).await
 }
 
 
@@ -990,10 +930,9 @@ pub async fn repost(
         ("is_comment".to_string(), if comment { "1" } else { "0" }.to_string()),
         ("_t".to_string(), "0".to_string()),
     ];
-    let value = client
-        .post_form(&url, &form, &format!("{WEIBO_BASE}/detail/{status_id}"))
-        .await?;
-    Ok(value.to_string())
+    client
+        .post_form_json_raw(&url, &form, &format!("{WEIBO_BASE}/detail/{status_id}"))
+        .await
 }
 
 pub async fn create_comment(client: &WebClient, status_id: &str, text: &str) -> WebResult<String> {
@@ -1005,10 +944,9 @@ pub async fn create_comment(client: &WebClient, status_id: &str, text: &str) -> 
         ("is_repost".to_string(), "0".to_string()),
         ("_t".to_string(), "0".to_string()),
     ];
-    let value = client
-        .post_form(&url, &form, &format!("{WEIBO_BASE}/detail/{status_id}"))
-        .await?;
-    Ok(value.to_string())
+    client
+        .post_form_json_raw(&url, &form, &format!("{WEIBO_BASE}/detail/{status_id}"))
+        .await
 }
 
 pub async fn publish(
@@ -1025,8 +963,7 @@ pub async fn publish(
         ("videos".to_string(), String::new()),
         ("_t".to_string(), "0".to_string()),
     ];
-    let value = client.post_form(&url, &form, WEIBO_BASE).await?;
-    Ok(value.to_string())
+    client.post_form_json_raw(&url, &form, WEIBO_BASE).await
 }
 
 pub async fn follow(client: &WebClient, uid: &str, undo: bool) -> WebResult<()> {

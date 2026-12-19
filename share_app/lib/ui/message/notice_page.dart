@@ -354,16 +354,33 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
       );
     }
 
-    final rows = widget.kind == NoticeKind.atWeibo ? _statusRows() : _noticeRows();
+    final isStatus = widget.kind == NoticeKind.atWeibo;
+    final count = isStatus ? _statuses.length : _notices.length;
 
     return ListView.separated(
       controller: _scroll,
       physics: const AlwaysScrollableScrollPhysics(),
-      itemCount: rows.length + 1,
+      itemCount: count + 1,
       separatorBuilder: (_, _) => Container(height: 0.6, color: ShareColors.divider),
       itemBuilder: (context, index) {
-        if (index == rows.length) return _footer();
-        return rows[index];
+        if (index == count) return _footer();
+        if (isStatus) {
+          final status = _statuses[index];
+          return StatusCard(
+            status: status,
+            onTap: () => _openStatus(status),
+            onComment: () => _openStatus(status),
+            onRepost: () => _openStatus(status),
+            onAvatarTap: () => _openStatus(status),
+            onImageTap: (picIdx) => _openGallery(status, picIdx),
+            onVideoTap: () => _openVideo(status),
+          );
+        }
+        final notice = _notices[index];
+        return _NoticeTile(
+          notice: notice,
+          onTap: notice.status == null ? null : () => _openStatus(notice.status!),
+        );
       },
     );
   }
@@ -390,29 +407,6 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
         ),
       ),
     );
-  }
-
-  List<Widget> _statusRows() {
-    return _statuses.map((status) {
-      return StatusCard(
-        status: status,
-        onTap: () => _openStatus(status),
-        onComment: () => _openStatus(status),
-        onRepost: () => _openStatus(status),
-        onAvatarTap: () => _openStatus(status),
-        onImageTap: (index) => _openGallery(status, index),
-        onVideoTap: () => _openVideo(status),
-      );
-    }).toList();
-  }
-
-  List<Widget> _noticeRows() {
-    return _notices.map((notice) {
-      return _NoticeTile(
-        notice: notice,
-        onTap: notice.status == null ? null : () => _openStatus(notice.status!),
-      );
-    }).toList();
   }
 }
 
@@ -558,6 +552,7 @@ class _NoticeTile extends ConsumerWidget {
                                 notice.pics[i].url,
                                 width: 72,
                                 height: 72,
+                                cacheWidth: 216,
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, _, _) => Container(
                                   width: 72,

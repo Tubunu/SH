@@ -125,6 +125,7 @@ class DraftStore {
       if (parsed != null) {
         await ShareCore.instance.draftDelete(parsed).catchError((_) => false);
       }
+      return;
     }
     final drafts = await load(uid: uid);
     drafts.removeWhere((d) => d.id == id);

@@ -35,6 +35,20 @@ GlobalKey? statusCardShotKeyOrNull(String statusId) {
 GlobalKey statusCardShotKey(String statusId) =>
     statusCardShotKeyOrNull(statusId) ?? GlobalKey();
 
+/// Iterates only currently mounted status card entries (O(visible) instead of O(total loaded)).
+Iterable<MapEntry<String, GlobalKey>> get mountedStatusCardEntries sync* {
+  for (final entry in _shotKeys.entries) {
+    final list = entry.value;
+    for (var i = list.length - 1; i >= 0; i--) {
+      final key = list[i];
+      if (key.currentContext != null) {
+        yield MapEntry<String, GlobalKey>(entry.key, key);
+        break;
+      }
+    }
+  }
+}
+
 /// Locates a mounted [StatusCard]'s [RenderBox] inside [ancestor] using the
 /// card's existing [_shotKeys] registry so feed lists don't need a duplicate
 /// [GlobalKey] per row.

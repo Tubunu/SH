@@ -158,6 +158,18 @@ impl<'a> UserDao<'a> {
         })
     }
 
+    /// Updates only the persisted cookie column for an existing user row.
+    /// Never resurrects a deleted account or overwrites unrelated columns.
+    pub fn update_cookie(&self, uid: &str, cookie: &str) -> Result<bool, StorageError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "UPDATE \"USER\" SET \"COOKIE\" = ?1 WHERE \"UID\" = ?2;",
+            )?;
+            let affected = stmt.execute(params![cookie, uid])?;
+            Ok(affected > 0)
+        })
+    }
+
     /// Updates Cookie string (e.g. SUB / SUBP).
     pub fn update_cookies(&self, uid: &str, cookie: &str) -> Result<(), StorageError> {
         self.db.with_conn(|conn| {

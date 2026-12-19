@@ -541,6 +541,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 child: u.avatar.isNotEmpty
                     ? Image.network(
                         u.avatar,
+                        cacheWidth: 132,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => ColoredBox(
                           color: ShareColors.placeholder,
@@ -1161,6 +1162,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                             child: u.avatar.isNotEmpty
                                 ? Image.network(
                                     u.avatar,
+                                    cacheWidth: 132,
                                     fit: BoxFit.cover,
                                     errorBuilder: (_, _, _) => ColoredBox(
                                       color: ShareColors.placeholder,
@@ -1260,6 +1262,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 child: u.avatar.isNotEmpty
                     ? Image.network(
                         u.avatar,
+                        cacheWidth: 132,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => ColoredBox(
                           color: ShareColors.placeholder,

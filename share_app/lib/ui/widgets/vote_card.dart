@@ -7,6 +7,7 @@ import '../../core/models.dart';
 import '../app_theme.dart';
 import '../common/segment_actions.dart';
 import '../media/gallery_page.dart';
+import 'pic_grid.dart';
 
 /// Interactive Share-style Weibo poll card (`vote_type == 0/1/4/5`), supporting
 /// unvoted single-choice, unvoted multi-choice with submit bar, voted/ended
@@ -352,24 +353,19 @@ class _VoteCardState extends State<VoteCard> {
         ? ShareColors.accent.withValues(alpha: 0.16)
         : ShareColors.divider.withValues(alpha: 0.55);
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _handleOptionTap(option),
-      child: ClipRRect(
+    final innerBox = Container(
+      constraints: const BoxConstraints(minHeight: 38),
+      decoration: BoxDecoration(
+        color: !showResults && isSelected
+            ? ShareColors.accent.withValues(alpha: 0.10)
+            : optionBg,
         borderRadius: BorderRadius.circular(6),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 38),
-          decoration: BoxDecoration(
-            color: !showResults && isSelected
-                ? ShareColors.accent.withValues(alpha: 0.10)
-                : optionBg,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
-              color: borderColor,
-              width: isSelected ? 1.1 : 0.7,
-            ),
-          ),
-          child: Stack(
+        border: Border.all(
+          color: borderColor,
+          width: isSelected ? 1.1 : 0.7,
+        ),
+      ),
+      child: Stack(
             children: [
               if (showResults && option.partRatio > 0)
                 Positioned.fill(
@@ -473,8 +469,16 @@ class _VoteCardState extends State<VoteCard> {
               ),
             ],
           ),
-        ),
-      ),
+        );
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _handleOptionTap(option),
+      child: showResults
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: innerBox,
+            )
+          : innerBox,
     );
   }
 
@@ -552,7 +556,9 @@ class _VoteCardState extends State<VoteCard> {
                   child: picUrl.isEmpty
                       ? ColoredBox(color: ShareColors.placeholder)
                       : Image.network(
-                          picUrl,
+                          PicGrid.thumbUrl(picUrl, width: 360),
+                          cacheWidth: 360,
+                          headers: PicGrid.imageHttpHeaders,
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) =>
                               ColoredBox(color: ShareColors.placeholder),
@@ -650,7 +656,7 @@ class _VoteCardState extends State<VoteCard> {
               child: CircleAvatar(
                 radius: 9,
                 backgroundColor: ShareColors.cardBg,
-                backgroundImage: NetworkImage(shown[i]),
+                backgroundImage: ResizeImage(NetworkImage(shown[i]), width: 64),
               ),
             ),
         ],

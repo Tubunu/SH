@@ -278,7 +278,7 @@ class ShareDrawer extends ConsumerWidget {
     final coverType = settings.drawerCoverType;
     final coverUrl = coverType == 3 ? (profile?.cover ?? '') : '';
     final localImg = coverType == 2 ? settings.customTheme.backgroundImagePath : null;
-    final hasLocalCover = localImg != null && File(localImg).existsSync();
+    final hasLocalCover = localImg != null && localImg.isNotEmpty;
 
     final name = profile?.displayName.isNotEmpty == true
         ? profile!.displayName
@@ -293,11 +293,17 @@ class ShareDrawer extends ConsumerWidget {
         children: [
           Positioned.fill(
             child: hasLocalCover
-                ? Image.file(File(localImg), fit: BoxFit.cover)
+                ? Image.file(
+                    File(localImg),
+                    fit: BoxFit.cover,
+                    cacheWidth: 960,
+                    errorBuilder: (_, _, _) => _coverGradient(),
+                  )
                 : (coverUrl.isNotEmpty
                     ? Image.network(
                         coverUrl,
                         fit: BoxFit.cover,
+                        cacheWidth: 960,
                         errorBuilder: (_, _, _) => _coverGradient(),
                       )
                     : _coverGradient()),
@@ -359,6 +365,7 @@ class ShareDrawer extends ConsumerWidget {
                                   )
                                 : Image.network(
                                     avatar,
+                                    cacheWidth: 162,
                                     fit: BoxFit.cover,
                                     errorBuilder: (_, _, _) => const ColoredBox(
                                       color: Colors.white24,
@@ -554,7 +561,9 @@ class ShareDrawer extends ConsumerWidget {
                 leading: CircleAvatar(
                   radius: 16,
                   backgroundColor: ShareColors.placeholder,
-                  backgroundImage: a.avatar.isEmpty ? null : NetworkImage(a.avatar),
+                  backgroundImage: a.avatar.isEmpty
+                      ? null
+                      : ResizeImage(NetworkImage(a.avatar), width: 96),
                 ),
                 title: Text(a.screenName, style: const TextStyle(fontSize: 15)),
                 subtitle: Text(a.isGuest ? '访客' : a.uid, style: const TextStyle(fontSize: 11)),

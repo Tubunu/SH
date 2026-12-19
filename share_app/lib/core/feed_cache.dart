@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
@@ -81,6 +85,8 @@ class CachedTimelineSnapshot {
         'savedAtMs': savedAtMs,
       };
 
+  static const int _isolateThresholdBytes = 16384;
+
   static CachedTimelineSnapshot? tryParse(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -113,6 +119,18 @@ class CachedTimelineSnapshot {
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Parses large snapshots in a background isolate so cold start / group switch
+  /// never stalls the UI isolate.
+  static Future<CachedTimelineSnapshot?> parseAsync(String? raw) async {
+    if (raw == null || raw.isEmpty) return null;
+    if (raw.length < _isolateThresholdBytes) return tryParse(raw);
+    try {
+      return await Isolate.run(() => tryParse(raw));
+    } catch (_) {
+      return tryParse(raw);
     }
   }
 }
@@ -209,6 +227,100 @@ class FeedCacheStore {
   static const _groupSelPrefix = 'share_feed_group_v2_';
 
   final Map<String, PreloadedFeedCache> _preloadedByUid = {};
+  Directory? _cacheDir;
+  bool _legacyPrefsPurged = false;
+
+  /// Initializes dedicated per-key file storage under `<supportDir>/feed_cache/`
+  /// so multi-MB feed snapshots never pollute the single `SharedPreferences` XML file.
+  Future<void> init(String supportDirPath) async {
+    try {
+      final dir = Directory('$supportDirPath${Platform.pathSeparator}feed_cache');
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      _cacheDir = dir;
+    } catch (_) {}
+  }
+
+  static int _tmpWriteSeq = 0;
+  final Map<String, Future<void>> _writeQueues = {};
+
+  Future<T> _serializeKey<T>(String key, Future<T> Function() action) {
+    final prev = _writeQueues[key] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _writeQueues[key] = next;
+    next.whenComplete(() {
+      if (identical(_writeQueues[key], next)) {
+        _writeQueues.remove(key);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _atomicWriteFile(File file, String value) async {
+    final tmp = File('${file.path}.${++_tmpWriteSeq}.tmp');
+    try {
+      await tmp.writeAsString(value, flush: false);
+      await tmp.rename(file.path);
+    } catch (_) {
+      try {
+        if (await tmp.exists()) {
+          await tmp.delete();
+        }
+      } catch (_) {}
+      await file.writeAsString(value, flush: false);
+    }
+  }
+
+  Future<void> _migrateToFileIfMissing(String key, String value) async {
+    final file = _fileForKey(key);
+    if (file == null) return;
+    await _serializeKey<void>(key, () async {
+      try {
+        if (!await file.exists()) {
+          await _atomicWriteFile(file, value);
+        }
+      } catch (_) {}
+    });
+  }
+
+  File? _fileForKey(String key) {
+    final dir = _cacheDir;
+    if (dir == null) return null;
+    final safe = key.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    return File('${dir.path}${Platform.pathSeparator}$safe.json');
+  }
+
+  void _scheduleLegacyPrefsPurge() {
+    if (_legacyPrefsPurged || _cacheDir == null) return;
+    _legacyPrefsPurged = true;
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final legacyKeys = prefs
+            .getKeys()
+            .where((k) =>
+                k.startsWith(_kvPrefix) ||
+                k.startsWith(_anchorPrefix) ||
+                k.startsWith(_groupSelPrefix))
+            .toList(growable: false);
+        for (final k in legacyKeys) {
+          final val = prefs.getString(k);
+          if (val != null && val.isNotEmpty) {
+            await _migrateToFileIfMissing(k, val);
+          }
+          await prefs.remove(k);
+        }
+      } catch (_) {}
+    }());
+  }
 
   String _scopeUid(String uid) => uid.trim().isEmpty ? 'guest' : uid.trim();
 
@@ -244,25 +356,31 @@ class FeedCacheStore {
     );
   }
 
-  /// Pre-parses the saved feed cache from the already-loaded [SharedPreferences]
-  /// instance so `FeedPage` can render statuses on its very first frame without
-  /// waiting for async FFI/SQLite roundtrips.
+  /// Pre-parses the saved feed cache from dedicated per-group file storage (with
+  /// background isolate JSON decoding for large snapshots) so `FeedPage` renders
+  /// cached statuses immediately without stalling `runApp()`.
+  @visibleForTesting
+  void resetForTest() {
+    _cacheDir = null;
+    _legacyPrefsPurged = false;
+    _preloadedByUid.clear();
+    _writeQueues.clear();
+  }
+
   Future<void> preloadForColdStart(
     String uid, {
     bool startRefresh = false,
   }) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final lastGroup = startRefresh
-          ? null
-          : CachedGroupSelection.tryParse(prefs.getString(_groupKey(uid)));
+      final rawGroup = await _readRaw(_groupKey(uid), allowSqlFallback: false);
+      final lastGroup = CachedGroupSelection.tryParse(rawGroup);
       final groupKey = lastGroup?.groupKey ?? 'all';
-      final rawSnap = CachedTimelineSnapshot.tryParse(
-        prefs.getString(_snapshotKey(uid, groupKey)),
-      );
-      final anchor = _CachedScrollAnchor.tryParse(
-        prefs.getString(_anchorKey(uid, groupKey)),
-      );
+      final results = await Future.wait<String?>([
+        _readRaw(_snapshotKey(uid, groupKey), allowSqlFallback: false),
+        _readRaw(_anchorKey(uid, groupKey), allowSqlFallback: false),
+      ]);
+      final rawSnap = await CachedTimelineSnapshot.parseAsync(results[0]);
+      final anchor = _CachedScrollAnchor.tryParse(results[1]);
       final snapshot = _mergeAnchor(rawSnap, anchor);
       if (lastGroup != null || snapshot != null) {
         _preloadedByUid[_scopeUid(uid)] = PreloadedFeedCache(
@@ -271,36 +389,63 @@ class FeedCacheStore {
         );
       }
     } catch (_) {}
+    _scheduleLegacyPrefsPurge();
   }
 
   PreloadedFeedCache? takePreloaded(String uid) =>
       _preloadedByUid.remove(_scopeUid(uid));
 
-  Future<String?> _readRaw(String key) async {
+  Future<String?> _readRaw(String key, {bool allowSqlFallback = true}) async {
+    // Primary: dedicated per-key file (never touches SharedPreferences XML).
+    final file = _fileForKey(key);
+    if (file != null) {
+      try {
+        if (await file.exists()) {
+          final v = await file.readAsString();
+          if (v.isNotEmpty) return v;
+        }
+      } catch (_) {}
+    }
+    // Secondary (read-only O(1) in-memory map lookup): legacy SharedPreferences migration.
     try {
       final prefs = await SharedPreferences.getInstance();
       final prefVal = prefs.getString(key);
-      if (prefVal != null && prefVal.isNotEmpty) return prefVal;
+      if (prefVal != null && prefVal.isNotEmpty) {
+        unawaited(_migrateToFileIfMissing(key, prefVal));
+        return prefVal;
+      }
     } catch (_) {}
-    if (ShareCore.instance.isInitialized) {
+    // Tertiary: SQLite KV fallback (skipped during cold-start preload to avoid FFI blocking).
+    if (allowSqlFallback && ShareCore.instance.isInitialized) {
       try {
         final v = await ShareCore.instance.kvGet(key);
-        if (v != null && v.isNotEmpty) return v;
+        if (v != null && v.isNotEmpty) {
+          unawaited(_migrateToFileIfMissing(key, v));
+          return v;
+        }
       } catch (_) {}
     }
     return null;
   }
 
   Future<void> _writeRaw(String key, String value) async {
+    final file = _fileForKey(key);
+    if (file != null) {
+      final wrote = await _serializeKey<bool>(key, () async {
+        try {
+          await _atomicWriteFile(file, value);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      });
+      if (wrote) return;
+    }
     if (ShareCore.instance.isInitialized) {
       try {
         await ShareCore.instance.kvSet(key, value);
       } catch (_) {}
     }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(key, value);
-    } catch (_) {}
   }
 
   Future<CachedTimelineSnapshot?> loadSnapshot(
@@ -311,7 +456,7 @@ class FeedCacheStore {
       _readRaw(_snapshotKey(uid, groupKey)),
       _readRaw(_anchorKey(uid, groupKey)),
     ]);
-    final snap = CachedTimelineSnapshot.tryParse(results[0]);
+    final snap = await CachedTimelineSnapshot.parseAsync(results[0]);
     final anchor = _CachedScrollAnchor.tryParse(results[1]);
     return _mergeAnchor(snap, anchor);
   }
@@ -364,8 +509,11 @@ class FeedCacheStore {
       anchorOffset: trimmed.anchorOffset,
       savedAtMs: savedAt,
     );
+    final snapJson = trimmed.items.length >= 20
+        ? await Isolate.run(() => jsonEncode(trimmed.toJson()))
+        : jsonEncode(trimmed.toJson());
     await Future.wait<void>([
-      _writeRaw(_snapshotKey(uid, trimmed.groupKey), jsonEncode(trimmed.toJson())),
+      _writeRaw(_snapshotKey(uid, trimmed.groupKey), snapJson),
       _writeRaw(_anchorKey(uid, trimmed.groupKey), jsonEncode(anchor.toJson())),
     ]);
   }

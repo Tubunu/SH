@@ -30,6 +30,46 @@ pub fn encrypt_password(password: &str) -> Result<String, String> {
     encrypt_with_pubkey(password.as_bytes(), SHARE_DEFAULT_PUBKEY_B64)
 }
 
+// Parses and caches built-in X.509 RSA public keys on first use.
+fn parse_pubkey_cached(pubkey_b64: &str) -> Result<std::borrow::Cow<'static, RsaPublicKey>, String> {
+    use std::sync::OnceLock;
+    let trimmed = pubkey_b64.trim();
+    if trimmed == SHARE_DEFAULT_PUBKEY_B64 {
+        static DEFAULT_KEY: OnceLock<Result<RsaPublicKey, String>> = OnceLock::new();
+        let res = DEFAULT_KEY.get_or_init(|| {
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(SHARE_DEFAULT_PUBKEY_B64)
+                .map_err(|e| format!("Invalid Base64 public key: {e}"))?;
+            RsaPublicKey::from_public_key_der(&der)
+                .map_err(|e| format!("Failed to parse RSA X.509 public key: {e}"))
+        });
+        return res
+            .as_ref()
+            .map(std::borrow::Cow::Borrowed)
+            .map_err(Clone::clone);
+    }
+    if trimmed == WEIBO_AID_PUBKEY_B64 {
+        static AID_KEY: OnceLock<Result<RsaPublicKey, String>> = OnceLock::new();
+        let res = AID_KEY.get_or_init(|| {
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(WEIBO_AID_PUBKEY_B64)
+                .map_err(|e| format!("Invalid Base64 public key: {e}"))?;
+            RsaPublicKey::from_public_key_der(&der)
+                .map_err(|e| format!("Failed to parse RSA X.509 public key: {e}"))
+        });
+        return res
+            .as_ref()
+            .map(std::borrow::Cow::Borrowed)
+            .map_err(Clone::clone);
+    }
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| format!("Invalid Base64 public key: {e}"))?;
+    let key = RsaPublicKey::from_public_key_der(&der)
+        .map_err(|e| format!("Failed to parse RSA X.509 public key: {e}"))?;
+    Ok(std::borrow::Cow::Owned(key))
+}
+
 /// Encrypts arbitrary byte payload with given Base64 encoded X.509 RSA public key.
 /// Performs chunked encryption with `MAX_ENCRYPT_BLOCK = 117` bytes and concatenates
 /// the resulting ciphertext blocks before Base64 encoding.
@@ -38,12 +78,7 @@ pub fn encrypt_with_pubkey(data: &[u8], pubkey_b64: &str) -> Result<String, Stri
         return Ok(String::new());
     }
 
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(pubkey_b64.trim())
-        .map_err(|e| format!("Invalid Base64 public key: {e}"))?;
-
-    let pub_key = RsaPublicKey::from_public_key_der(&der)
-        .map_err(|e| format!("Failed to parse RSA X.509 public key: {e}"))?;
+    let pub_key = parse_pubkey_cached(pubkey_b64)?;
 
     let mut rng = rand::thread_rng();
     let mut encrypted_bytes = Vec::new();

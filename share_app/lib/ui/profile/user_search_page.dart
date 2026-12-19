@@ -134,50 +134,58 @@ class _UserSearchPageState extends State<UserSearchPage> {
       );
     }
 
-    return ListView(
+    final totalUsers = users.length;
+    final hasUsersHeader = totalUsers > 0;
+    final hasSugHeader = suggestions.isNotEmpty;
+    final userSectionEnd = hasUsersHeader ? 1 + totalUsers : 0;
+    final totalCount =
+        userSectionEnd + (hasSugHeader ? 1 + suggestions.length : 0);
+
+    return ListView.builder(
       padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        if (users.isNotEmpty) ...[
-          _caption('用户（${users.length}）'),
-          Container(
+      itemCount: totalCount,
+      itemBuilder: (context, index) {
+        if (hasUsersHeader && index == 0) {
+          return _caption('用户（$totalUsers）');
+        }
+        if (hasUsersHeader && index < userSectionEnd) {
+          final i = index - 1;
+          return ColoredBox(
             color: ShareColors.cardBg,
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                for (var i = 0; i < users.length; i++) ...[
-                  if (i > 0)
-                    Divider(
-                        height: 0.5,
-                        thickness: 0.5,
-                        color: ShareColors.divider,
-                        indent: 68),
-                  _userRow(users[i]),
-                ],
-              ],
-            ),
-          ),
-        ],
-        if (suggestions.isNotEmpty) ...[
-          _caption('相关搜索'),
-          Container(
-            color: ShareColors.cardBg,
-            child: Column(
-              children: [
-                for (final word in suggestions)
-                  ListTile(
-                    dense: true,
-                    leading: Icon(Icons.search, size: 18, color: ShareColors.textHint),
-                    title: Text(word, style: const TextStyle(fontSize: 14.5)),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => SearchPage(initialKeyword: word),
-                      ),
-                    ),
+                if (i > 0)
+                  Divider(
+                    height: 0.5,
+                    thickness: 0.5,
+                    color: ShareColors.divider,
+                    indent: 68,
                   ),
+                _userRow(users[i]),
               ],
             ),
+          );
+        }
+        final sugIndex = index - userSectionEnd;
+        if (sugIndex == 0) {
+          return _caption('相关搜索');
+        }
+        final word = suggestions[sugIndex - 1];
+        return ColoredBox(
+          color: ShareColors.cardBg,
+          child: ListTile(
+            dense: true,
+            leading: Icon(Icons.search, size: 18, color: ShareColors.textHint),
+            title: Text(word, style: const TextStyle(fontSize: 14.5)),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => SearchPage(initialKeyword: word),
+              ),
+            ),
           ),
-        ],
-      ],
+        );
+      },
     );
   }
 
@@ -212,6 +220,7 @@ class _UserSearchPageState extends State<UserSearchPage> {
                     ? ColoredBox(color: ShareColors.placeholder)
                     : Image.network(
                         user.avatar,
+                        cacheWidth: 132,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) =>
                             ColoredBox(color: ShareColors.placeholder),

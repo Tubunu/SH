@@ -82,8 +82,10 @@ class Stopic {
     return (items: items, pages: pages);
   }
 
+  static final RegExp _fansRe = RegExp(r'^([0-9.]+\s*[万亿]?粉丝)\s*');
+
   static (String, String) _splitFans(String desc) {
-    final match = RegExp(r'^([0-9.]+\s*[万亿]?粉丝)\s*').firstMatch(desc);
+    final match = _fansRe.firstMatch(desc);
     if (match == null) return ('', desc);
     return (match.group(1)!.replaceAll(' ', ''), desc.substring(match.end));
   }

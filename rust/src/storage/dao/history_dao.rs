@@ -20,10 +20,11 @@ impl<'a> HistoryDao<'a> {
             id: row.get(0)?,
             status_id: row.get(1)?,
             username: row.get(2)?,
-            total_text: row.get(3)?,
-            uid: row.get(4)?,
-            json: row.get(5)?,
-            create_at: row.get(6)?,
+            avatar: row.get(3)?,
+            total_text: row.get(4)?,
+            uid: row.get(5)?,
+            json: row.get(6)?,
+            create_at: row.get(7)?,
         })
     }
 
@@ -44,29 +45,34 @@ impl<'a> HistoryDao<'a> {
     // Status History
     // ------------------------------------------------------------------------
 
-    /// Records or updates a status viewing event.
+    /// Records or updates a status viewing event atomically via UPSERT.
     pub fn record_status_view(&self, item: &StatusHistoryEntity) -> Result<i64, StorageError> {
         self.db.with_conn(|conn| {
-            // Delete existing entry for this status and user to move it to the top
-            conn.execute(
-                "DELETE FROM \"STATUS_HISTORY\" WHERE \"STATUS_ID\" = ?1 AND \"UID\" = ?2;",
-                params![item.status_id, item.uid],
-            )?;
-
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO \"STATUS_HISTORY\" (
-                    \"STATUS_ID\", \"USERNAME\", \"TOTAL_TEXT\", \"UID\", \"JSON\", \"CREATE_AT\"
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
+                    \"STATUS_ID\", \"USERNAME\", \"AVATAR\", \"TOTAL_TEXT\", \"UID\", \"JSON\", \"CREATE_AT\"
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ON CONFLICT(\"UID\", \"STATUS_ID\") DO UPDATE SET
+                    \"USERNAME\" = excluded.\"USERNAME\",
+                    \"AVATAR\" = COALESCE(excluded.\"AVATAR\", \"STATUS_HISTORY\".\"AVATAR\"),
+                    \"TOTAL_TEXT\" = excluded.\"TOTAL_TEXT\",
+                    \"JSON\" = excluded.\"JSON\",
+                    \"CREATE_AT\" = excluded.\"CREATE_AT\"
+                RETURNING \"_id\";",
+            )?;
+            let id: i64 = stmt.query_row(
                 params![
                     item.status_id,
                     item.username,
+                    item.avatar,
                     item.total_text,
                     item.uid,
                     item.json,
                     item.create_at,
                 ],
+                |row| row.get(0),
             )?;
-            Ok(conn.last_insert_rowid())
+            Ok(id)
         })
     }
 
@@ -78,8 +84,8 @@ impl<'a> HistoryDao<'a> {
         offset: usize,
     ) -> Result<Vec<StatusHistoryEntity>, StorageError> {
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT \"_id\", \"STATUS_ID\", \"USERNAME\", \"TOTAL_TEXT\", \"UID\", \"JSON\", \"CREATE_AT\"
+            let mut stmt = conn.prepare_cached(
+                "SELECT \"_id\", \"STATUS_ID\", \"USERNAME\", \"AVATAR\", \"TOTAL_TEXT\", \"UID\", \"JSON\", \"CREATE_AT\"
                  FROM \"STATUS_HISTORY\"
                  WHERE \"UID\" = ?1
                  ORDER BY \"CREATE_AT\" DESC
@@ -202,10 +208,11 @@ mod tests {
         let db = DatabaseManager::open_in_memory().unwrap();
         let dao = HistoryDao::new(&db);
 
-        // Record status view
+        // Record status view with avatar
         let item1 = StatusHistoryEntity {
             status_id: "4629471928471928".to_string(),
             username: Some("WeiboUser1".to_string()),
+            avatar: Some("https://example.com/a.jpg".to_string()),
             total_text: Some("Test status content".to_string()),
             uid: "1001001".to_string(),
             json: "{\"id\":\"4629471928471928\"}".to_string(),
@@ -217,6 +224,24 @@ mod tests {
         let list = dao.list_status_history("1001001", 10, 0).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].status_id, "4629471928471928");
+        assert_eq!(list[0].avatar.as_deref(), Some("https://example.com/a.jpg"));
+
+        // Re-record without avatar preserves existing avatar and updates timestamp atomically
+        let item2 = StatusHistoryEntity {
+            status_id: "4629471928471928".to_string(),
+            username: Some("WeiboUser1New".to_string()),
+            avatar: None,
+            total_text: Some("Updated".to_string()),
+            uid: "1001001".to_string(),
+            json: "{\"id\":\"4629471928471928\"}".to_string(),
+            create_at: 2000,
+            ..Default::default()
+        };
+        dao.record_status_view(&item2).unwrap();
+        let updated = dao.list_status_history("1001001", 10, 0).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].avatar.as_deref(), Some("https://example.com/a.jpg"));
+        assert_eq!(updated[0].create_at, 2000);
 
         // Clear status history
         assert_eq!(dao.clear_status_history("1001001").unwrap(), 1);

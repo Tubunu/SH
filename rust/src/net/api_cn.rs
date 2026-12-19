@@ -317,6 +317,7 @@ pub fn parse_qr_hidden_inputs(html: &str) -> BTreeMap<String, String> {
 pub struct ApiCnClient {
     http: reqwest::Client,
     session: Arc<RwLock<MobileSession>>,
+    guest_login_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for ApiCnClient {
@@ -329,6 +330,7 @@ impl ApiCnClient {
     /// Creates a new client holding the provided mobile session state.
     pub fn new(session: MobileSession) -> Self {
         let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(8))
             .timeout(std::time::Duration::from_secs(25))
             .redirect(reqwest::redirect::Policy::limited(6))
             .build()
@@ -336,6 +338,7 @@ impl ApiCnClient {
         Self {
             http,
             session: Arc::new(RwLock::new(session)),
+            guest_login_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -381,10 +384,16 @@ impl ApiCnClient {
 
     /// Ensures we have at least guest credentials (`aid` + guest `gsid`/`uid`/`cookie`)
     /// by invoking `POST /2/guest/login` if `aid` or `gsid` is missing.
+    /// Uses double-checked locking so concurrent requests never trigger a thundering herd.
     pub async fn ensure_guest_or_user(&self) -> Result<MobileSession, ApiCnError> {
         let snap = self.session();
         if !snap.gsid.is_empty() && !snap.aid.is_empty() {
             return Ok(snap);
+        }
+        let _guard = self.guest_login_lock.lock().await;
+        let snap2 = self.session();
+        if !snap2.gsid.is_empty() && !snap2.aid.is_empty() {
+            return Ok(snap2);
         }
         self.guest_login().await
     }

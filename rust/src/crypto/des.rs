@@ -28,6 +28,7 @@ const FP: [u8; 64] = [
 ];
 
 #[rustfmt::skip]
+#[allow(dead_code)]
 const E: [u8; 48] = [
     32,  1,  2,  3,  4,  5,
      4,  5,  6,  7,  8,  9,
@@ -151,17 +152,59 @@ fn key_schedule(key: &[u8; 8]) -> [u64; 16] {
     subkeys
 }
 
-fn feistel(r: u32, subkey: u64) -> u32 {
-    let expanded = permute_u64(r as u64, &E, 32) ^ subkey;
-    let mut s_out = 0u32;
-    for box_idx in 0..8 {
-        let chunk = ((expanded >> (42 - box_idx * 6)) & 0x3F) as u8;
-        let row = ((chunk & 0x20) >> 4) | (chunk & 0x01);
-        let col = (chunk >> 1) & 0x0F;
-        let val = SBOX[box_idx][(row as usize) * 16 + (col as usize)];
-        s_out = (s_out << 4) | (val as u32);
+const fn build_sp_boxes() -> [[u32; 64]; 8] {
+    let mut sp = [[0u32; 64]; 8];
+    let mut box_idx = 0;
+    while box_idx < 8 {
+        let mut chunk = 0usize;
+        while chunk < 64 {
+            let row = ((chunk & 0x20) >> 4) | (chunk & 0x01);
+            let col = (chunk >> 1) & 0x0F;
+            let s_val = SBOX[box_idx][row * 16 + col] as u32;
+            let s_shifted = s_val << (28 - box_idx * 4);
+            let mut p_out = 0u32;
+            let mut i = 0;
+            while i < 32 {
+                let shift = 32 - P[i];
+                p_out = (p_out << 1) | ((s_shifted >> shift) & 1);
+                i += 1;
+            }
+            sp[box_idx][chunk] = p_out;
+            chunk += 1;
+        }
+        box_idx += 1;
     }
-    permute_u64(s_out as u64, &P, 32) as u32
+    sp
+}
+
+const SP_BOXES: [[u32; 64]; 8] = build_sp_boxes();
+
+#[inline]
+fn expand_r(r: u32) -> u64 {
+    let r64 = r as u64;
+    // Standard DES E-expansion in 8 overlapping 6-bit nibbles
+    let b0 = ((r64 & 1) << 5) | ((r64 >> 27) & 0x1F);
+    let b1 = (r64 >> 23) & 0x3F;
+    let b2 = (r64 >> 19) & 0x3F;
+    let b3 = (r64 >> 15) & 0x3F;
+    let b4 = (r64 >> 11) & 0x3F;
+    let b5 = (r64 >> 7) & 0x3F;
+    let b6 = (r64 >> 3) & 0x3F;
+    let b7 = ((r64 & 0x1F) << 1) | ((r64 >> 31) & 1);
+    (b0 << 42) | (b1 << 36) | (b2 << 30) | (b3 << 24) | (b4 << 18) | (b5 << 12) | (b6 << 6) | b7
+}
+
+#[inline]
+fn feistel(r: u32, subkey: u64) -> u32 {
+    let expanded = expand_r(r) ^ subkey;
+    SP_BOXES[0][((expanded >> 42) & 0x3F) as usize]
+        | SP_BOXES[1][((expanded >> 36) & 0x3F) as usize]
+        | SP_BOXES[2][((expanded >> 30) & 0x3F) as usize]
+        | SP_BOXES[3][((expanded >> 24) & 0x3F) as usize]
+        | SP_BOXES[4][((expanded >> 18) & 0x3F) as usize]
+        | SP_BOXES[5][((expanded >> 12) & 0x3F) as usize]
+        | SP_BOXES[6][((expanded >> 6) & 0x3F) as usize]
+        | SP_BOXES[7][(expanded & 0x3F) as usize]
 }
 
 /// Encrypts a single 8-byte block using DES-ECB without weak-key rejection.

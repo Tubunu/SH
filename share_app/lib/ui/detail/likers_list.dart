@@ -312,6 +312,7 @@ class _LikersListState extends ConsumerState<LikersList> {
                       ? _avatarFallback()
                       : Image.network(
                           user.avatar,
+                          cacheWidth: 108,
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => _avatarFallback(),
                         ),

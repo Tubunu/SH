@@ -222,6 +222,7 @@ class _EmojiPanelState extends State<EmojiPanel> {
               child: asset != null
                   ? Image.asset(
                       asset,
+                      cacheWidth: 96,
                       fit: BoxFit.contain,
                       gaplessPlayback: true,
                     )
@@ -313,8 +314,8 @@ class _EmojiPanelState extends State<EmojiPanel> {
                   child: Padding(
                     padding: const EdgeInsets.all(4),
                     child: asset != null
-                        ? Image.asset(asset, fit: BoxFit.contain)
-                        : Image.network(em.url, fit: BoxFit.contain),
+                        ? Image.asset(asset, cacheWidth: 96, fit: BoxFit.contain)
+                        : Image.network(em.url, cacheWidth: 96, fit: BoxFit.contain),
                   ),
                 ),
               );

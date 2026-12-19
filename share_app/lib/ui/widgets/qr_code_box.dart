@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -258,9 +259,27 @@ class QrCodeBox extends StatelessWidget {
     this.lightColor = Colors.white,
   });
 
+  static final LinkedHashMap<String, QrCodeMatrix> _matrixCache =
+      LinkedHashMap<String, QrCodeMatrix>();
+  static const int _maxCacheEntries = 32;
+
+  static QrCodeMatrix _cachedEncode(String input) {
+    final existing = _matrixCache.remove(input);
+    if (existing != null) {
+      _matrixCache[input] = existing;
+      return existing;
+    }
+    final built = QrCodeMatrix.encode(input);
+    _matrixCache[input] = built;
+    while (_matrixCache.length > _maxCacheEntries) {
+      _matrixCache.remove(_matrixCache.keys.first);
+    }
+    return built;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final matrix = QrCodeMatrix.encode(data);
+    final matrix = _cachedEncode(data);
     return Container(
       width: size,
       height: size,

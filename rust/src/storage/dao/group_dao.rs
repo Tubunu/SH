@@ -66,13 +66,15 @@ impl<'a> GroupDao<'a> {
                 params![uid],
             )?;
 
-            for (idx, g) in groups.iter().enumerate() {
-                tx.execute(
+            {
+                let mut stmt = tx.prepare_cached(
                     "INSERT INTO \"GROUP_LIST\" (
                         \"INSERT_NUMBER\", \"UID\", \"GID\", \"TITLE\", \"NAME\",
                         \"DESCRIPTION\", \"COUNT\", \"TYPE\", \"VISIBLE\", \"REMIND\"
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
-                    params![
+                )?;
+                for (idx, g) in groups.iter().enumerate() {
+                    stmt.execute(params![
                         idx as i32,
                         uid,
                         g.gid,
@@ -83,8 +85,8 @@ impl<'a> GroupDao<'a> {
                         g.type_,
                         g.visible.unwrap_or(1),
                         g.remind.unwrap_or(0),
-                    ],
-                )?;
+                    ])?;
+                }
             }
 
             tx.commit()?;
@@ -112,7 +114,7 @@ impl<'a> GroupDao<'a> {
                  WHERE \"UID\" = ?1
                  ORDER BY \"INSERT_NUMBER\" ASC;"
             };
-            let mut stmt = conn.prepare(sql)?;
+            let mut stmt = conn.prepare_cached(sql)?;
             let iter = stmt.query_map(params![uid], |row| Self::row_to_group(row))?;
             let mut list = Vec::new();
             for item in iter {
@@ -151,14 +153,16 @@ impl<'a> GroupDao<'a> {
                 params![uid, gid],
             )?;
 
-            for m in members {
-                tx.execute(
+            {
+                let mut stmt = tx.prepare_cached(
                     "INSERT INTO \"GROUP_MEMBER\" (
                         \"UID\", \"TID\", \"GID\", \"NAME\", \"GENDER\",
                         \"DESCRIPTION\", \"AVATAR\", \"VERIFIED\", \"VERIFIED_TYPE\",
                         \"FOLLOWING\", \"FOLLOW_ME\", \"IS_GROUP_MEMBER\"
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12);",
-                    params![
+                )?;
+                for m in members {
+                    stmt.execute(params![
                         uid,
                         m.tid,
                         gid,
@@ -171,8 +175,8 @@ impl<'a> GroupDao<'a> {
                         m.following,
                         m.follow_me,
                         m.is_group_member.unwrap_or(1),
-                    ],
-                )?;
+                    ])?;
+                }
             }
 
             tx.commit()?;
@@ -187,7 +191,7 @@ impl<'a> GroupDao<'a> {
         gid: &str,
     ) -> Result<Vec<GroupMemberEntity>, StorageError> {
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"UID\", \"TID\", \"GID\", \"NAME\", \"GENDER\",
                         \"DESCRIPTION\", \"AVATAR\", \"VERIFIED\", \"VERIFIED_TYPE\",
                         \"FOLLOWING\", \"FOLLOW_ME\", \"IS_GROUP_MEMBER\"

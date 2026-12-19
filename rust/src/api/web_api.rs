@@ -35,6 +35,7 @@ impl From<&Account> for AccountDto {
 struct Core {
     client: WebClient,
     session: Mutex<SessionStore>,
+    session_write_lock: Mutex<()>,
     data_dir: PathBuf,
 }
 
@@ -43,6 +44,36 @@ static CORE: OnceLock<Core> = OnceLock::new();
 fn core() -> Result<&'static Core, String> {
     CORE.get()
         .ok_or_else(|| "核心尚未初始化，请先调用 initCore".to_string())
+}
+
+async fn persist_session_serialized(core: &'static Core) {
+    let _ = tokio::task::spawn_blocking(move || {
+        let Ok(_write_guard) = core.session_write_lock.lock() else {
+            return;
+        };
+        let snapshot = core
+            .session
+            .lock()
+            .ok()
+            .and_then(|s| s.serialize_pretty().ok());
+        if let Some((path, raw)) = snapshot {
+            let _ = crate::web::session::write_session_file(&path, &raw);
+        }
+    })
+    .await;
+}
+
+fn persist_session_sync(core: &Core) -> Result<(), String> {
+    let _write_guard = core
+        .session_write_lock
+        .lock()
+        .map_err(|_| "会话写入锁失败".to_string())?;
+    let snapshot = core
+        .session
+        .lock()
+        .map_err(|_| "会话锁失败".to_string())?
+        .serialize_pretty()?;
+    crate::web::session::write_session_file(&snapshot.0, &snapshot.1)
 }
 
 /// Must be called once at start-up with a writable app directory.
@@ -60,6 +91,7 @@ pub fn init_core(data_dir: String) -> Result<(), String> {
     let core = Core {
         client,
         session: Mutex::new(session),
+        session_write_lock: Mutex::new(()),
         data_dir: dir,
     };
     let _ = CORE.set(core);
@@ -92,8 +124,8 @@ pub async fn login_with_cookie(cookie: String) -> Result<AccountDto, String> {
 
     if let Ok(mut session) = core.session.lock() {
         session.upsert(account.clone());
-        let _ = session.save();
     }
+    persist_session_serialized(core).await;
     let mut dto = AccountDto::from(&account);
     dto.active = true;
     Ok(dto)
@@ -120,8 +152,8 @@ pub async fn sync_account_cookie(
             if !fetched.uid.is_empty() {
                 if let Ok(mut session) = core.session.lock() {
                     session.upsert(fetched.clone());
-                    let _ = session.save();
                 }
+                persist_session_serialized(core).await;
                 let mut dto = AccountDto::from(&fetched);
                 dto.active = true;
                 return Ok(dto);
@@ -141,8 +173,8 @@ pub async fn sync_account_cookie(
     };
     if let Ok(mut session) = core.session.lock() {
         session.upsert(account.clone());
-        let _ = session.save();
     }
+    persist_session_serialized(core).await;
     let mut dto = AccountDto::from(&account);
     dto.active = true;
     Ok(dto)
@@ -181,10 +213,9 @@ pub fn switch_account(uid: String) -> Result<AccountDto, String> {
     let core = core()?;
     let account = {
         let mut session = core.session.lock().map_err(|_| "会话锁失败".to_string())?;
-        let account = session.set_active(&uid)?;
-        session.save()?;
-        account
+        session.set_active(&uid)?
     };
+    persist_session_sync(core)?;
     core.client.clear_cookies();
     core.client.set_cookie(&account.cookie_string());
     let mut dto = AccountDto::from(&account);
@@ -194,9 +225,11 @@ pub fn switch_account(uid: String) -> Result<AccountDto, String> {
 
 pub fn remove_account(uid: String) -> Result<(), String> {
     let core = core()?;
-    let mut session = core.session.lock().map_err(|_| "会话锁失败".to_string())?;
-    session.remove(&uid);
-    session.save()
+    {
+        let mut session = core.session.lock().map_err(|_| "会话锁失败".to_string())?;
+        session.remove(&uid);
+    }
+    persist_session_sync(core)
 }
 
 pub fn logout() -> Result<(), String> {
@@ -208,8 +241,8 @@ pub fn logout() -> Result<(), String> {
     if !uid.is_empty() {
         if let Ok(mut session) = core.session.lock() {
             session.remove(&uid);
-            let _ = session.save();
         }
+        let _ = persist_session_sync(core);
     }
     core.client.clear_cookies();
     Ok(())
@@ -619,10 +652,14 @@ fn cache_path(core: &Core, name: &str) -> PathBuf {
 
 fn write_cache(core: &Core, name: &str, value: &str) {
     let path = cache_path(core, name);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let owned = value.to_string();
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            let _ = crate::web::session::write_file_atomic(&path, &owned);
+        });
+    } else {
+        let _ = crate::web::session::write_file_atomic(&path, &owned);
     }
-    let _ = std::fs::write(path, value);
 }
 
 fn read_cache(core: &Core, name: &str) -> Option<String> {

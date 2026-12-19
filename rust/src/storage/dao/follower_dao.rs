@@ -38,16 +38,19 @@ impl<'a> FollowerDao<'a> {
         uid: &str,
         followers: &[FollowerEntity],
     ) -> Result<(), StorageError> {
+        let has_fts = self.db.has_follower_fts();
         self.db.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
-            for f in followers {
-                tx.execute(
+            {
+                let mut stmt = tx.prepare_cached(
                     "INSERT OR REPLACE INTO \"FOLLOWER\" (
                         \"UID\", \"TID\", \"NAME\", \"PINYIN_NAME\", \"GENDER\",
                         \"DESCRIPTION\", \"AVATAR\", \"VERIFIED\", \"VERIFIED_TYPE\",
                         \"FOLLOWING\", \"FOLLOW_ME\"
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
-                    params![
+                )?;
+                for f in followers {
+                    stmt.execute(params![
                         uid,
                         f.tid,
                         f.name,
@@ -59,7 +62,13 @@ impl<'a> FollowerDao<'a> {
                         f.verified_type,
                         f.following,
                         f.follow_me,
-                    ],
+                    ])?;
+                }
+            }
+            if has_fts {
+                tx.execute(
+                    "INSERT INTO \"FOLLOWER_FTS\"(\"FOLLOWER_FTS\") VALUES('rebuild');",
+                    [],
                 )?;
             }
             tx.commit()?;
@@ -67,16 +76,47 @@ impl<'a> FollowerDao<'a> {
         })
     }
 
-    /// Searches followers by name or pinyin prefix (used in publisher `@` mention popups).
+    /// Searches followers by name or pinyin (uses FTS5 trigram index for queries >= 3 chars).
     pub fn search_by_query(
         &self,
         uid: &str,
         query: &str,
         limit: usize,
     ) -> Result<Vec<FollowerEntity>, StorageError> {
-        let pattern = format!("%{}%", query);
+        let trimmed = query.trim();
+        let use_fts = self.db.has_follower_fts()
+            && !trimmed.contains('\0')
+            && trimmed.chars().count() >= 3;
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            if use_fts {
+                let fts_query = format!("\"{}\"", trimmed.replace('"', "\"\""));
+                let fts_result: Result<Vec<FollowerEntity>, rusqlite::Error> = (|| {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT f.\"_id\", f.\"UID\", f.\"TID\", f.\"NAME\", f.\"PINYIN_NAME\", f.\"GENDER\",
+                                f.\"DESCRIPTION\", f.\"AVATAR\", f.\"VERIFIED\", f.\"VERIFIED_TYPE\",
+                                f.\"FOLLOWING\", f.\"FOLLOW_ME\"
+                         FROM \"FOLLOWER_FTS\" ft
+                         INNER JOIN \"FOLLOWER\" f ON f.\"_id\" = ft.rowid
+                         WHERE ft.\"FOLLOWER_FTS\" MATCH ?1 AND f.\"UID\" = ?2
+                         ORDER BY f.\"FOLLOWING\" DESC, f.\"NAME\" ASC
+                         LIMIT ?3;",
+                    )?;
+                    let iter = stmt.query_map(params![fts_query, uid, limit], |row| {
+                        Self::row_to_entity(row)
+                    })?;
+                    let mut list = Vec::new();
+                    for item in iter {
+                        list.push(item?);
+                    }
+                    Ok(list)
+                })();
+                if let Ok(list) = fts_result {
+                    return Ok(list);
+                }
+            }
+
+            let pattern = format!("%{}%", trimmed);
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"UID\", \"TID\", \"NAME\", \"PINYIN_NAME\", \"GENDER\",
                         \"DESCRIPTION\", \"AVATAR\", \"VERIFIED\", \"VERIFIED_TYPE\",
                         \"FOLLOWING\", \"FOLLOW_ME\"
@@ -99,7 +139,7 @@ impl<'a> FollowerDao<'a> {
     /// Lists followers with limit.
     pub fn list_all(&self, uid: &str, limit: usize) -> Result<Vec<FollowerEntity>, StorageError> {
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"UID\", \"TID\", \"NAME\", \"PINYIN_NAME\", \"GENDER\",
                         \"DESCRIPTION\", \"AVATAR\", \"VERIFIED\", \"VERIFIED_TYPE\",
                         \"FOLLOWING\", \"FOLLOW_ME\"
@@ -119,8 +159,17 @@ impl<'a> FollowerDao<'a> {
 
     /// Clears all followers for a user.
     pub fn clear_all(&self, uid: &str) -> Result<usize, StorageError> {
-        self.db.with_conn(|conn| {
-            let affected = conn.execute("DELETE FROM \"FOLLOWER\" WHERE \"UID\" = ?1;", params![uid])?;
+        let has_fts = self.db.has_follower_fts();
+        self.db.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            let affected = tx.execute("DELETE FROM \"FOLLOWER\" WHERE \"UID\" = ?1;", params![uid])?;
+            if has_fts && affected > 0 {
+                tx.execute(
+                    "INSERT INTO \"FOLLOWER_FTS\"(\"FOLLOWER_FTS\") VALUES('rebuild');",
+                    [],
+                )?;
+            }
+            tx.commit()?;
             Ok(affected)
         })
     }
@@ -182,5 +231,14 @@ mod tests {
         let res_py = dao.search_by_query("1001001", "li", 10).unwrap();
         assert_eq!(res_py.len(), 1);
         assert_eq!(res_py[0].tid, "2002");
+
+        // Search >= 3 chars (FTS5 trigram fast path)
+        let res_fts = dao.search_by_query("1001001", "zhang", 10).unwrap();
+        assert_eq!(res_fts.len(), 1);
+        assert_eq!(res_fts[0].tid, "2001");
+
+        // NUL byte in >= 3 char query must safely fall back to LIKE instead of FTS5 error.
+        let res_nul = dao.search_by_query("1001001", "ab\0cd", 10).unwrap();
+        assert!(res_nul.is_empty());
     }
 }

@@ -31,11 +31,11 @@ impl SessionManager {
 
     /// Restores the previously active account from the database.
     pub fn restore_session(&self) -> Result<(), StorageError> {
+        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
         let json_dao = ShareJsonDao::new(&self.db);
         if let Some(active_uid) = json_dao.get(ACTIVE_UID_KEY)? {
             let user_dao = UserDao::new(&self.db);
             if let Some(entity) = user_dao.get_by_uid(&active_uid)? {
-                let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
                 *current = Some(UserAccount::from_entity(&entity));
             }
         }
@@ -47,40 +47,55 @@ impl SessionManager {
         self.active_account.read().ok().and_then(|guard| guard.clone())
     }
 
-    /// Returns the currently active account UID.
+    /// Returns the currently active account UID without cloning the full `UserAccount`.
     pub fn current_uid(&self) -> Option<String> {
-        self.current_account().map(|a| a.uid)
+        self.active_account
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|a| a.uid.clone()))
     }
 
-    /// Returns the active access token.
+    /// Returns the active access token without cloning the full `UserAccount`.
     pub fn current_token(&self) -> Option<String> {
-        self.current_account().map(|a| a.token_bundle.access_token)
+        self.active_account
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|a| a.token_bundle.access_token.clone()))
     }
 
-    /// Returns the active GSID.
+    /// Returns the active GSID without cloning the full `UserAccount`.
     pub fn current_gsid(&self) -> Option<String> {
-        self.current_account().and_then(|a| a.token_bundle.gsid)
+        self.active_account
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|a| a.token_bundle.gsid.clone()))
     }
 
-    /// Returns the active signature s-value.
+    /// Returns the active signature s-value without cloning the full `UserAccount`.
     pub fn current_s_value(&self) -> Option<String> {
-        self.current_account().and_then(|a| a.token_bundle.s_value)
+        self.active_account
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|a| a.token_bundle.s_value.clone()))
     }
 
-    /// Returns the active formatted cookie string.
+    /// Returns the active formatted cookie string without cloning the full `UserAccount`.
     pub fn current_cookie(&self) -> Option<String> {
-        self.current_account().map(|a| a.token_bundle.formatted_cookie())
+        self.active_account
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|a| a.token_bundle.formatted_cookie()))
     }
 
     /// Sets or updates the active account, persisting it to database.
     pub fn set_active_account(&self, account: UserAccount) -> Result<(), StorageError> {
+        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
         let user_dao = UserDao::new(&self.db);
         user_dao.insert_or_replace(&account.to_entity())?;
 
         let json_dao = ShareJsonDao::new(&self.db);
         json_dao.put(ACTIVE_UID_KEY, &account.uid)?;
 
-        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
         *current = Some(account);
 
         Ok(())
@@ -88,6 +103,7 @@ impl SessionManager {
 
     /// Switches the active account by UID.
     pub fn switch_account(&self, uid: &str) -> Result<UserAccount, StorageError> {
+        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
         let user_dao = UserDao::new(&self.db);
         let entity = user_dao
             .get_by_uid(uid)?
@@ -97,7 +113,6 @@ impl SessionManager {
         let json_dao = ShareJsonDao::new(&self.db);
         json_dao.put(ACTIVE_UID_KEY, uid)?;
 
-        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
         *current = Some(account.clone());
 
         Ok(account)
@@ -112,16 +127,14 @@ impl SessionManager {
 
     /// Deletes an account by UID and clears active session if it was active.
     pub fn delete_account(&self, uid: &str) -> Result<(), StorageError> {
+        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
         let user_dao = UserDao::new(&self.db);
         user_dao.delete_by_uid(uid)?;
 
-        let mut current = self.active_account.write().map_err(|_| StorageError::LockError)?;
-        if let Some(active) = &*current {
-            if active.uid == uid {
-                *current = None;
-                let json_dao = ShareJsonDao::new(&self.db);
-                let _ = json_dao.delete(ACTIVE_UID_KEY);
-            }
+        if current.as_ref().is_some_and(|a| a.uid == uid) {
+            *current = None;
+            let json_dao = ShareJsonDao::new(&self.db);
+            let _ = json_dao.delete(ACTIVE_UID_KEY);
         }
         Ok(())
     }
@@ -134,12 +147,12 @@ impl SessionManager {
         expires_in: Option<i64>,
         refresh_token: Option<&str>,
     ) -> Result<(), String> {
+        let mut current = self.active_account.write().map_err(|_| "Lock acquisition error".to_string())?;
         let user_dao = UserDao::new(&self.db);
         user_dao
             .update_tokens(uid, token, refresh_token, expires_in)
             .map_err(|e| e.to_string())?;
 
-        let mut current = self.active_account.write().map_err(|_| "Lock acquisition error".to_string())?;
         if let Some(active) = current.as_mut() {
             if active.uid == uid {
                 active.token_bundle.access_token = token.to_string();

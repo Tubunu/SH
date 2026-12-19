@@ -304,6 +304,60 @@ impl WebClient {
         response.text().await.map_err(WebError::network)
     }
 
+    pub async fn get_json_raw(&self, url: &str, referer: &str) -> WebResult<String> {
+        let response = self
+            .http
+            .get(url)
+            .headers(self.headers(referer))
+            .send()
+            .await
+            .map_err(WebError::network)?;
+
+        self.absorb(response.headers());
+
+        let status = response.status();
+        if status.as_u16() == 403 || status.as_u16() == 401 {
+            return Err(WebError::unauthenticated());
+        }
+        if status.as_u16() == 418 {
+            return Err(WebError::blocked());
+        }
+
+        let text = response.text().await.map_err(WebError::network)?;
+        Self::validate_raw(&text, status.as_u16())?;
+        Ok(text)
+    }
+
+    pub async fn post_form_json_raw(
+        &self,
+        url: &str,
+        form: &[(String, String)],
+        referer: &str,
+    ) -> WebResult<String> {
+        let response = self
+            .http
+            .post(url)
+            .headers(self.headers(referer))
+            .form(form)
+            .send()
+            .await
+            .map_err(WebError::network)?;
+
+        self.absorb(response.headers());
+
+        let status = response.status();
+        if status.as_u16() == 403 || status.as_u16() == 401 {
+            return Err(WebError::unauthenticated());
+        }
+        if status.as_u16() == 418 {
+            return Err(WebError::blocked());
+        }
+
+        let text = response.text().await.map_err(WebError::network)?;
+        Self::validate_raw(&text, status.as_u16())?;
+        Ok(text)
+    }
+
     pub async fn get(&self, url: &str, referer: &str) -> WebResult<Value> {
         let response = self
             .http
@@ -386,6 +440,227 @@ impl WebClient {
         Self::decode(&text, status.as_u16())
     }
 
+    /// Validates a JSON response envelope without constructing a full `serde_json::Value` DOM.
+    /// Serde skips all uninspected fields with zero heap allocations.
+    pub fn validate_raw(text: &str, status: u16) -> WebResult<()> {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('<') {
+            return Err(if status == 403 {
+                WebError::unauthenticated()
+            } else {
+                WebError::api(format!("微博返回了网页错误（HTTP {status}）"))
+            });
+        }
+
+        #[derive(Default)]
+        struct RawEnvelope {
+            error: Option<String>,
+            ok: Option<i64>,
+            msg: Option<String>,
+            message: Option<String>,
+        }
+
+        struct OptString(Option<String>);
+
+        impl<'de> serde::Deserialize<'de> for OptString {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct OptStringVisitor;
+                impl<'de> serde::de::Visitor<'de> for OptStringVisitor {
+                    type Value = OptString;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+                    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(OptString(Some(v.to_string())))
+                    }
+                    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                        Ok(OptString(Some(v)))
+                    }
+                    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(OptString(None))
+                    }
+                    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                        Ok(OptString(None))
+                    }
+                    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                        Ok(OptString(None))
+                    }
+                    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(OptString(None))
+                    }
+                    fn visit_none<E>(self) -> Result<Self::Value, E> {
+                        Ok(OptString(None))
+                    }
+                    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                        Ok(OptString(None))
+                    }
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::SeqAccess<'de>,
+                    {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(OptString(None))
+                    }
+                    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(OptString(None))
+                    }
+                }
+                deserializer.deserialize_any(OptStringVisitor)
+            }
+        }
+
+        struct OptOkFlag(Option<i64>);
+
+        impl<'de> serde::Deserialize<'de> for OptOkFlag {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct OptOkVisitor;
+                impl<'de> serde::de::Visitor<'de> for OptOkVisitor {
+                    type Value = OptOkFlag;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+                    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(Some(v)))
+                    }
+                    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(i64::try_from(v).ok()))
+                    }
+                    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(None))
+                    }
+                    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(None))
+                    }
+                    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(None))
+                    }
+                    fn visit_none<E>(self) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(None))
+                    }
+                    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                        Ok(OptOkFlag(None))
+                    }
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::SeqAccess<'de>,
+                    {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(OptOkFlag(None))
+                    }
+                    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(OptOkFlag(None))
+                    }
+                }
+                deserializer.deserialize_any(OptOkVisitor)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for RawEnvelope {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct RawEnvelopeVisitor;
+                impl<'de> serde::de::Visitor<'de> for RawEnvelopeVisitor {
+                    type Value = RawEnvelope;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("any valid JSON value")
+                    }
+                    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_none<E>(self) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::SeqAccess<'de>,
+                    {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(RawEnvelope::default())
+                    }
+                    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        let mut env = RawEnvelope::default();
+                        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                            match key.as_ref() {
+                                "error" => env.error = map.next_value::<OptString>()?.0,
+                                "ok" => env.ok = map.next_value::<OptOkFlag>()?.0,
+                                "msg" => env.msg = map.next_value::<OptString>()?.0,
+                                "message" => env.message = map.next_value::<OptString>()?.0,
+                                _ => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        Ok(env)
+                    }
+                }
+                deserializer.deserialize_any(RawEnvelopeVisitor)
+            }
+        }
+
+        let env: RawEnvelope = serde_json::from_str(text)
+            .map_err(|e| WebError::parse(format!("响应解析失败：{e}")))?;
+
+        if let Some(err) = env.error.as_deref() {
+            if !err.is_empty() {
+                return Err(WebError::api(format!("微博接口错误：{err}")));
+            }
+        }
+        if let Some(ok_flag) = env.ok {
+            if ok_flag == -100 {
+                return Err(WebError::unauthenticated());
+            }
+            if ok_flag == 0 {
+                let msg = env
+                    .msg
+                    .as_deref()
+                    .or(env.message.as_deref())
+                    .unwrap_or("请求失败");
+                return Err(WebError::api(msg.to_string()));
+            }
+        }
+        Ok(())
+    }
+
     fn decode(text: &str, status: u16) -> WebResult<Value> {
         let trimmed = text.trim_start();
         if trimmed.starts_with('<') {
@@ -408,6 +683,9 @@ impl WebClient {
 
         if let Some(ok) = value.get("ok") {
             let ok_flag = ok.as_i64().unwrap_or(1);
+            if ok_flag == -100 {
+                return Err(WebError::unauthenticated());
+            }
             if ok_flag == 0 {
                 let msg = value
                     .get("msg")
@@ -425,5 +703,32 @@ impl WebClient {
 impl Default for WebClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_raw_envelope() {
+        assert!(WebClient::validate_raw(r#"{"ok":1,"data":{"statuses":[1,2,3]}}"#, 200).is_ok());
+        // dm_send returns `message` as a JSON object rather than a string.
+        assert!(
+            WebClient::validate_raw(r#"{"result":true,"message":{"id":123,"text":"hi"}}"#, 200)
+                .is_ok()
+        );
+        // Top-level JSON arrays and numeric error fields must be accepted.
+        assert!(WebClient::validate_raw(r#"[1, 2, {"a": "b"}]"#, 200).is_ok());
+        assert!(WebClient::validate_raw(r#"{"error":0,"ok":1}"#, 200).is_ok());
+        assert!(WebClient::validate_raw(r#"{"ok":0,"message":{"nested":true}}"#, 200).is_err());
+        assert!(matches!(
+            WebClient::validate_raw(r#"{"ok":-100,"msg":"login"}"#, 200),
+            Err(e) if e.kind == WebErrorKind::Unauthenticated
+        ));
+        assert!(WebClient::validate_raw(r#"{"ok":0,"msg":"bad"}"#, 200).is_err());
+        assert!(WebClient::validate_raw(r#"{"error":"boom"}"#, 200).is_err());
+        assert!(WebClient::validate_raw("{invalid", 200).is_err());
+        assert!(WebClient::validate_raw("<html>login</html>", 403).is_err());
     }
 }

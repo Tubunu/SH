@@ -52,6 +52,8 @@ class FeedPageState extends ConsumerState<FeedPage>
 
   bool _loading = true;
   bool _loadingMore = false;
+  final ValueNotifier<bool> _loadingMoreNotifier = ValueNotifier<bool>(false);
+  final Set<String> _seenIds = <String>{};
   bool _hasMore = true;
   int _page = 1;
   String? _maxId;
@@ -67,8 +69,11 @@ class FeedPageState extends ConsumerState<FeedPage>
   bool _isRestoringScroll = false;
   int _restoreToken = 0;
   Timer? _saveDebounce;
+  Timer? _snapshotDebounce;
   String _lastSavedSig = '';
   String _lastSavedItemsSig = '';
+  bool _cachedScrollIdleLoadPhoto = false;
+  bool _cachedToolbarFixOnScroll = true;
   bool _toolbarVisible = true;
   double _toolbarScrollAccum = 0;
   late final AnimationController _toolbarController = AnimationController(
@@ -113,20 +118,26 @@ class FeedPageState extends ConsumerState<FeedPage>
     final viewportBox = _viewportBox();
     if (viewportBox == null) return null;
 
-    for (final status in _items) {
-      final ro = findStatusCardRenderBox(status.id, ancestor: viewportBox);
+    String? bestId;
+    double bestTop = double.infinity;
+    final vpHeight = viewportBox.size.height;
+    for (final entry in mountedStatusCardEntries) {
+      final ro = findStatusCardRenderBox(entry.key, ancestor: viewportBox);
       if (ro == null) continue;
       final top = ro.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
       final bottom = top + ro.size.height;
-      if (bottom <= 0.5 || top > viewportBox.size.height) continue;
-
-      var anchorOffset = -top;
-      if (_controller.offset <= 0.5 && anchorOffset < 0) {
-        anchorOffset = 0;
+      if (bottom <= 0.5 || top > vpHeight) continue;
+      if (top < bestTop) {
+        bestTop = top;
+        bestId = entry.key;
       }
-      return (statusId: status.id, anchorOffset: anchorOffset);
     }
-    return null;
+    if (bestId == null) return null;
+    var anchorOffset = -bestTop;
+    if (_controller.offset <= 0.5 && anchorOffset < 0) {
+      anchorOffset = 0;
+    }
+    return (statusId: bestId, anchorOffset: anchorOffset);
   }
 
   void _cancelRestore() {
@@ -190,6 +201,8 @@ class FeedPageState extends ConsumerState<FeedPage>
     _disposing = true;
     _cancelRestore();
     _saveDebounce?.cancel();
+    _snapshotDebounce?.cancel();
+    _loadingMoreNotifier.dispose();
     if (_items.isNotEmpty) {
       unawaited(_saveCacheSnapshot());
     }
@@ -207,6 +220,7 @@ class FeedPageState extends ConsumerState<FeedPage>
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
       _saveDebounce?.cancel();
+      _snapshotDebounce?.cancel();
       if (_items.isNotEmpty) {
         unawaited(_saveCacheSnapshot());
       }
@@ -331,11 +345,23 @@ class FeedPageState extends ConsumerState<FeedPage>
       ? ''
       : '$_cachedAccountUid|$_currentGroupKey|${_items.length}|${_items.first.id}|${_items.last.id}|$_maxId|$_page|$_hasMore';
 
-  void _applyRestoredSnapshotFields(CachedTimelineSnapshot snap) {
-    final filtered = _filter(snap.items);
+  void _replaceItems(List<Status> next) {
     _items
       ..clear()
-      ..addAll(filtered);
+      ..addAll(next);
+    _seenIds
+      ..clear()
+      ..addAll(next.map((s) => s.id));
+  }
+
+  void _clearItems() {
+    _items.clear();
+    _seenIds.clear();
+  }
+
+  void _applyRestoredSnapshotFields(CachedTimelineSnapshot snap) {
+    final filtered = _filter(snap.items);
+    _replaceItems(filtered);
     _maxId = snap.maxId;
     _page = snap.page;
     _hasMore = snap.hasMore;
@@ -483,17 +509,24 @@ class FeedPageState extends ConsumerState<FeedPage>
       int? maxIdx;
       double minTop = 0;
       double maxBottom = 0;
-      for (var i = 0; i < _items.length; i++) {
-        final ro = findStatusCardRenderBox(_items[i].id, ancestor: viewportBox);
+      final indexMap = <String, int>{
+        for (var i = 0; i < _items.length; i++) _items[i].id: i,
+      };
+      for (final entry in mountedStatusCardEntries) {
+        final i = indexMap[entry.key];
+        if (i == null) continue;
+        final ro = findStatusCardRenderBox(entry.key, ancestor: viewportBox);
         if (ro == null) continue;
         final top = ro.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
         final bottom = top + ro.size.height;
-        if (minIdx == null) {
+        if (minIdx == null || i < minIdx) {
           minIdx = i;
           minTop = top;
         }
-        maxIdx = i;
-        maxBottom = bottom;
+        if (maxIdx == null || i > maxIdx) {
+          maxIdx = i;
+          maxBottom = bottom;
+        }
       }
 
       if (minIdx == null || maxIdx == null) {
@@ -743,7 +776,7 @@ class FeedPageState extends ConsumerState<FeedPage>
     _cancelRestore();
     _setToolbarVisible(true);
     setState(() {
-      _items.clear();
+      _clearItems();
       _maxId = null;
       _hasMore = true;
       _lastKnownOffset = 0;
@@ -847,9 +880,7 @@ class FeedPageState extends ConsumerState<FeedPage>
         _cancelRestore();
       }
       setState(() {
-        _items
-          ..clear()
-          ..addAll(filtered);
+        _replaceItems(filtered);
         _maxId = page.maxId;
         _hasMore = page.hasMore;
         _page = 1;
@@ -892,9 +923,7 @@ class FeedPageState extends ConsumerState<FeedPage>
               .hotTimeline(count: ref.read(settingsProvider).feedPageSize);
           if (!mounted) return;
           setState(() {
-            _items
-              ..clear()
-              ..addAll(_filter(page.items));
+            _replaceItems(_filter(page.items));
             _maxId = page.maxId;
             _hasMore = page.hasMore;
             _loading = false;
@@ -920,9 +949,19 @@ class FeedPageState extends ConsumerState<FeedPage>
       msg.contains('HTTP 401') ||
       msg.contains('HTTP 403');
 
+  void _scheduleSnapshotSave() {
+    _snapshotDebounce?.cancel();
+    _snapshotDebounce = Timer(const Duration(milliseconds: 2500), () {
+      _snapshotDebounce = null;
+      if (!mounted || _disposing || _items.isEmpty) return;
+      unawaited(_saveCacheSnapshot());
+    });
+  }
+
   Future<void> _loadMore() async {
     if (_loadingMore || !_hasMore || _loading) return;
-    setState(() => _loadingMore = true);
+    _loadingMore = true;
+    _loadingMoreNotifier.value = true;
     try {
       final api = WeiboApi.instance;
       final count = ref.read(settingsProvider).feedPageSize;
@@ -945,8 +984,7 @@ class FeedPageState extends ConsumerState<FeedPage>
       if (!mounted) return;
       late final List<Status> appended;
       setState(() {
-        final seen = _items.map((s) => s.id).toSet();
-        appended = _filter(page.items).where((s) => seen.add(s.id)).toList();
+        appended = _filter(page.items).where((s) => _seenIds.add(s.id)).toList();
         if (!_usingGuestFeed && _group?.isHotChannel != true && appended.length > 1) {
           WeiboApi.sortStatusesChronologically(appended);
         }
@@ -955,6 +993,7 @@ class FeedPageState extends ConsumerState<FeedPage>
         _hasMore = page.hasMore;
         _page = nextPage;
         _loadingMore = false;
+        _loadingMoreNotifier.value = false;
       });
       if (!_usingGuestFeed &&
           _loggedIn &&
@@ -962,10 +1001,11 @@ class FeedPageState extends ConsumerState<FeedPage>
           appended.isNotEmpty) {
         FollowingDirectory.instance.recordStatuses(_accountUid, appended);
       }
-      unawaited(_saveCacheSnapshot());
+      _scheduleSnapshotSave();
     } catch (_) {
       if (!mounted) return;
-      setState(() => _loadingMore = false);
+      _loadingMore = false;
+      _loadingMoreNotifier.value = false;
     }
   }
 
@@ -992,7 +1032,10 @@ class FeedPageState extends ConsumerState<FeedPage>
   }
 
   void _removeStatus(String id) {
-    setState(() => _items.removeWhere((e) => e.id == id));
+    setState(() {
+      _items.removeWhere((e) => e.id == id);
+      _seenIds.remove(id);
+    });
     unawaited(_saveCacheSnapshot(forceItems: true));
   }
 
@@ -1025,7 +1068,7 @@ class FeedPageState extends ConsumerState<FeedPage>
           if (!mounted) return;
           _cancelRestore();
           _setToolbarVisible(true);
-          _items.clear();
+          _clearItems();
           _maxId = null;
           _group = null;
           _forcedGroup = null;
@@ -1122,43 +1165,47 @@ class FeedPageState extends ConsumerState<FeedPage>
     );
   }
 
-  /// 顶栏左侧头像 —— 单击滑出抽屉，长按快速切账号。
+  /// 顶栏左侧头像 —— 单击滑出抽屉，长按快速切账号（独立 Consumer 避免触发整页重建）。
   Widget _avatarButton() {
-    final account = ref.watch(sessionProvider).account;
-    final profile = ref.watch(meProfileProvider).valueOrNull;
-    final avatar = profile?.avatar.isNotEmpty == true
-        ? profile!.avatar
-        : (account?.avatar ?? '');
-    return InkWell(
-      onTap: openDrawer,
-      onLongPress: openDrawer,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 14, right: 6),
-        child: Center(
-          child: ClipOval(
-            child: SizedBox(
-              width: 30,
-              height: 30,
-              child: avatar.isEmpty
-                  ? ColoredBox(
-                      color: ShareColors.placeholder,
-                      child: Icon(Icons.person,
-                          size: 18, color: ShareColors.textSecondary),
-                    )
-                  : Image.network(
-                      avatar,
-                      cacheWidth: 96,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => ColoredBox(
-                        color: ShareColors.placeholder,
-                        child: Icon(Icons.person,
-                            size: 18, color: ShareColors.textSecondary),
-                      ),
-                    ),
+    return Consumer(
+      builder: (context, ref, _) {
+        final account = ref.watch(sessionProvider).account;
+        final profile = ref.watch(meProfileProvider).valueOrNull;
+        final avatar = profile?.avatar.isNotEmpty == true
+            ? profile!.avatar
+            : (account?.avatar ?? '');
+        return InkWell(
+          onTap: openDrawer,
+          onLongPress: openDrawer,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 14, right: 6),
+            child: Center(
+              child: ClipOval(
+                child: SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: avatar.isEmpty
+                      ? ColoredBox(
+                          color: ShareColors.placeholder,
+                          child: Icon(Icons.person,
+                              size: 18, color: ShareColors.textSecondary),
+                        )
+                      : Image.network(
+                          avatar,
+                          cacheWidth: 96,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => ColoredBox(
+                            color: ShareColors.placeholder,
+                            child: Icon(Icons.person,
+                                size: 18, color: ShareColors.textSecondary),
+                          ),
+                        ),
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1335,13 +1382,26 @@ class FeedPageState extends ConsumerState<FeedPage>
       );
     }
 
-    final cardStyle = ref.watch(settingsProvider).cardStyle;
+    final feedCfg = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          cardStyle: s.cardStyle,
+          scrollIdleLoadPhoto: s.scrollIdleLoadPhoto,
+          toolbarFixOnScroll: s.toolbarFixOnScroll,
+          fastScroll: s.fastScroll,
+        ),
+      ),
+    );
+    final cardStyle = feedCfg.cardStyle;
+    _cachedScrollIdleLoadPhoto = feedCfg.scrollIdleLoadPhoto;
+    _cachedToolbarFixOnScroll = feedCfg.toolbarFixOnScroll;
     // 底栏实际占 48 + 系统手势条高度，列表尾部留白必须按这个算，
     // 否则最后一条微博的尾部会被底栏盖住。
     final navPad = 48 + MediaQuery.paddingOf(context).bottom;
     final list = ListView.separated(
       controller: _controller,
       scrollCacheExtent: const ScrollCacheExtent.pixels(500),
+      addRepaintBoundaries: false,
       physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.only(top: 52, bottom: navPad + (cardStyle ? 28 : 20)),
       itemCount: _items.length + 1,
@@ -1377,13 +1437,12 @@ class FeedPageState extends ConsumerState<FeedPage>
     final scrollableChild = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification.depth != 0) return false;
-        final s = ref.read(settingsProvider);
         if (notification is ScrollStartNotification &&
             _isRestoringScroll &&
             notification.dragDetails != null) {
           _cancelRestore();
         }
-        if (s.scrollIdleLoadPhoto && notification.metrics.axis == Axis.vertical) {
+        if (_cachedScrollIdleLoadPhoto && notification.metrics.axis == Axis.vertical) {
           if (notification is ScrollUpdateNotification &&
               (notification.scrollDelta?.abs() ?? 0) > 4.0) {
             ScrollIdleController.instance.onScrollActive();
@@ -1397,7 +1456,7 @@ class FeedPageState extends ConsumerState<FeedPage>
             _items.isNotEmpty) {
           _scheduleAnchorSave();
         }
-        if (!s.toolbarFixOnScroll && notification.metrics.axis == Axis.vertical) {
+        if (!_cachedToolbarFixOnScroll && notification.metrics.axis == Axis.vertical) {
           if (notification is ScrollUpdateNotification) {
             if (notification.metrics.pixels <= 8 && !_toolbarVisible) {
               _setToolbarVisible(true);
@@ -1414,12 +1473,12 @@ class FeedPageState extends ConsumerState<FeedPage>
               }
             }
           }
-        } else if (s.toolbarFixOnScroll && !_toolbarVisible) {
+        } else if (_cachedToolbarFixOnScroll && !_toolbarVisible) {
           _setToolbarVisible(true);
         }
         return false;
       },
-      child: ref.watch(settingsProvider).fastScroll
+      child: feedCfg.fastScroll
           ? Scrollbar(
               controller: _controller,
               interactive: true,
@@ -1498,27 +1557,32 @@ class FeedPageState extends ConsumerState<FeedPage>
   }
 
   Widget _footer() {
-    if (_loadingMore) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 18),
-        child: Center(
-          child: SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 1.8),
-          ),
-        ),
-      );
-    }
-    if (!_hasMore && _items.isNotEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 18),
-        child: Center(
-          child: Text('没有更多了', style: TextStyle(fontSize: 12, color: ShareColors.textHint)),
-        ),
-      );
-    }
-    return const SizedBox(height: 24);
+    return ValueListenableBuilder<bool>(
+      valueListenable: _loadingMoreNotifier,
+      builder: (context, loadingMore, _) {
+        if (loadingMore) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 18),
+            child: Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 1.8),
+              ),
+            ),
+          );
+        }
+        if (!_hasMore && _items.isNotEmpty) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18),
+            child: Center(
+              child: Text('没有更多了', style: TextStyle(fontSize: 12, color: ShareColors.textHint)),
+            ),
+          );
+        }
+        return const SizedBox(height: 24);
+      },
+    );
   }
 }
 

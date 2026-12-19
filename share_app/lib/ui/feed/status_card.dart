@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/feedback.dart';
 import '../../core/models.dart';
-import '../../core/scroll_idle_controller.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/segment_actions.dart';
@@ -191,7 +190,48 @@ class _StatusCardState extends ConsumerState<StatusCard> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
+    final settings = ref.read(settingsProvider);
+    ref.watch(
+      settingsProvider.select(
+        (s) => (
+          hideStatusAvatar: s.hideStatusAvatar,
+          leftIndent: s.leftIndent,
+          cardStyle: s.cardStyle,
+          cardBackground: s.cardBackground,
+          cardDivider: s.cardDivider,
+          showSource: s.showSource,
+          showVerified: s.showVerified,
+          scrollIdleLoadPhoto: s.scrollIdleLoadPhoto,
+          nightShade: s.nightShade,
+          themeKey: s.themeKey,
+          fontSize: s.fontSize,
+          lineSpacing: s.lineSpacing,
+          imageQuality: s.imageQuality,
+          loadImageOnMobile: s.loadImageOnMobile,
+          httpDns: s.httpDns,
+          avatarRadius: s.avatarRadius,
+          nameWithRemark: s.nameWithRemark,
+          nameBold: s.nameBold,
+          nameAccent: s.nameAccent,
+          nameIcon: s.nameIcon,
+          statusTranslation: s.statusTranslation,
+          hotCommentPreview: s.hotCommentPreview,
+          showOptions: s.showOptions,
+          likeLongPress: s.likeLongPress,
+          showCollect: s.showCollect,
+          directRepost: s.directRepost,
+          autoPlayOption: s.autoPlayOption,
+          customTheme: s.customTheme,
+          followSystemDark: s.followSystemDark,
+          autoNight: s.autoNight,
+          nightFollowSystem: s.nightFollowSystem,
+          nightThemeKey: s.nightThemeKey,
+          accentColorFollowTheme: s.accentColorFollowTheme,
+          transparentWhiteFont: s.transparentWhiteFont,
+          nightManualLight: s.prefs['night_manual_light_trigger'],
+        ),
+      ),
+    );
     final hideAvatar = widget.hideAvatarOverride ?? settings.hideStatusAvatar;
     final screenWidth = MediaQuery.sizeOf(context).width;
     const left = 16.0;
@@ -313,9 +353,10 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     required bool hideAvatar,
   }) {
     final user = status.user;
+    final source = status.cleanSource;
     final meta = <String>[
-      formatWeiboTime(status.createdAt),
-      if (settings.showSource && status.cleanSource.isNotEmpty) '来自 ${status.cleanSource}',
+      formatWeiboTimeMs(status.createdAtMs, status.createdAt),
+      if (settings.showSource && source.isNotEmpty) '来自 $source',
       if (status.region.isNotEmpty) status.region,
     ].join('  ');
 
@@ -698,12 +739,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           AspectRatio(
             aspectRatio: 16 / 9,
             child: settings.scrollIdleLoadPhoto
-                ? ValueListenableBuilder<bool>(
-                    valueListenable: ScrollIdleController.instance.scrolling,
-                    builder: (context, scrolling, _) => scrolling
-                        ? ColoredBox(color: ShareColors.placeholder)
-                        : buildCover(),
-                  )
+                ? ScrollIdleDeferredImage(builder: buildCover)
                 : buildCover(),
           ),
           Container(
@@ -813,14 +849,17 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           expandAll: widget.fullText,
           maxWidth: maxWidth,
           onTap: imageTapHandler,
-          onLongPress: (i) => ShareActions.showPicLongPressMenu(
-            context,
-            target.pics,
-            i,
-            deduplicateName: settings.samePhotoName,
-            settings: settings,
-            onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
-          ),
+          onLongPress: (i) {
+            final latest = ref.read(settingsProvider);
+            ShareActions.showPicLongPressMenu(
+              context,
+              target.pics,
+              i,
+              deduplicateName: latest.samePhotoName,
+              settings: latest,
+              onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
+            );
+          },
         ),
         ...voteBlock,
       ];
@@ -835,14 +874,17 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           expandAll: widget.fullText,
           maxWidth: maxWidth,
           onTap: imageTapHandler,
-          onLongPress: (i) => ShareActions.showPicLongPressMenu(
-            context,
-            target.pics,
-            i,
-            deduplicateName: settings.samePhotoName,
-            settings: settings,
-            onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
-          ),
+          onLongPress: (i) {
+            final latest = ref.read(settingsProvider);
+            ShareActions.showPicLongPressMenu(
+              context,
+              target.pics,
+              i,
+              deduplicateName: latest.samePhotoName,
+              settings: latest,
+              onViewOriginal: imageTapHandler == null ? null : () => imageTapHandler(i),
+            );
+          },
         ),
       ],
       if (showVideo) ...[

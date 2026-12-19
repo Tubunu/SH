@@ -404,7 +404,7 @@ void main() {
 
     // Scroll upward (finger moves up -> content scrolls down) to hide the bottom navigation bar smoothly.
     final startTopY = tester.getTopLeft(find.byKey(const ValueKey('main_bottom_bar'))).dy;
-    final messageList = find.byType(ListView).last;
+    final messageList = find.byType(CustomScrollView).last;
     await tester.drag(messageList, const Offset(0, -180));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
@@ -4980,12 +4980,14 @@ void main() {
     expect(find.text('谁敢点开私信'), findsOneWidget);
     expect(find.textContaining('卧槽你这有点过了'), findsOneWidget);
     expect(
-      find.byWidgetPredicate(
-        (w) =>
-            w is Image &&
-            w.image is NetworkImage &&
-            (w.image as NetworkImage).url.contains('floor_parent_pid'),
-      ),
+      find.byWidgetPredicate((w) {
+        if (w is! Image) return false;
+        final provider = w.image is ResizeImage
+            ? (w.image as ResizeImage).imageProvider
+            : w.image;
+        return provider is NetworkImage &&
+            provider.url.contains('floor_parent_pid');
+      }),
       findsOneWidget,
     );
   });

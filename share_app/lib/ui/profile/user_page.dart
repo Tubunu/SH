@@ -272,33 +272,38 @@ class _UserPageState extends ConsumerState<UserPage> {
         child: ListView.builder(
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: 1 + _rows.length,
-          itemBuilder: (context, index) {
-            if (index == 0) return _header();
-            return _rows[index - 1];
-          },
+          itemCount: _listItemCount,
+          itemBuilder: _buildListItem,
         ),
       ),
     );
   }
 
-  List<Widget> get _rows {
-    final rows = <Widget>[];
-    rows.add(Container(height: 0.6, color: ShareColors.divider));
-    rows.add(_statusSectionHeader());
+  /// Pure O(1) index mapping (eliminates the old O(N^2) `_rows` getter rebuild per item).
+  int get _listItemCount {
+    // 0: _header, 1: divider, 2: _statusSectionHeader
+    if (_loadingStatuses || _statusError != null || _statuses.isEmpty) {
+      return 4;
+    }
+    return 3 + _statuses.length * 2 + 1;
+  }
+
+  Widget _buildListItem(BuildContext context, int index) {
+    if (index == 0) return _header();
+    if (index == 1) return Container(height: 0.6, color: ShareColors.divider);
+    if (index == 2) return _statusSectionHeader();
 
     if (_loadingStatuses) {
-      rows.add(const Padding(
+      return const Padding(
         padding: EdgeInsets.symmetric(vertical: 40),
         child: Center(
           child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
         ),
-      ));
-      return rows;
+      );
     }
 
     if (_statusError != null) {
-      rows.add(Padding(
+      return Padding(
         padding: const EdgeInsets.fromLTRB(28, 40, 28, 40),
         child: Column(
           children: [
@@ -313,8 +318,7 @@ class _UserPageState extends ConsumerState<UserPage> {
             TextButton(onPressed: _loadStatuses, child: const Text('重试')),
           ],
         ),
-      ));
-      return rows;
+      );
     }
 
     if (_statuses.isEmpty) {
@@ -324,46 +328,48 @@ class _UserPageState extends ConsumerState<UserPage> {
         3 => '暂无视频微博',
         _ => '还没有发过微博',
       };
-      rows.add(Padding(
+      return Padding(
         padding: const EdgeInsets.symmetric(vertical: 46),
         child: Center(
           child: Text(emptyMsg,
               style: TextStyle(fontSize: 13, color: ShareColors.textHint)),
         ),
-      ));
-      return rows;
+      );
     }
 
-    for (final status in _statuses) {
-      rows.add(StatusCard(
-        status: status,
-        onTap: () => _openDetail(status),
-        onComment: () => _openDetail(status),
-        onRepost: () => _openDetail(status),
-        onImageTap: (index) {
-          GalleryPage.open(context, pics: status.pics, initialIndex: index);
-        },
-        onVideoTap: () => ShareActions.openStatusVideo(context, status),
-      ));
-      rows.add(Container(height: 0.6, color: ShareColors.divider));
+    final rel = index - 3;
+    final footerRel = _statuses.length * 2;
+    if (rel >= footerRel) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        child: Center(
+          child: _loadingMore
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 1.6),
+                )
+              : Text(
+                  _hasMore ? '上拉加载更多' : '没有更多了',
+                  style: TextStyle(fontSize: 11.5, color: ShareColors.textHint),
+                ),
+        ),
+      );
     }
-
-    rows.add(Padding(
-      padding: const EdgeInsets.symmetric(vertical: 18),
-      child: Center(
-        child: _loadingMore
-            ? const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 1.6),
-              )
-            : Text(
-                _hasMore ? '上拉加载更多' : '没有更多了',
-                style: TextStyle(fontSize: 11.5, color: ShareColors.textHint),
-              ),
-      ),
-    ));
-    return rows;
+    if (rel.isOdd) {
+      return Container(height: 0.6, color: ShareColors.divider);
+    }
+    final status = _statuses[rel >> 1];
+    return StatusCard(
+      status: status,
+      onTap: () => _openDetail(status),
+      onComment: () => _openDetail(status),
+      onRepost: () => _openDetail(status),
+      onImageTap: (picIndex) {
+        GalleryPage.open(context, pics: status.pics, initialIndex: picIndex);
+      },
+      onVideoTap: () => ShareActions.openStatusVideo(context, status),
+    );
   }
 
   Widget _statusSectionHeader() {

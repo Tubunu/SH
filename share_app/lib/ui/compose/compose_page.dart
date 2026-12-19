@@ -142,8 +142,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     super.dispose();
   }
 
+  static final RegExp _mentionPrevRe = RegExp(r'[A-Za-z0-9_@]');
+  static final RegExp _mentionWsRe = RegExp(r'\s');
+
   void _onTextChanged() {
-    setState(() {});
     _detectMention();
   }
 
@@ -158,10 +160,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
     final at = text.lastIndexOf('@', caret - 1);
     if (at < 0 || caret - at > 24) return _clearMention();
-    if (at > 0 && RegExp(r'[A-Za-z0-9_@]').hasMatch(text[at - 1])) return _clearMention();
+    if (at > 0 && _mentionPrevRe.hasMatch(text[at - 1])) return _clearMention();
 
     final query = text.substring(at + 1, caret);
-    if (query.contains(RegExp(r'\s')) || query.contains('@')) return _clearMention();
+    if (query.contains(_mentionWsRe) || query.contains('@')) return _clearMention();
     if (query.isEmpty) return _clearMention();
 
     _mentionStart = at;
@@ -236,14 +238,18 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       );
       if (picked.isEmpty) return;
       final room = _maxImages - _images.length;
-      for (final file in picked.take(room)) {
-        final bytes = await file.readAsBytes();
-        _images.add(_PickedImage(
-          bytes: bytes,
-          name: file.name.isEmpty ? 'image.jpg' : file.name,
-          mime: _mimeOf(file.name),
-        ));
-      }
+      final selected = picked.take(room).toList(growable: false);
+      final readList = await Future.wait(
+        selected.map((file) async {
+          final bytes = await file.readAsBytes();
+          return _PickedImage(
+            bytes: bytes,
+            name: file.name.isEmpty ? 'image.jpg' : file.name,
+            mime: _mimeOf(file.name),
+          );
+        }),
+      );
+      _images.addAll(readList);
       if (picked.length > room) {
         _toast('最多只能选 $_maxImages 张，已忽略多余的 ${picked.length - room} 张');
       }
@@ -354,42 +360,65 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     });
 
     try {
-      // Upload any newly added local picture that does not have a pid yet.
-      final pids = <String>[];
-      final toUploadCount = _images.where((e) => e.pid == null && e.bytes != null).length;
-      var uploadedIdx = 0;
-      for (var i = 0; i < _images.length; i++) {
-        final image = _images[i];
-        if (image.pid == null && image.bytes != null) {
-          uploadedIdx++;
-          if (mounted) {
-            setState(() => _progress = '上传图片 $uploadedIdx/$toUploadCount');
-          }
-
-          var bytes = image.bytes!;
-          var name = image.name;
-          var mime = image.mime;
-          if (_options.watermark) {
-            if (mounted) {
-              setState(() => _progress = '合成水印 $uploadedIdx/$toUploadCount');
-            }
-            final marked = await applyWatermark(bytes, text: _watermarkText);
-            // 合成失败时 applyWatermark 原样返回同一个实例，此时按原始字节上传，
-            // 不能把 jpeg 标成 png，微博侧会拒收。
-            if (!identical(marked, bytes)) {
-              bytes = marked;
-              name = _asPngName(name);
-              mime = sniffImageMime(marked) ?? 'image/png';
-            }
-          }
-
-          image.pid = await WeiboApi.instance.uploadPicture(bytes, name, mime);
+      // Upload newly added local pictures with bounded 3-way concurrency, preserving slot order.
+      final toUploadIndices = <int>[
+        for (var i = 0; i < _images.length; i++)
+          if (_images[i].pid == null && _images[i].bytes != null) i,
+      ];
+      final toUploadCount = toUploadIndices.length;
+      var completedCount = 0;
+      const concurrency = 3;
+      if (toUploadCount > 0) {
+        if (mounted) {
+          setState(() => _progress = '上传图片 0/$toUploadCount');
         }
-        final pid = image.pid;
-        if (pid != null && pid.isNotEmpty) {
-          pids.add(pid);
+        var nextCursor = 0;
+        var aborted = false;
+        Future<void> worker() async {
+          while (!aborted) {
+            final localPos = nextCursor++;
+            if (localPos >= toUploadCount) return;
+            try {
+              final image = _images[toUploadIndices[localPos]];
+              var bytes = image.bytes!;
+              var name = image.name;
+              var mime = image.mime;
+              if (_options.watermark) {
+                final marked = await applyWatermark(bytes, text: _watermarkText);
+                // 合成失败时 applyWatermark 原样返回同一个实例，此时按原始字节上传，
+                // 不能把 jpeg 标成 png，微博侧会拒收。
+                if (!identical(marked, bytes)) {
+                  bytes = marked;
+                  name = _asPngName(name);
+                  mime = sniffImageMime(marked) ?? 'image/png';
+                }
+              }
+              if (aborted) return;
+              final pid = await WeiboApi.instance.uploadPicture(bytes, name, mime);
+              if (aborted) return;
+              image.pid = pid;
+              completedCount++;
+              if (mounted) {
+                setState(() => _progress = '上传图片 $completedCount/$toUploadCount');
+              }
+            } catch (_) {
+              aborted = true;
+              rethrow;
+            }
+          }
         }
+        await Future.wait(
+          List.generate(
+            toUploadCount < concurrency ? toUploadCount : concurrency,
+            (_) => worker(),
+          ),
+          eagerError: true,
+        );
       }
+      final pids = <String>[
+        for (final image in _images)
+          if (image.pid != null && image.pid!.isNotEmpty) image.pid!,
+      ];
 
       if (_isEditing) {
         if (mounted) setState(() => _progress = '保存中…');
@@ -488,8 +517,6 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     return text;
   }
 
-  bool get _canSend => _controller.text.trim().isNotEmpty || _images.isNotEmpty;
-
   _VisibilityOption get _currentVisibility => _visibilityOptions.firstWhere(
         (option) => option.value == _visible,
         orElse: () => _visibilityOptions.first,
@@ -497,8 +524,6 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
   @override
   Widget build(BuildContext context) {
-    final length = _controller.text.length;
-
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -529,20 +554,26 @@ class _ComposePageState extends ConsumerState<ComposePage> {
               ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-              child: FilledButton(
-                onPressed: (!_canSend || _sending) ? null : _send,
-                style: FilledButton.styleFrom(
-                  backgroundColor: ShareColors.accent,
-                  minimumSize: const Size(64, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                ),
-                child: _sending
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : Text(_isEditing ? '保存' : '发送', style: const TextStyle(fontSize: 14)),
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _controller,
+                builder: (context, value, _) {
+                  final canSend = value.text.trim().isNotEmpty || _images.isNotEmpty;
+                  return FilledButton(
+                    onPressed: (!canSend || _sending) ? null : _send,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: ShareColors.accent,
+                      minimumSize: const Size(64, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                    ),
+                    child: _sending
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : Text(_isEditing ? '保存' : '发送', style: const TextStyle(fontSize: 14)),
+                  );
+                },
               ),
             ),
           ],
@@ -605,9 +636,14 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                           children: [
                             _visibilityPill(),
                             const SizedBox(width: 8),
-                            Text('$length/2000',
+                            ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _controller,
+                              builder: (context, value, _) => Text(
+                                '${value.text.length}/2000',
                                 style: TextStyle(
-                                    fontSize: 12, color: ShareColors.textHint)),
+                                    fontSize: 12, color: ShareColors.textHint),
+                              ),
+                            ),
                           ],
                         ),
                       ),

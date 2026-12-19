@@ -114,7 +114,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
 
   late final PageController _controller;
   late int _index;
-  double _dragOffset = 0;
+  final ValueNotifier<double> _dragOffsetNotifier = ValueNotifier<double>(0);
   bool _isZoomed = false;
 
   @override
@@ -129,6 +129,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
 
   @override
   void dispose() {
+    _dragOffsetNotifier.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -167,67 +168,76 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
             _detectedLongIndexes.contains(_index));
     final canDragDismiss = allowDragBack && !_isZoomed && !isCurrentLong;
     final allowClickBack = settings.flag('click_photo_back');
-    final opacity = (1 - _dragOffset.abs() / 400).clamp(0.2, 1.0);
-
     return SwipeBackGuard(
       disabled: _isZoomed,
-      child: Scaffold(
-        backgroundColor: Colors.black.withValues(alpha: opacity),
-        body: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onVerticalDragUpdate: canDragDismiss
-              ? (details) {
-                  final next = _dragOffset + details.delta.dy;
-                  widget.dismissOffsetNotifier?.value = Offset(0, next);
-                  setState(() => _dragOffset = next);
-                }
-              : null,
-          onVerticalDragEnd: canDragDismiss
-              ? (_) {
-                  if (_dragOffset.abs() > 120) {
-                    widget.dismissOffsetNotifier?.value = Offset(0, _dragOffset);
-                    Navigator.of(context).maybePop();
-                  } else {
-                    widget.dismissOffsetNotifier?.value = Offset.zero;
-                    setState(() => _dragOffset = 0);
-                  }
-                }
-              : null,
-          child: Transform.translate(
-            offset: Offset(0, _dragOffset),
-            child: Stack(
-              children: [
-                PageView.builder(
-                  controller: _controller,
-                  physics: (_isZoomed || widget.pics.length <= 1)
-                      ? const NeverScrollableScrollPhysics()
-                      : null,
-                itemCount: widget.pics.length,
-                onPageChanged: (i) => setState(() {
-                  _index = i;
-                  _isZoomed = false;
-                  widget.activeIndexNotifier?.value = i;
-                }),
-                itemBuilder: (context, index) {
-                  final pic = widget.pics[index];
-                  final imgUrl = _urlForIndex(index);
-                  final isLong = pic.isLongImage ||
-                      _detectedLongIndexes.contains(index);
-                  final cachedSpec = PicGrid.cachedSpecFor(
-                    pic.url,
-                    settings: settings,
-                    isWifi: NetworkStatus.instance.isWifi,
-                    width: widget.pics.length == 1 ? 720 : 360,
-                    isGif: pic.isGif,
-                  );
-                  final fallbackUrl = (pic.large != null && pic.large != imgUrl)
-                      ? pic.large!
-                      : pic.url;
-                  return _ZoomableGalleryImage(
-                    imageUrl: imgUrl,
-                    thumbUrl: cachedSpec.url,
-                    thumbCacheWidth: cachedSpec.cacheWidth,
-                    fallbackUrl: fallbackUrl,
+      child: ValueListenableBuilder<double>(
+        valueListenable: _dragOffsetNotifier,
+        builder: (context, dragOffset, scaffoldContent) {
+          final opacity = (1 - dragOffset.abs() / 400).clamp(0.2, 1.0);
+          return Scaffold(
+            backgroundColor: Colors.black.withValues(alpha: opacity),
+            body: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragUpdate: canDragDismiss
+                  ? (details) {
+                      final next = _dragOffsetNotifier.value + details.delta.dy;
+                      widget.dismissOffsetNotifier?.value = Offset(0, next);
+                      _dragOffsetNotifier.value = next;
+                    }
+                  : null,
+              onVerticalDragEnd: canDragDismiss
+                  ? (_) {
+                      final offset = _dragOffsetNotifier.value;
+                      if (offset.abs() > 120) {
+                        widget.dismissOffsetNotifier?.value = Offset(0, offset);
+                        Navigator.of(context).maybePop();
+                      } else {
+                        widget.dismissOffsetNotifier?.value = Offset.zero;
+                        _dragOffsetNotifier.value = 0;
+                      }
+                    }
+                  : null,
+              child: Transform.translate(
+                offset: Offset(0, dragOffset),
+                child: scaffoldContent,
+              ),
+            ),
+          );
+        },
+        child: Stack(
+          children: [
+            PageView.builder(
+              controller: _controller,
+              physics: (_isZoomed || widget.pics.length <= 1)
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
+              itemCount: widget.pics.length,
+              onPageChanged: (i) => setState(() {
+                _index = i;
+                _isZoomed = false;
+                widget.activeIndexNotifier?.value = i;
+              }),
+              itemBuilder: (context, index) {
+                final pic = widget.pics[index];
+                final imgUrl = _urlForIndex(index);
+                final isLong = pic.isLongImage ||
+                    _detectedLongIndexes.contains(index);
+                final cachedSpec = PicGrid.cachedSpecFor(
+                  pic.url,
+                  settings: settings,
+                  isWifi: NetworkStatus.instance.isWifi,
+                  width: widget.pics.length == 1 ? 720 : 360,
+                  isGif: pic.isGif,
+                  isLongImage: pic.isLongImage,
+                );
+                final fallbackUrl = (pic.large != null && pic.large != imgUrl)
+                    ? pic.large!
+                    : pic.url;
+                return _ZoomableGalleryImage(
+                  imageUrl: imgUrl,
+                  thumbUrl: cachedSpec.url,
+                  thumbCacheWidth: cachedSpec.cacheWidth,
+                  fallbackUrl: fallbackUrl,
                     isLongImage: isLong,
                     liveVideoUrl: pic.isLivePhoto ? pic.videoUrl : null,
                     autoPlayLive: settings.shouldAutoPlayMedia(),
@@ -301,9 +311,7 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
                   ],
                 ),
               ),
-              ],
-            ),
-          ),
+          ],
         ),
       ),
     );
@@ -457,11 +465,10 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
         if (animation.status == AnimationStatus.completed) {
           return builtChild!;
         }
-        final t = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        ).value.clamp(0.0, 1.0);
+        final curvedT = animation.status == AnimationStatus.reverse
+            ? Curves.easeInCubic.transform(animation.value)
+            : Curves.easeOutCubic.transform(animation.value);
+        final t = curvedT.clamp(0.0, 1.0);
         final size = MediaQuery.sizeOf(context);
         final idx = pics.isEmpty
             ? 0
@@ -494,6 +501,7 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
           isWifi: NetworkStatus.instance.isWifi,
           width: pics.length == 1 ? 720 : 360,
           isGif: pic.isGif,
+          isLongImage: pic.isLongImage,
         );
 
         // During the zoom animation render ONLY the already-cached PicGrid
@@ -644,7 +652,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
           _transformController.value = anim.value;
         }
       });
-    if (widget.liveVideoUrl != null) {
+    if (widget.isActive && widget.liveVideoUrl != null) {
       _initLiveVideo(widget.liveVideoUrl!);
     }
   }
@@ -669,8 +677,9 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
             }
             widget.onLongImageDetected?.call();
           }
+          _disposeProbe();
         },
-        onError: (_, _) {},
+        onError: (_, _) => _disposeProbe(),
       );
       _probeStream = stream;
       _probeListener = listener;
@@ -698,13 +707,17 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     }
     if (widget.liveVideoUrl != oldWidget.liveVideoUrl) {
       _disposeVideo();
-      if (widget.liveVideoUrl != null) {
+      if (widget.isActive && widget.liveVideoUrl != null) {
         _initLiveVideo(widget.liveVideoUrl!);
       }
       return;
     }
     if (widget.isActive != oldWidget.isActive) {
-      _syncPlaybackForActiveState();
+      if (widget.isActive && _videoController == null && widget.liveVideoUrl != null) {
+        _initLiveVideo(widget.liveVideoUrl!);
+      } else {
+        _syncPlaybackForActiveState();
+      }
     }
   }
 

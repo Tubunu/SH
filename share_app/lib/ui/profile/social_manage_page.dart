@@ -100,8 +100,9 @@ class _EditProfilePageState extends State<EditProfilePage> {
                 CircleAvatar(
                   radius: 36,
                   backgroundColor: ShareColors.placeholder,
-                  backgroundImage:
-                      widget.user.avatar.isNotEmpty ? NetworkImage(widget.user.avatar) : null,
+                  backgroundImage: widget.user.avatar.isNotEmpty
+                      ? ResizeImage(NetworkImage(widget.user.avatar), width: 216)
+                      : null,
                 ),
                 TextButton(
                   onPressed: _saving ? null : _changeAvatar,
@@ -424,8 +425,9 @@ class _MyFriendPageState extends State<MyFriendPage> {
                           return ListTile(
                             leading: CircleAvatar(
                               backgroundColor: ShareColors.placeholder,
-                              backgroundImage:
-                                  u.avatar.isNotEmpty ? NetworkImage(u.avatar) : null,
+                              backgroundImage: u.avatar.isNotEmpty
+                                  ? ResizeImage(NetworkImage(u.avatar), width: 120)
+                                  : null,
                             ),
                             title: Text(u.displayName),
                             subtitle: Text(

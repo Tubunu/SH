@@ -32,7 +32,10 @@ Future<void> main() async {
   final supportDir = boot[1] as Directory;
   initialSettings = boot[2] as AppSettings;
 
-  await WeiboApi.instance.init(supportDir.path);
+  await Future.wait<void>([
+    WeiboApi.instance.init(supportDir.path),
+    FeedCacheStore.instance.init(supportDir.path),
+  ]);
   try {
     initialSessionAccount = await WeiboApi.instance.currentAccount();
   } catch (_) {}
@@ -71,14 +74,32 @@ class ShareApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsProvider);
-    final preset = settings.effectivePreset(MediaQuery.platformBrightnessOf(context));
+    final brightness = MediaQuery.platformBrightnessOf(context);
+    final themeSlice = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          themeKey: s.themeKey,
+          followSystemDark: s.followSystemDark,
+          flatStatusBar: s.flatStatusBar,
+          swipeBackMode: s.swipeBackMode,
+          nightShade: s.nightShade,
+          accentColorFollowTheme: s.accentColorFollowTheme,
+          toolBarColorTheme: s.toolBarColorTheme,
+          transparentWhiteFont: s.transparentWhiteFont,
+          appLocale: s.appLocale,
+          customTheme: s.customTheme,
+          effectivePreset: s.effectivePreset(brightness),
+        ),
+      ),
+    );
+    final settings = ref.read(settingsProvider);
+    final preset = themeSlice.effectivePreset;
     final theme = ShareTheme.build(preset, settings: settings);
 
     return MaterialApp(
       title: 'Share',
       debugShowCheckedModeBanner: false,
-      locale: settings.appLocale,
+      locale: themeSlice.appLocale,
       supportedLocales: const [
         Locale('zh', 'CN'),
         Locale('zh', 'TW'),
@@ -92,46 +113,110 @@ class ShareApp extends ConsumerWidget {
         if (!preset.isTransparent || child == null) {
           return child ?? const SizedBox.shrink();
         }
-        final custom = settings.customTheme;
-        final imgPath = custom.backgroundImagePath;
-        final hasFile = imgPath != null && File(imgPath).existsSync();
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            if (hasFile)
-              ImageFiltered(
-                imageFilter: ImageFilter.blur(
-                  sigmaX: custom.blurRadius,
-                  sigmaY: custom.blurRadius,
-                ),
-                child: Image.file(File(imgPath), fit: BoxFit.cover),
-              )
-            else
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      custom.primaryColor,
-                      Color.lerp(custom.primaryColor, custom.accentColor, 0.5)!,
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                ),
-              ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: (custom.lightFont ? Colors.black : Colors.white)
-                    .withValues(alpha: custom.maskAlpha.clamp(0.05, 0.85)),
-              ),
-            ),
-            child,
-          ],
+        return _TransparentThemeBackdrop(
+          custom: themeSlice.customTheme,
+          child: child,
         );
       },
       home: const DeepLinkListener(
         child: BootstrapGate(),
       ),
+    );
+  }
+}
+
+class _TransparentThemeBackdrop extends StatefulWidget {
+  const _TransparentThemeBackdrop({
+    required this.custom,
+    required this.child,
+  });
+
+  final CustomThemeConfig custom;
+  final Widget child;
+
+  @override
+  State<_TransparentThemeBackdrop> createState() =>
+      _TransparentThemeBackdropState();
+}
+
+class _TransparentThemeBackdropState extends State<_TransparentThemeBackdrop> {
+  String? _checkedPath;
+  bool _fileExists = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkFile(widget.custom.backgroundImagePath);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TransparentThemeBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.custom.backgroundImagePath !=
+        widget.custom.backgroundImagePath) {
+      _fileExists = false;
+      _checkFile(widget.custom.backgroundImagePath);
+    }
+  }
+
+  Widget _gradientBackdrop(CustomThemeConfig custom) => DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              custom.primaryColor,
+              Color.lerp(custom.primaryColor, custom.accentColor, 0.5)!,
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+      );
+
+  void _checkFile(String? path) {
+    _checkedPath = path;
+    if (path == null || path.isEmpty) {
+      if (_fileExists) {
+        setState(() => _fileExists = false);
+      }
+      return;
+    }
+    File(path).exists().then((exists) {
+      if (!mounted || _checkedPath != path || exists == _fileExists) return;
+      setState(() => _fileExists = exists);
+    }).catchError((_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final custom = widget.custom;
+    final imgPath = custom.backgroundImagePath;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        RepaintBoundary(
+          child: (_fileExists && imgPath != null && imgPath.isNotEmpty)
+              ? ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: custom.blurRadius,
+                    sigmaY: custom.blurRadius,
+                  ),
+                  child: Image.file(
+                    File(imgPath),
+                    fit: BoxFit.cover,
+                    cacheWidth: 720,
+                    errorBuilder: (_, _, _) => _gradientBackdrop(custom),
+                  ),
+                )
+              : _gradientBackdrop(custom),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: (custom.lightFont ? Colors.black : Colors.white)
+                .withValues(alpha: custom.maskAlpha.clamp(0.05, 0.85)),
+          ),
+        ),
+        widget.child,
+      ],
     );
   }
 }

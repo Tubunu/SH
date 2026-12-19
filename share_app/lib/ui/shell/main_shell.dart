@@ -472,10 +472,12 @@ class _MainShellState extends ConsumerState<MainShell>
               },
               child: NotificationListener<ScrollNotification>(
                 onNotification: (notification) {
-                  if (_drawerOpen || !ref.read(settingsProvider).navHideOnScroll) {
+                  if (_drawerOpen || notification.metrics.axis != Axis.vertical) {
                     return false;
                   }
-                  if (notification.metrics.axis != Axis.vertical) return false;
+                  if (!ref.read(settingsProvider).navHideOnScroll) {
+                    return false;
+                  }
                   if (notification is ScrollUpdateNotification) {
                     if (notification.metrics.outOfRange &&
                         notification.metrics.pixels <=

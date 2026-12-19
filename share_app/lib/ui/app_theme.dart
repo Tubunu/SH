@@ -32,11 +32,13 @@ class ShareColors {
   static bool isDark = false;
   static bool isTransparent = false;
   static bool nightShade = false;
+  static int _applyEpoch = 0;
 
   static void apply(
     ShareThemePreset preset, {
     AppSettings? settings,
   }) {
+    _applyEpoch++;
     final accentFollowsTheme = settings?.accentColorFollowTheme ?? false;
     final toolbarFollowsTheme = settings?.toolBarColorTheme ?? false;
     final custom = settings?.customTheme ?? const CustomThemeConfig();
@@ -119,12 +121,57 @@ class ShareColors {
       : null;
 }
 
+class _SelectedColorProperty implements WidgetStateProperty<Color?> {
+  const _SelectedColorProperty(this.selectedColor);
+
+  final Color selectedColor;
+
+  @override
+  Color? resolve(Set<WidgetState> states) =>
+      states.contains(WidgetState.selected) ? selectedColor : null;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _SelectedColorProperty && other.selectedColor == selectedColor;
+
+  @override
+  int get hashCode => selectedColor.hashCode;
+}
+
 class ShareTheme {
+  static Object? _lastCacheKey;
+  static int _lastAppliedEpoch = -1;
+  static ThemeData? _lastThemeData;
+
   static ThemeData build(
     ShareThemePreset preset, {
     AppSettings? settings,
   }) {
+    final custom = settings?.customTheme;
+    final cacheKey = (
+      preset.key,
+      preset.dark,
+      preset.isTransparent,
+      settings?.flatStatusBar ?? true,
+      settings?.swipeBackMode ?? 3,
+      settings?.nightShade ?? false,
+      settings?.accentColorFollowTheme ?? false,
+      settings?.toolBarColorTheme ?? false,
+      settings?.transparentWhiteFont ?? (custom?.lightFont ?? false),
+      custom?.primaryColor.toARGB32() ?? 0,
+      custom?.accentColor.toARGB32() ?? 0,
+      custom?.lightFont ?? false,
+      custom?.maskAlpha ?? 0.0,
+    );
+    if (_lastThemeData != null &&
+        _lastCacheKey == cacheKey &&
+        _lastAppliedEpoch == ShareColors._applyEpoch) {
+      return _lastThemeData!;
+    }
+
     ShareColors.apply(preset, settings: settings);
+    _lastAppliedEpoch = ShareColors._applyEpoch;
     final isDark = preset.dark;
     final toolbarIsDark = ShareColors.toolbarBg.computeLuminance() < 0.45;
 
@@ -153,7 +200,7 @@ class ShareTheme {
       ),
     );
 
-    return base.copyWith(
+    final built = base.copyWith(
       appBarTheme: AppBarTheme(
         backgroundColor: ShareColors.toolbarBg,
         foregroundColor: ShareColors.toolbarFg,
@@ -194,17 +241,14 @@ class ShareTheme {
       ),
       iconTheme: IconThemeData(color: ShareColors.textPrimary, size: 22),
       switchTheme: SwitchThemeData(
-        thumbColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return ShareColors.accent;
-          return null;
-        }),
-        trackColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return ShareColors.accent.withValues(alpha: 0.45);
-          }
-          return null;
-        }),
+        thumbColor: _SelectedColorProperty(ShareColors.accent),
+        trackColor: _SelectedColorProperty(
+          ShareColors.accent.withValues(alpha: 0.45),
+        ),
       ),
     );
+    _lastCacheKey = cacheKey;
+    _lastThemeData = built;
+    return built;
   }
 }

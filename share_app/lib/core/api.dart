@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import '../src/rust/api/web_api.dart' as rust;
 import 'dm.dart';
@@ -553,11 +554,39 @@ class WeiboApi {
     return nonAds.isNotEmpty ? nonAds : all;
   }
 
+  static bool _isAsciiDigits(String s) {
+    if (s.isEmpty) return false;
+    for (var i = 0; i < s.length; i++) {
+      final c = s.codeUnitAt(i);
+      if (c < 0x30 || c > 0x39) return false;
+    }
+    return true;
+  }
+
+  static String _stripLeadingZeros(String s) {
+    var i = 0;
+    while (i < s.length - 1 && s.codeUnitAt(i) == 0x30) {
+      i++;
+    }
+    return i == 0 ? s : s.substring(i);
+  }
+
   static void sortStatusesChronologically(List<Status> items) {
     items.sort((a, b) {
-      final aId = BigInt.tryParse(a.id.trim()) ?? BigInt.zero;
-      final bId = BigInt.tryParse(b.id.trim()) ?? BigInt.zero;
-      return bId.compareTo(aId);
+      final aTrim = a.id.trim();
+      final bTrim = b.id.trim();
+      final aDigits = _isAsciiDigits(aTrim);
+      final bDigits = _isAsciiDigits(bTrim);
+      if (aDigits && bDigits) {
+        final aNorm = _stripLeadingZeros(aTrim);
+        final bNorm = _stripLeadingZeros(bTrim);
+        if (bNorm.length != aNorm.length) {
+          return bNorm.length.compareTo(aNorm.length);
+        }
+        return bNorm.compareTo(aNorm);
+      }
+      if (aDigits != bDigits) return bDigits ? 1 : -1;
+      return bTrim.compareTo(aTrim);
     });
   }
 
@@ -640,34 +669,40 @@ class WeiboApi {
   }
 
   /// Ensures long statuses (and their quoted retweeted status if long) carry full untruncated text.
+  /// Fetches both in parallel when both require expansion.
   Future<Status> expandStatusLongText(Status status) async {
+    final needSelf = status.id.isNotEmpty && _needsLongTextExpand(status);
+    final rt = status.retweeted;
+    final needRt = rt != null && rt.id.isNotEmpty && _needsLongTextExpand(rt);
+    if (!needSelf && !needRt) return status;
+
+    final futures = await Future.wait<String?>([
+      needSelf
+          ? longText(status.id).catchError((_) => '')
+          : Future<String?>.value(null),
+      needRt
+          ? longText(rt.id).catchError((_) => '')
+          : Future<String?>.value(null),
+    ]);
+
     var result = status;
-    if (result.id.isNotEmpty && _needsLongTextExpand(result)) {
-      try {
-        final full = await longText(result.id);
-        if (full.isNotEmpty && full.length >= result.textRaw.length) {
-          result = result.copyWith(
-            textHtml: full,
-            textRaw: RichTextParser.toPlain(full),
-            isLongText: false,
-          );
-        }
-      } catch (_) {}
+    final selfFull = futures[0];
+    if (selfFull != null && selfFull.isNotEmpty && selfFull.length >= result.textRaw.length) {
+      result = result.copyWith(
+        textHtml: selfFull,
+        textRaw: RichTextParser.toPlain(selfFull),
+        isLongText: false,
+      );
     }
-    final rt = result.retweeted;
-    if (rt != null && rt.id.isNotEmpty && _needsLongTextExpand(rt)) {
-      try {
-        final rtFull = await longText(rt.id);
-        if (rtFull.isNotEmpty && rtFull.length >= rt.textRaw.length) {
-          result = result.copyWith(
-            retweeted: rt.copyWith(
-              textHtml: rtFull,
-              textRaw: RichTextParser.toPlain(rtFull),
-              isLongText: false,
-            ),
-          );
-        }
-      } catch (_) {}
+    final rtFull = futures[1];
+    if (rt != null && rtFull != null && rtFull.isNotEmpty && rtFull.length >= rt.textRaw.length) {
+      result = result.copyWith(
+        retweeted: rt.copyWith(
+          textHtml: rtFull,
+          textRaw: RichTextParser.toPlain(rtFull),
+          isLongText: false,
+        ),
+      );
     }
     return result;
   }
@@ -1343,14 +1378,17 @@ class WeiboApi {
     }
   }
 
-  /// 表情配置（约 750KB，进程内只取一次，同时写入 EmoticonRegistry 与本地 KV 缓存）。
+  /// 表情配置（约 750KB，进程内只取一次，后台 isolate 解析，同时写入 EmoticonRegistry 与本地 KV 缓存）。
   Future<EmoticonSet> emotions({bool refresh = false}) async {
     final cached = _emoticonCache;
     if (cached != null && !refresh) {
       EmoticonRegistry.instance.registerSet(cached);
       return cached;
     }
-    final set = EmoticonSet.parse(await rust.emotions());
+    final raw = await rust.emotions();
+    final set = raw.length >= 16384
+        ? await Isolate.run(() => EmoticonSet.parse(raw))
+        : EmoticonSet.parse(raw);
     if (!set.isEmpty) {
       _emoticonCache = set;
       EmoticonRegistry.instance.registerSet(set);
@@ -1372,14 +1410,18 @@ class WeiboApi {
 
   Future<bool> _hasActiveMobileGsid() async {
     if (!_useDual) return false;
+    final cached = ShareCore.instance.cachedHasActiveMobileGsid;
+    if (cached != null) return cached;
     try {
       final list = await ShareCore.instance.accounts();
       final activeUid = ShareCore.instance.lastInit?.activeUid ?? '';
-      return list.any(
+      final has = list.any(
         (a) =>
             a.hasGsid &&
             (a.isActive || (activeUid.isNotEmpty && a.uid == activeUid)),
       );
+      ShareCore.instance.setCachedHasActiveMobileGsid(has);
+      return has;
     } catch (_) {
       return false;
     }

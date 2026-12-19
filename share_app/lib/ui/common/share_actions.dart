@@ -182,23 +182,30 @@ class ShareActions {
     );
   }
 
-  static Future<Uint8List?> _download(String url) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20)
-      ..userAgent = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
-          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+  static Future<Uint8List?> _download(String url, {HttpClient? client}) async {
+    final ownsClient = client == null;
+    final http = client ??
+        (HttpClient()
+          ..connectionTimeout = const Duration(seconds: 20)
+          ..userAgent = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36');
     try {
-      final request = await client.getUrl(Uri.parse(url));
+      final request = await http.getUrl(Uri.parse(url));
       request.headers.set('Referer', 'https://weibo.com/');
       final response = await request.close();
-      if (response.statusCode != 200) return null;
+      if (response.statusCode != 200) {
+        await response.drain<void>();
+        return null;
+      }
       final builder = BytesBuilder(copy: false);
       await response.forEach(builder.add);
       return builder.takeBytes();
     } catch (_) {
       return null;
     } finally {
-      client.close(force: true);
+      if (ownsClient) {
+        http.close(force: true);
+      }
     }
   }
 
@@ -298,8 +305,8 @@ class ShareActions {
     }
   }
 
-  /// Saves every picture of a status, either forcing `/original/` or saving at
-  /// configured clarity.
+  /// Saves every picture of a status using a pooled [HttpClient], a single
+  /// permission check, bounded 3-way concurrency, and one summary SnackBar.
   static Future<void> saveImages(
     BuildContext context,
     List<String> urls, {
@@ -307,24 +314,77 @@ class ShareActions {
     bool deduplicateName = false,
   }) async {
     if (urls.isEmpty) return;
+    final granted = await Gal.hasAccess() || await Gal.requestAccess();
+    if (!granted) {
+      if (context.mounted) _toast(context, '没有相册权限，无法保存图片');
+      return;
+    }
+    if (!context.mounted) return;
     _toast(
       context,
       original
           ? '正在保存 ${urls.length} 张原图…'
           : '正在保存 ${urls.length} 张图片…',
     );
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..userAgent = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+    final downloaded = List<Uint8List?>.filled(urls.length, null);
+    final names = List<String>.filled(urls.length, '');
     var saved = 0;
-    for (var i = 0; i < urls.length; i++) {
-      final url = original ? originalUrl(urls[i]) : urls[i];
-      final name = deduplicateName
-          ? deterministicImageName(url)
-          : 'share_${DateTime.now().millisecondsSinceEpoch}_$i';
-      final ok = await _saveResolved(context, url, name: name);
-      if (!ok) break;
-      saved++;
+    var downloadFailed = 0;
+    var saveFailed = 0;
+    var nextIdx = 0;
+    const concurrency = 3;
+    try {
+      Future<void> worker() async {
+        while (true) {
+          final i = nextIdx++;
+          if (i >= urls.length) return;
+          final url = original ? originalUrl(urls[i]) : urls[i];
+          names[i] = deduplicateName
+              ? deterministicImageName(url)
+              : 'share_${DateTime.now().millisecondsSinceEpoch}_$i';
+          final bytes = await _download(url, client: client);
+          if (bytes == null) {
+            downloadFailed++;
+          } else {
+            downloaded[i] = bytes;
+          }
+        }
+      }
+      await Future.wait(
+        List.generate(
+          urls.length < concurrency ? urls.length : concurrency,
+          (_) => worker(),
+        ),
+      );
+    } finally {
+      client.close(force: true);
     }
-    if (context.mounted && saved == urls.length) {
-      _toast(context, urls.length == 1 ? '已保存到相册' : '已保存 ${urls.length} 张图片');
+    // Save to gallery sequentially in original order to prevent album-creation
+    // races and out-of-order timestamps in the system photo library.
+    for (var i = 0; i < urls.length; i++) {
+      final bytes = downloaded[i];
+      if (bytes == null) continue;
+      try {
+        await Gal.putImageBytes(bytes, album: 'Share', name: names[i]);
+        saved++;
+      } catch (_) {
+        saveFailed++;
+      }
+    }
+    final failed = downloadFailed + saveFailed;
+    if (!context.mounted) return;
+    if (failed == 0) {
+      _toast(context, urls.length == 1 ? '已保存到相册' : '已保存 $saved 张图片');
+    } else if (saved > 0) {
+      _toast(context, '已保存 $saved 张，$failed 张失败');
+    } else if (downloadFailed == 0 && saveFailed > 0) {
+      _toast(context, '保存失败，请检查相册权限或存储空间');
+    } else {
+      _toast(context, '图片下载失败，请稍后再试');
     }
   }
 

@@ -1,10 +1,33 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 
 import 'models.dart';
 import 'share_core.dart';
+
+class _IndexedFollowee {
+  final User user;
+  final String nameLower;
+  final String remarkLower;
+  final String verifiedLower;
+  final String descLower;
+  final List<int> nameLowerRunes;
+  final List<int> remarkLowerRunes;
+
+  _IndexedFollowee(User raw)
+      : user = raw,
+        nameLower = raw.name.toLowerCase(),
+        remarkLower = (raw.remark ?? '').trim().toLowerCase(),
+        verifiedLower = raw.verifiedReason.toLowerCase(),
+        descLower = raw.description.toLowerCase(),
+        nameLowerRunes = raw.name.toLowerCase().runes.toList(growable: false),
+        remarkLowerRunes =
+            (raw.remark ?? '').trim().toLowerCase().runes.toList(growable: false);
+}
+
+final RegExp _followingWsRe = RegExp(r'\s+');
 
 typedef FollowingKvGetter = Future<String?> Function(String key);
 typedef FollowingKvSetter = Future<void> Function(String key, String value);
@@ -34,7 +57,10 @@ class FollowingDirectory {
   /// KV cache loaded, timeline user harvested, or follow state toggled).
   final ValueNotifier<int> version = ValueNotifier<int>(0);
 
-  final Map<String, List<User>> _cacheByUid = <String, List<User>>{};
+  final Map<String, Map<String, User>> _cacheMapByUid =
+      <String, Map<String, User>>{};
+  final Map<String, List<_IndexedFollowee>> _searchIndexByUid =
+      <String, List<_IndexedFollowee>>{};
   final Map<String, DateTime> _syncedAtByUid = <String, DateTime>{};
   final Set<String> _loadedKvUids = <String>{};
   final Map<String, Future<void>> _inFlight = <String, Future<void>>{};
@@ -58,7 +84,8 @@ class FollowingDirectory {
       t.cancel();
     }
     _saveTimers.clear();
-    _cacheByUid.clear();
+    _cacheMapByUid.clear();
+    _searchIndexByUid.clear();
     _syncedAtByUid.clear();
     _loadedKvUids.clear();
     _inFlight.clear();
@@ -133,6 +160,37 @@ class FollowingDirectory {
   /// match, falls back to ordered character subsequence matching (e.g. `天萝`
   /// matching `天天座萝世`), returning `const []` when not all query
   /// characters appear in order.
+  static List<(int start, int end)> _subsequenceRangesLower(
+    List<int> textLowerRunes,
+    List<int> qLowerRunes,
+  ) {
+    if (textLowerRunes.isEmpty || qLowerRunes.isEmpty) return const [];
+    final ranges = <(int, int)>[];
+    var qIndex = 0;
+    var target = qLowerRunes[0];
+    var unitOffset = 0;
+
+    for (var i = 0; i < textLowerRunes.length; i++) {
+      final rune = textLowerRunes[i];
+      final unitLen = rune > 0xFFFF ? 2 : 1;
+      if (rune == target) {
+        if (ranges.isNotEmpty && ranges.last.$2 == unitOffset) {
+          final prev = ranges.removeLast();
+          ranges.add((prev.$1, unitOffset + unitLen));
+        } else {
+          ranges.add((unitOffset, unitOffset + unitLen));
+        }
+        qIndex++;
+        if (qIndex >= qLowerRunes.length) {
+          return ranges;
+        }
+        target = qLowerRunes[qIndex];
+      }
+      unitOffset += unitLen;
+    }
+    return const [];
+  }
+
   static List<(int start, int end)> highlightRanges(
     String text,
     String query,
@@ -154,83 +212,83 @@ class FollowingDirectory {
       if (contiguous.isNotEmpty) return contiguous;
     }
 
-    final compactQuery = trimmed.replaceAll(RegExp(r'\s+'), '');
+    final compactQuery = lowerQuery.replaceAll(_followingWsRe, '');
     if (compactQuery.isEmpty) return const [];
-    final qRunes = compactQuery.runes.toList(growable: false);
-    if (qRunes.isEmpty) return const [];
-
+    final qLowerRunes = compactQuery.runes.toList(growable: false);
+    if (lowerText.length == text.length) {
+      return _subsequenceRangesLower(
+        lowerText.runes.toList(growable: false),
+        qLowerRunes,
+      );
+    }
+    // Slow path for characters whose lowercase expansion changes UTF-16 length
+    // (e.g. Turkish 'İ' -> 'i\u0307'): track offsets in original `text` UTF-16 units.
     final ranges = <(int, int)>[];
     var qIndex = 0;
-    var targetLower = String.fromCharCode(qRunes[0]).toLowerCase();
     var unitOffset = 0;
-
-    for (final rune in text.runes) {
-      final unitLen = rune > 0xFFFF ? 2 : 1;
-      final chLower = String.fromCharCode(rune).toLowerCase();
-      if (chLower == targetLower) {
+    for (final origRune in text.runes) {
+      final origUnitLen = origRune > 0xFFFF ? 2 : 1;
+      final lowered = String.fromCharCode(origRune).toLowerCase();
+      var matched = false;
+      for (final lr in lowered.runes) {
+        if (qIndex < qLowerRunes.length && lr == qLowerRunes[qIndex]) {
+          matched = true;
+          qIndex++;
+        }
+      }
+      if (matched) {
         if (ranges.isNotEmpty && ranges.last.$2 == unitOffset) {
           final prev = ranges.removeLast();
-          ranges.add((prev.$1, unitOffset + unitLen));
+          ranges.add((prev.$1, unitOffset + origUnitLen));
         } else {
-          ranges.add((unitOffset, unitOffset + unitLen));
+          ranges.add((unitOffset, unitOffset + origUnitLen));
         }
-        qIndex++;
-        if (qIndex >= qRunes.length) {
+        if (qIndex >= qLowerRunes.length) {
           return ranges;
         }
-        targetLower = String.fromCharCode(qRunes[qIndex]).toLowerCase();
       }
-      unitOffset += unitLen;
+      unitOffset += origUnitLen;
     }
     return const [];
   }
 
-  /// Fuzzy-matches [users] against [query] across multiple relevance tiers:
-  /// 0: exact name/remark, 1: prefix, 2: contiguous substring,
-  /// 3: ordered character subsequence (tighter span preferred),
-  /// 4: bio/verifiedReason substring (only when `query.runes.length >= 2`).
-  static List<User> fuzzyMatch(
-    Iterable<User> users,
+  static List<User> _fuzzyMatchIndexed(
+    List<_IndexedFollowee> entries,
     String query, {
     int limit = 6,
   }) {
     final trimmed = query.trim();
-    if (trimmed.isEmpty || limit <= 0) return const [];
+    if (trimmed.isEmpty || limit <= 0 || entries.isEmpty) return const [];
     final qLower = trimmed.toLowerCase();
-    final compactQ = qLower.replaceAll(RegExp(r'\s+'), '');
+    final compactQ = qLower.replaceAll(_followingWsRe, '');
+    final qRunes = compactQ.isEmpty
+        ? const <int>[]
+        : compactQ.runes.toList(growable: false);
     final allowBioMatch = trimmed.runes.length >= 2;
 
-    final seen = <String>{};
     final scored = <({User user, int tier, int span})>[];
 
-    for (final raw in users) {
-      if (raw.id.isEmpty && raw.name.isEmpty) continue;
-      final key = _userKey(raw);
-      if (!seen.add(key)) continue;
-
-      final u = _asFollowing(raw);
-      final nameLower = u.name.toLowerCase();
-      final remarkLower = (u.remark ?? '').trim().toLowerCase();
-
+    for (var i = 0; i < entries.length; i++) {
+      final e = entries[i];
       int? tier;
       var span = 1 << 20;
 
-      if (nameLower == qLower ||
-          (remarkLower.isNotEmpty && remarkLower == qLower)) {
+      if (e.nameLower == qLower ||
+          (e.remarkLower.isNotEmpty && e.remarkLower == qLower)) {
         tier = 0;
         span = qLower.length;
-      } else if (nameLower.startsWith(qLower) ||
-          (remarkLower.isNotEmpty && remarkLower.startsWith(qLower))) {
+      } else if (e.nameLower.startsWith(qLower) ||
+          (e.remarkLower.isNotEmpty && e.remarkLower.startsWith(qLower))) {
         tier = 1;
         span = qLower.length;
-      } else if (nameLower.contains(qLower) ||
-          (remarkLower.isNotEmpty && remarkLower.contains(qLower))) {
+      } else if (e.nameLower.contains(qLower) ||
+          (e.remarkLower.isNotEmpty && e.remarkLower.contains(qLower))) {
         tier = 2;
         span = qLower.length;
-      } else if (compactQ.isNotEmpty) {
-        final nameRanges = highlightRanges(u.name, compactQ);
-        final remarkRanges = (u.remark ?? '').trim().isNotEmpty
-            ? highlightRanges(u.remark!, compactQ)
+      } else if (qRunes.isNotEmpty) {
+        final nameRanges = _subsequenceRangesLower(e.nameLowerRunes, qRunes);
+        final remarkRanges = e.remarkLowerRunes.isNotEmpty
+            ? _subsequenceRangesLower(e.remarkLowerRunes, qRunes)
             : const <(int, int)>[];
         if (nameRanges.isNotEmpty || remarkRanges.isNotEmpty) {
           tier = 3;
@@ -245,16 +303,14 @@ class FollowingDirectory {
       }
 
       if (tier == null && allowBioMatch) {
-        final reasonLower = u.verifiedReason.toLowerCase();
-        final descLower = u.description.toLowerCase();
-        if (reasonLower.contains(qLower) || descLower.contains(qLower)) {
+        if (e.verifiedLower.contains(qLower) || e.descLower.contains(qLower)) {
           tier = 4;
           span = qLower.length;
         }
       }
 
       if (tier != null) {
-        scored.add((user: u, tier: tier, span: span));
+        scored.add((user: e.user, tier: tier, span: span));
       }
     }
 
@@ -272,6 +328,27 @@ class FollowingDirectory {
       return scored.map((e) => e.user).toList(growable: false);
     }
     return scored.take(limit).map((e) => e.user).toList(growable: false);
+  }
+
+  /// Fuzzy-matches [users] against [query] across multiple relevance tiers:
+  /// 0: exact name/remark, 1: prefix, 2: contiguous substring,
+  /// 3: ordered character subsequence (tighter span preferred),
+  /// 4: bio/verifiedReason substring (only when `query.runes.length >= 2`).
+  static List<User> fuzzyMatch(
+    Iterable<User> users,
+    String query, {
+    int limit = 6,
+  }) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || limit <= 0) return const [];
+    final seen = <String>{};
+    final indexed = <_IndexedFollowee>[];
+    for (final raw in users) {
+      if (raw.id.isEmpty && raw.name.isEmpty) continue;
+      if (!seen.add(_userKey(raw))) continue;
+      indexed.add(_IndexedFollowee(_asFollowing(raw)));
+    }
+    return _fuzzyMatchIndexed(indexed, trimmed, limit: limit);
   }
 
   /// Parses `users` arrays returned by mobile `/2/friendships/friends` or
@@ -341,18 +418,48 @@ class FollowingDirectory {
     );
   }
 
-  Future<void> _replaceSqlFollowers(String uid, List<User> users) async {
-    final encoded = jsonEncode(
-      users.map((u) => u.toJson()).toList(growable: false),
-    );
+  void _rebuildIndex(String uid) {
+    final map = _cacheMapByUid[uid];
+    if (map == null || map.isEmpty) {
+      _searchIndexByUid.remove(uid);
+      return;
+    }
+    _searchIndexByUid[uid] =
+        map.values.map(_IndexedFollowee.new).toList(growable: false);
+  }
+
+  Future<void> _replaceSqlFollowersEncoded(String uid, String encodedUsersJson) async {
     if (_replaceSqlOverride != null) {
-      await _replaceSqlOverride!(uid, encoded);
+      await _replaceSqlOverride!(uid, encodedUsersJson);
       return;
     }
     if (!ShareCore.instance.isInitialized) return;
     try {
-      await ShareCore.instance.followersReplaceBatch(uid, encoded);
+      await ShareCore.instance.followersReplaceBatch(uid, encodedUsersJson);
     } catch (_) {}
+  }
+
+  static ({int syncedAtMs, List<User> users})? _decodeCachePayload(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final syncedAtMs = jsonInt(decoded['syncedAt']);
+      final rawUsers = decoded['users'];
+      if (rawUsers is! List) return null;
+
+      final loaded = <User>[];
+      final seen = <String>{};
+      for (final item in rawUsers) {
+        if (item is! Map) continue;
+        final u = _asFollowing(User.fromJson(Map<String, dynamic>.from(item)));
+        if ((u.id.isNotEmpty || u.name.isNotEmpty) && seen.add(_userKey(u))) {
+          loaded.add(u);
+        }
+      }
+      return (syncedAtMs: syncedAtMs, users: loaded);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Loads cached followed bloggers for [uid] from SQLite KV into memory once.
@@ -365,40 +472,27 @@ class FollowingDirectory {
     try {
       final raw = await _readKv(_kvKey(cleanUid));
       if (raw == null || raw.trim().isEmpty) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      final syncedAtMs = jsonInt(decoded['syncedAt']);
-      final rawUsers = decoded['users'];
-      if (rawUsers is! List) return;
+      final parsed = raw.length >= 16384
+          ? await Isolate.run(() => _decodeCachePayload(raw))
+          : _decodeCachePayload(raw);
+      if (parsed == null || parsed.users.isEmpty) return;
 
-      final loaded = <User>[];
-      final seen = <String>{};
-      for (final item in rawUsers) {
-        if (item is! Map) continue;
-        final u = _asFollowing(User.fromJson(Map<String, dynamic>.from(item)));
-        if ((u.id.isNotEmpty || u.name.isNotEmpty) && seen.add(_userKey(u))) {
-          loaded.add(u);
-        }
-      }
-      if (loaded.isEmpty) return;
-
-      final existing = _cacheByUid[cleanUid];
+      final existing = _cacheMapByUid[cleanUid];
       if (existing == null || existing.isEmpty) {
-        _cacheByUid[cleanUid] = loaded;
-      } else {
-        final mergedByKey = <String, User>{
-          for (final u in loaded) _userKey(u): u,
+        _cacheMapByUid[cleanUid] = <String, User>{
+          for (final u in parsed.users) _userKey(u): u,
         };
-        for (final u in existing) {
+      } else {
+        for (final u in parsed.users) {
           final k = _userKey(u);
-          final prev = mergedByKey[k];
-          mergedByKey[k] = prev == null ? u : _mergeUser(prev, u);
+          final prev = existing[k];
+          existing[k] = prev == null ? u : _mergeUser(u, prev);
         }
-        _cacheByUid[cleanUid] = mergedByKey.values.toList(growable: false);
       }
-      if (syncedAtMs > 0) {
+      _rebuildIndex(cleanUid);
+      if (parsed.syncedAtMs > 0) {
         _syncedAtByUid[cleanUid] =
-            DateTime.fromMillisecondsSinceEpoch(syncedAtMs);
+            DateTime.fromMillisecondsSinceEpoch(parsed.syncedAtMs);
       }
       version.value++;
     } catch (_) {}
@@ -422,7 +516,7 @@ class FollowingDirectory {
   Future<void> _syncInternal(String uid, {required bool force}) async {
     await loadCache(uid);
 
-    final cached = _cacheByUid[uid];
+    final cached = _cacheMapByUid[uid];
     final syncedAt = _syncedAtByUid[uid];
     if (!force &&
         cached != null &&
@@ -491,51 +585,74 @@ class FollowingDirectory {
     if (collected.isEmpty) return;
 
     // Preserve any richer cached metadata (e.g. remark/followers harvested earlier).
-    final existingMap = <String, User>{
-      for (final u in (_cacheByUid[uid] ?? const <User>[])) _userKey(u): u,
-    };
-    final syncedUsers = collected.entries.map((entry) {
+    final existingMap = _cacheMapByUid[uid] ?? const <String, User>{};
+    final syncedMap = <String, User>{};
+    final syncedUsers = <User>[];
+    for (final entry in collected.entries) {
       final prev = existingMap[entry.key];
-      return prev == null ? entry.value : _mergeUser(prev, entry.value);
-    }).toList(growable: false);
+      final merged = prev == null ? entry.value : _mergeUser(prev, entry.value);
+      syncedMap[entry.key] = merged;
+      syncedUsers.add(merged);
+    }
 
     final now = DateTime.now();
-    _cacheByUid[uid] = syncedUsers;
+    _cacheMapByUid[uid] = syncedMap;
+    _rebuildIndex(uid);
     _syncedAtByUid[uid] = now;
     _loadedKvUids.add(uid);
     version.value++;
 
-    await _persistNow(uid, syncedUsers, now);
-    await _replaceSqlFollowers(uid, syncedUsers);
+    // Encode once in a background isolate and reuse for both KV and SQLite batch replace.
+    final syncedMs = now.millisecondsSinceEpoch;
+    final usersJson = syncedUsers.length >= 20
+        ? await Isolate.run(
+            () => jsonEncode(
+              syncedUsers.map((u) => u.toJson()).toList(growable: false),
+            ),
+          )
+        : jsonEncode(
+            syncedUsers.map((u) => u.toJson()).toList(growable: false),
+          );
+    final kvPayload = '{"syncedAt":$syncedMs,"users":$usersJson}';
+    await Future.wait([
+      _writeKv(_kvKey(uid), kvPayload),
+      _replaceSqlFollowersEncoded(uid, usersJson),
+    ]);
   }
 
-  Future<void> _persistNow(String uid, List<User> users, DateTime syncedAt) {
-    final payload = jsonEncode({
-      'syncedAt': syncedAt.millisecondsSinceEpoch,
-      'users': users.map((u) => u.toJson()).toList(growable: false),
-    });
-    return _writeKv(_kvKey(uid), payload);
+  Future<void> _persistNow(String uid, List<User> users, DateTime syncedAt) async {
+    final syncedMs = syncedAt.millisecondsSinceEpoch;
+    final usersJson = users.length >= 20
+        ? await Isolate.run(
+            () => jsonEncode(
+              users.map((u) => u.toJson()).toList(growable: false),
+            ),
+          )
+        : jsonEncode(
+            users.map((u) => u.toJson()).toList(growable: false),
+          );
+    await _writeKv(_kvKey(uid), '{"syncedAt":$syncedMs,"users":$usersJson}');
   }
 
   void _schedulePersist(String uid) {
     if (_kvSetOverride == null && !ShareCore.instance.isInitialized) return;
     _saveTimers[uid]?.cancel();
-    _saveTimers[uid] = Timer(const Duration(milliseconds: 800), () {
+    _saveTimers[uid] = Timer(const Duration(milliseconds: 2500), () {
       _saveTimers.remove(uid);
-      final users = _cacheByUid[uid];
-      if (users == null) return;
+      final map = _cacheMapByUid[uid];
+      if (map == null) return;
       final syncedAt = _syncedAtByUid[uid] ?? DateTime.now();
-      unawaited(_persistNow(uid, users, syncedAt));
+      unawaited(_persistNow(uid, map.values.toList(growable: false), syncedAt));
     });
   }
 
-  /// Synchronous in-memory lookup (safe for frame-1 search autocomplete).
+  /// Synchronous in-memory lookup (uses pre-lowercased index; safe for frame-1 autocomplete).
   List<User> searchSync(String uid, String query, {int limit = 5}) {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) return const [];
-    final list = _cacheByUid[cleanUid];
-    if (list == null || list.isEmpty) return const [];
-    return fuzzyMatch(list, query, limit: limit);
+    final indexed = _searchIndexByUid[cleanUid];
+    if (indexed == null || indexed.isEmpty) return const [];
+    return _fuzzyMatchIndexed(indexed, query, limit: limit);
   }
 
   /// Ensures KV cache is loaded, triggers background sync if missing or stale,
@@ -545,7 +662,7 @@ class FollowingDirectory {
     if (cleanUid.isEmpty || query.trim().isEmpty) return const [];
     await loadCache(cleanUid);
 
-    final cached = _cacheByUid[cleanUid];
+    final cached = _cacheMapByUid[cleanUid];
     final syncedAt = _syncedAtByUid[cleanUid];
     if (cached == null ||
         cached.isEmpty ||
@@ -557,6 +674,7 @@ class FollowingDirectory {
   }
 
   /// Opportunistically harvests followed bloggers from timeline/friends feeds.
+  /// Mutates the in-memory map in O(incoming.length) and ignores volatile follower counts.
   void recordUsers(
     String uid,
     Iterable<User> users, {
@@ -565,10 +683,7 @@ class FollowingDirectory {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) return;
 
-    final current = _cacheByUid[cleanUid] ?? const <User>[];
-    final byKey = <String, User>{
-      for (final u in current) _userKey(u): u,
-    };
+    final byKey = _cacheMapByUid.putIfAbsent(cleanUid, () => <String, User>{});
     var changed = false;
 
     for (final raw in users) {
@@ -585,7 +700,6 @@ class FollowingDirectory {
         if (merged.name != prev.name ||
             merged.remark != prev.remark ||
             merged.avatar != prev.avatar ||
-            merged.followers != prev.followers ||
             merged.verified != prev.verified ||
             merged.verifiedType != prev.verifiedType ||
             merged.verifiedReason != prev.verifiedReason ||
@@ -597,7 +711,7 @@ class FollowingDirectory {
     }
 
     if (!changed) return;
-    _cacheByUid[cleanUid] = byKey.values.toList(growable: false);
+    _rebuildIndex(cleanUid);
     version.value++;
     _schedulePersist(cleanUid);
   }
@@ -629,15 +743,20 @@ class FollowingDirectory {
     final cleanTarget = targetUid.trim();
     if (cleanActive.isEmpty || cleanTarget.isEmpty) return;
 
-    final list = List<User>.from(_cacheByUid[cleanActive] ?? const <User>[]);
+    final map = _cacheMapByUid[cleanActive];
     var changed = false;
 
     if (undo) {
-      final before = list.length;
-      list.removeWhere((u) => u.id == cleanTarget);
-      changed = list.length != before;
-      if (changed) {
-        _cacheByUid[cleanActive] = list;
+      if (map != null) {
+        final keysToRemove = map.entries
+            .where((e) => e.value.id == cleanTarget)
+            .map((e) => e.key)
+            .toList(growable: false);
+        for (final k in keysToRemove) {
+          map.remove(k);
+          changed = true;
+        }
+        if (changed) _rebuildIndex(cleanActive);
       }
     } else {
       if (targetUser != null &&
@@ -658,5 +777,5 @@ class FollowingDirectory {
 
   @visibleForTesting
   List<User> cachedUsersForTest(String uid) =>
-      List<User>.unmodifiable(_cacheByUid[uid] ?? const <User>[]);
+      List<User>.unmodifiable(_cacheMapByUid[uid]?.values ?? const <User>[]);
 }

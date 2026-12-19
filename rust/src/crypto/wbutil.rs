@@ -28,18 +28,23 @@ pub const SPOOF_KEY_HASH: &str = "18da2bf10352443a00a5e046d9fca6bd";
 /// 2. `s2 = lowercase_hex(SHA512(WB_FROM))`
 /// 3. `pos = 0`; 8 times: `pos += hex_val(s2[pos])`, pick `s1[pos]`.
 pub fn new_calculate_s(uid: &str) -> String {
+    static S2_BYTES: std::sync::OnceLock<[u8; 128]> = std::sync::OnceLock::new();
+    let s2_bytes = S2_BYTES.get_or_init(|| {
+        let mut h2 = Sha512::new();
+        h2.update(WB_FROM.as_bytes());
+        let s2 = hex::encode(h2.finalize());
+        let mut buf = [0u8; 128];
+        buf.copy_from_slice(s2.as_bytes());
+        buf
+    });
+
     let mut h1 = Sha512::new();
     h1.update(WB_PIN.as_bytes());
     h1.update(uid.as_bytes());
     h1.update(WB_FROM.as_bytes());
     let s1 = hex::encode(h1.finalize());
 
-    let mut h2 = Sha512::new();
-    h2.update(WB_FROM.as_bytes());
-    let s2 = hex::encode(h2.finalize());
-
     let s1_bytes = s1.as_bytes();
-    let s2_bytes = s2.as_bytes();
     let mut pos: usize = 0;
     let mut out = String::with_capacity(8);
 

@@ -22,9 +22,19 @@ class ShareCore {
   String? _dataDir;
   rust.CoreInitResult? _initResult;
   Future<rust.CoreInitResult>? _initFuture;
+  bool? _cachedHasActiveMobileGsid;
 
   bool get isInitialized => _initialized;
   rust.CoreInitResult? get lastInit => _initResult;
+  bool? get cachedHasActiveMobileGsid => _cachedHasActiveMobileGsid;
+
+  void setCachedHasActiveMobileGsid(bool value) {
+    _cachedHasActiveMobileGsid = value;
+  }
+
+  void invalidateAccountCache() {
+    _cachedHasActiveMobileGsid = null;
+  }
 
   /// Initializes Rust SQLite persistence (`share_app.db`), migrates any legacy
   /// `session.json`, and bootstraps guest `aid`/`gsid` if needed.
@@ -48,6 +58,7 @@ class ShareCore {
     final future = rust.initShareCore(dataDir: dir).then((res) {
       _initResult = res;
       _initialized = true;
+      invalidateAccountCache();
       return res;
     }).whenComplete(() {
       _initFuture = null;
@@ -147,6 +158,7 @@ class ShareCore {
   Future<Map<String, dynamic>> guestLogin() async {
     await ensureInit();
     final raw = await rust.guestLoginMobile();
+    invalidateAccountCache();
     return _decodeMap(raw);
   }
 
@@ -165,6 +177,7 @@ class ShareCore {
       cptCode: cptCode,
       alt: alt,
     );
+    invalidateAccountCache();
     return _decodeMap(raw);
   }
 
@@ -203,18 +216,18 @@ class ShareCore {
     String? retcode,
   }) async {
     await ensureInit();
-    return _decodeMap(
-      await rust.loginSmsVerify(
-        phone: phone,
-        area: area,
-        number: number,
-        code: code,
-        isSmsLogin: isSmsLogin,
-        username: username,
-        password: password,
-        retcode: retcode,
-      ),
+    final res = await rust.loginSmsVerify(
+      phone: phone,
+      area: area,
+      number: number,
+      code: code,
+      isSmsLogin: isSmsLogin,
+      username: username,
+      password: password,
+      retcode: retcode,
     );
+    invalidateAccountCache();
+    return _decodeMap(res);
   }
 
   Future<Map<String, dynamic>> qrConfirm({
@@ -222,9 +235,12 @@ class ShareCore {
     String? customCookie,
   }) async {
     await ensureInit();
-    return _decodeMap(
-      await rust.qrConfirmLogin(qrUrl: qrUrl, customCookie: customCookie),
+    final res = await rust.qrConfirmLogin(
+      qrUrl: qrUrl,
+      customCookie: customCookie,
     );
+    invalidateAccountCache();
+    return _decodeMap(res);
   }
 
   Future<rust.AccountSummary> importCookie(
@@ -233,11 +249,13 @@ class ShareCore {
     String? nameHint,
   }) async {
     await ensureInit();
-    return rust.importCookieAccount(
+    final res = await rust.importCookieAccount(
       cookie: cookie,
       uidHint: uidHint,
       nameHint: nameHint,
     );
+    _cachedHasActiveMobileGsid = res.hasGsid;
+    return res;
   }
 
   Future<List<rust.AccountSummary>> accounts() async {
@@ -247,17 +265,23 @@ class ShareCore {
 
   Future<rust.AccountSummary> switchAccount(String uid) async {
     await ensureInit();
-    return rust.switchAccountSql(uid: uid);
+    final res = await rust.switchAccountSql(uid: uid);
+    _cachedHasActiveMobileGsid = res.hasGsid;
+    return res;
   }
 
   Future<bool> deleteAccount(String uid) async {
     await ensureInit();
-    return rust.deleteAccountSql(uid: uid);
+    final res = await rust.deleteAccountSql(uid: uid);
+    _cachedHasActiveMobileGsid = null;
+    return res;
   }
 
   Future<String?> logoutCurrent() async {
     await ensureInit();
-    return rust.logoutCurrentSql();
+    final res = await rust.logoutCurrentSql();
+    _cachedHasActiveMobileGsid = null;
+    return res;
   }
 
   // --------------------------------------------------------------------------

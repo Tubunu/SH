@@ -104,6 +104,16 @@ class ShareSwipeBackPageTransitionsBuilder extends PageTransitionsBuilder {
   final TargetPlatform platform;
   final int fallbackSwipeBackMode;
 
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ShareSwipeBackPageTransitionsBuilder &&
+          other.platform == platform &&
+          other.fallbackSwipeBackMode == fallbackSwipeBackMode;
+
+  @override
+  int get hashCode => Object.hash(platform, fallbackSwipeBackMode);
+
   PageTransitionsBuilder get _delegate => switch (platform) {
         TargetPlatform.iOS ||
         TargetPlatform.macOS =>
@@ -176,8 +186,17 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
   bool _interactiveBackActive = false;
   NavigatorState? _gestureNavigator;
 
-  double _pillOffset = 0.0;
-  int _pillDirection = 0;
+  final ValueNotifier<({double offset, int direction})> _pillState =
+      ValueNotifier<({double offset, int direction})>((offset: 0.0, direction: 0));
+  int? _cachedMode;
+
+  @override
+  void didUpdateWidget(covariant _MidScreenSwipeBackHost<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.fallbackSwipeBackMode != widget.fallbackSwipeBackMode) {
+      _cachedMode = null;
+    }
+  }
 
   bool _edgeRightArmed = false;
   double _edgeRightDx = 0.0;
@@ -188,11 +207,21 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
       widget.platform == TargetPlatform.iOS ||
       widget.platform == TargetPlatform.macOS;
 
-  int _resolveMode() {
+  void _setPill(double offset, int direction) {
+    final prev = _pillState.value;
+    if (prev.offset != offset || prev.direction != direction) {
+      _pillState.value = (offset: offset, direction: direction);
+    }
+  }
+
+  int _resolveMode({bool refresh = false}) {
+    if (!refresh && _cachedMode != null) return _cachedMode!;
     try {
-      return ProviderScope.containerOf(context, listen: false)
+      final mode = ProviderScope.containerOf(context, listen: false)
           .read(settingsProvider)
           .swipeBackMode;
+      _cachedMode = mode;
+      return mode;
     } catch (_) {
       return widget.fallbackSwipeBackMode;
     }
@@ -205,7 +234,7 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
     if (!mounted || _registry.isSuppressed) return false;
     if (!widget.route.canPop || widget.route.isFirst) return false;
     if (!widget.route.isCurrent) return false;
-    final mode = _resolveMode();
+    final mode = _resolveMode(refresh: true);
     if (mode == 4) return false;
     if (_isCupertinoPlatform && widget.route.popGestureEnabled) {
       final edgeWidth = math.max(
@@ -233,9 +262,8 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
     _interactiveBackActive = false;
     _canInteractiveSession = _isCupertinoPlatform &&
         widget.route.popGestureEnabled &&
-        _allowsRight(_resolveMode());
-    _pillOffset = 0.0;
-    _pillDirection = 0;
+        _allowsRight(_resolveMode(refresh: true));
+    _setPill(0.0, 0);
   }
 
   void _handleDragUpdate(DragUpdateDetails details) {
@@ -263,18 +291,12 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
     final dir = _dragDelta > 0 ? 1 : -1;
     _dragDirection = dir;
     if (!_allowsDirection(dir)) {
-      if (_pillOffset != 0.0) {
-        setState(() {
-          _pillOffset = 0.0;
-          _pillDirection = 0;
-        });
-      }
+      _setPill(0.0, 0);
       return;
     }
 
     if (_canInteractiveSession && dir > 0) {
-      _pillOffset = 0.0;
-      _pillDirection = 0;
+      _setPill(0.0, 0);
       _gestureNavigator = Navigator.maybeOf(context);
       widget.route.handleStartBackGesture(progress: 1.0);
       _interactiveBackActive = true;
@@ -284,10 +306,7 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
       return;
     }
 
-    setState(() {
-      _pillDirection = dir;
-      _pillOffset = _dragDelta.abs();
-    });
+    _setPill(_dragDelta.abs(), dir);
   }
 
   void _handleDragEnd(DragEndDetails details) {
@@ -318,10 +337,7 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
       return;
     }
 
-    setState(() {
-      _pillOffset = 0.0;
-      _pillDirection = 0;
-    });
+    _setPill(0.0, 0);
     if (committed) {
       _tryMaybePop();
     }
@@ -336,15 +352,7 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
 
   void _cancelActiveGesture() {
     _cancelInteractiveBackIfNeeded();
-    if (_pillOffset != 0.0 && mounted) {
-      setState(() {
-        _pillOffset = 0.0;
-        _pillDirection = 0;
-      });
-    } else {
-      _pillOffset = 0.0;
-      _pillDirection = 0;
-    }
+    _setPill(0.0, 0);
   }
 
   void _cancelInteractiveBackIfNeeded() {
@@ -457,13 +465,13 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
       return false;
     }
 
-    final mode = _resolveMode();
-    if (!_allowsRight(mode)) {
-      _resetEdgeOverscroll();
-      return false;
-    }
-
     if (notification is ScrollStartNotification) {
+      _cachedMode = null;
+      final mode = _resolveMode(refresh: true);
+      if (!_allowsRight(mode)) {
+        _resetEdgeOverscroll();
+        return false;
+      }
       final atLeadingEdge =
           notification.metrics.pixels <= notification.metrics.minScrollExtent + 0.5;
       _edgeRightArmed = notification.dragDetails != null && atLeadingEdge;
@@ -483,11 +491,8 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
           notification.metrics.pixels < notification.metrics.minScrollExtent) {
         final next = (_edgeRightDx + deltaDx).clamp(0.0, 240.0);
         if (next != _edgeRightDx) {
-          setState(() {
-            _edgeRightDx = next;
-            _pillDirection = 1;
-            _pillOffset = next;
-          });
+          _edgeRightDx = next;
+          _setPill(next, 1);
         }
       }
       return false;
@@ -499,6 +504,7 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
           notification.overscroll < 0 &&
           notification.metrics.pixels <=
               notification.metrics.minScrollExtent + 0.5) {
+        if (!_allowsRight(_resolveMode(refresh: true))) return false;
         _edgeRightArmed = true;
       }
       if (!_edgeRightArmed) return false;
@@ -506,11 +512,8 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
         final dragDx = notification.dragDetails?.delta.dx ?? 0.0;
         final inc = math.max(-notification.overscroll, dragDx);
         final next = (_edgeRightDx + inc).clamp(0.0, 240.0);
-        setState(() {
-          _edgeRightDx = next;
-          _pillDirection = 1;
-          _pillOffset = next;
-        });
+        _edgeRightDx = next;
+        _setPill(next, 1);
       }
       return false;
     }
@@ -527,19 +530,12 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
   void _resetEdgeOverscroll() {
     _edgeRightArmed = false;
     _edgeRightDx = 0.0;
-    if (_pillOffset != 0.0 && mounted) {
-      setState(() {
-        _pillOffset = 0.0;
-        _pillDirection = 0;
-      });
-    } else {
-      _pillOffset = 0.0;
-      _pillDirection = 0;
-    }
+    _setPill(0.0, 0);
   }
 
   @override
   void dispose() {
+    _pillState.dispose();
     if (_interactiveBackActive) {
       _interactiveBackActive = false;
       final nav = _gestureNavigator;
@@ -553,10 +549,6 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
 
   @override
   Widget build(BuildContext context) {
-    final pillActive = _pillOffset >= 8.0 && _pillDirection != 0;
-    final progress = (_pillOffset / _commitDistance).clamp(0.0, 1.0);
-    final committedLook = _pillOffset >= _commitDistance;
-
     return _SwipeBackScope(
       registry: _registry,
       child: Listener(
@@ -594,12 +586,20 @@ class _MidScreenSwipeBackHostState<T> extends State<_MidScreenSwipeBackHost<T>> 
               fit: StackFit.passthrough,
               children: [
                 widget.child,
-                if (pillActive)
-                  _SwipeBackIndicatorPill(
-                    fromLeft: _pillDirection > 0,
-                    progress: progress,
-                    ready: committedLook,
-                  ),
+                ValueListenableBuilder<({double offset, int direction})>(
+                  valueListenable: _pillState,
+                  builder: (context, pill, _) {
+                    if (pill.offset < 8.0 || pill.direction == 0) {
+                      return const SizedBox.shrink();
+                    }
+                    final progress = (pill.offset / _commitDistance).clamp(0.0, 1.0);
+                    return _SwipeBackIndicatorPill(
+                      fromLeft: pill.direction > 0,
+                      progress: progress,
+                      ready: pill.offset >= _commitDistance,
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -634,27 +634,29 @@ class _SwipeBackIndicatorPill extends StatelessWidget {
       bottom: 0,
       left: fromLeft ? slideOffset : null,
       right: fromLeft ? null : slideOffset,
-      child: IgnorePointer(
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 90),
-            width: ready ? 36 : 30,
-            height: ready ? 48 : 42,
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(18),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x33000000),
-                  blurRadius: 10,
-                  offset: Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Icon(
-              fromLeft ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
-              color: fg,
-              size: 24,
+      child: RepaintBoundary(
+        child: IgnorePointer(
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
+              width: ready ? 36 : 30,
+              height: ready ? 48 : 42,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(18),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x33000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Icon(
+                fromLeft ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+                color: fg,
+                size: 24,
+              ),
             ),
           ),
         ),

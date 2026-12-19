@@ -36,7 +36,8 @@ class MessagePage extends ConsumerStatefulWidget {
   ConsumerState<MessagePage> createState() => _MessagePageState();
 }
 
-class _MessagePageState extends ConsumerState<MessagePage> {
+class _MessagePageState extends ConsumerState<MessagePage>
+    with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   UnreadHint _hint = const UnreadHint();
   List<DmConversation> _conversations = const [];
@@ -45,24 +46,35 @@ class _MessagePageState extends ConsumerState<MessagePage> {
   String? _dmError;
   String _searchQuery = '';
   bool _clearedLocally = false;
+  bool _appResumed = true;
   Timer? _poll;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshAll());
     _poll = Timer.periodic(const Duration(seconds: 60), (_) => _tick());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+  }
+
   void _tick() {
-    if (!mounted) return;
+    if (!mounted || !_appResumed) return;
+    if (!TickerMode.valuesOf(context).enabled) return;
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return;
     _refreshAll(silent: true);
@@ -346,79 +358,99 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       body: RefreshIndicator(
         color: ShareColors.accent,
         onRefresh: _refreshAll,
-        child: ListView(
+        child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          children: [
-            _searchPill(),
-            _noticeRow(
-              circleColor: circleColor,
-              icon: Icons.alternate_email,
-              title: '@我的微博和评论',
-              badge: atBadge,
-              onTap: () => _openNotice(
-                _atCommentUnread(settings) > 0 && _atWeiboUnread(settings) == 0
-                    ? NoticeKind.atComment
-                    : NoticeKind.atWeibo,
-              ),
-            ),
-            _noticeRow(
-              circleColor: circleColor,
-              icon: Icons.chat_bubble,
-              title: '收到的评论',
-              badge: cmtBadge,
-              onTap: () => _openNotice(NoticeKind.comment),
-            ),
-            _noticeRow(
-              circleColor: circleColor,
-              icon: Icons.favorite,
-              title: '收到的赞',
-              badge: likeBadge,
-              onTap: () => _openNotice(NoticeKind.like),
-            ),
-            if (!loggedIn)
-              _guestSection()
-            else if (_dmError != null && _conversations.isEmpty)
-              _dmErrorSection()
-            else if (_loadingDm && _conversations.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
-                child: Center(
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 1.8),
-                  ),
-                ),
-              )
-            else if (visibleConversations.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 28),
-                child: Center(
-                  child: Text(
-                    query.isNotEmpty
-                        ? '没有匹配的私信会话'
-                        : (hiddenSubCount > 0
-                            ? '已按设置屏蔽 $hiddenSubCount 个订阅类私信'
-                            : '还没有私信会话'),
-                    style: TextStyle(fontSize: 13, color: ShareColors.textHint),
-                  ),
-                ),
-              )
-            else ...[
-              for (final item in visibleConversations)
-                _conversationRow(item, settings, circleColor),
-              if (hiddenSubCount > 0 && query.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Center(
-                    child: Text(
-                      '已按设置屏蔽 $hiddenSubCount 个订阅类私信',
-                      style: TextStyle(fontSize: 12, color: ShareColors.textHint),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  _searchPill(),
+                  _noticeRow(
+                    circleColor: circleColor,
+                    icon: Icons.alternate_email,
+                    title: '@我的微博和评论',
+                    badge: atBadge,
+                    onTap: () => _openNotice(
+                      _atCommentUnread(settings) > 0 && _atWeiboUnread(settings) == 0
+                          ? NoticeKind.atComment
+                          : NoticeKind.atWeibo,
                     ),
                   ),
+                  _noticeRow(
+                    circleColor: circleColor,
+                    icon: Icons.chat_bubble,
+                    title: '收到的评论',
+                    badge: cmtBadge,
+                    onTap: () => _openNotice(NoticeKind.comment),
+                  ),
+                  _noticeRow(
+                    circleColor: circleColor,
+                    icon: Icons.favorite,
+                    title: '收到的赞',
+                    badge: likeBadge,
+                    onTap: () => _openNotice(NoticeKind.like),
+                  ),
+                  if (!loggedIn)
+                    _guestSection()
+                  else if (_dmError != null && _conversations.isEmpty)
+                    _dmErrorSection()
+                  else if (_loadingDm && _conversations.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 1.8),
+                        ),
+                      ),
+                    )
+                  else if (visibleConversations.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Center(
+                        child: Text(
+                          query.isNotEmpty
+                              ? '没有匹配的私信会话'
+                              : (hiddenSubCount > 0
+                                  ? '已按设置屏蔽 $hiddenSubCount 个订阅类私信'
+                                  : '还没有私信会话'),
+                          style: TextStyle(fontSize: 13, color: ShareColors.textHint),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (loggedIn && visibleConversations.isNotEmpty)
+              SliverList.builder(
+                itemCount: visibleConversations.length,
+                itemBuilder: (context, index) => _conversationRow(
+                  visibleConversations[index],
+                  settings,
+                  circleColor,
                 ),
-            ],
-            const SizedBox(height: 24),
+              ),
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  if (loggedIn &&
+                      visibleConversations.isNotEmpty &&
+                      hiddenSubCount > 0 &&
+                      query.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Center(
+                        child: Text(
+                          '已按设置屏蔽 $hiddenSubCount 个订阅类私信',
+                          style: TextStyle(fontSize: 12, color: ShareColors.textHint),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -436,7 +468,14 @@ class _MessagePageState extends ConsumerState<MessagePage> {
         ),
         child: TextField(
           controller: _searchController,
-          onChanged: (v) => setState(() => _searchQuery = v),
+          onChanged: (v) {
+            _searchDebounce?.cancel();
+            _searchDebounce = Timer(const Duration(milliseconds: 150), () {
+              if (mounted && _searchQuery != v) {
+                setState(() => _searchQuery = v);
+              }
+            });
+          },
           textAlignVertical: TextAlignVertical.center,
           style: TextStyle(fontSize: 14, color: ShareColors.textPrimary),
           decoration: InputDecoration(
@@ -452,6 +491,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     icon: Icon(Icons.close, size: 16, color: ShareColors.textHint),
                     padding: EdgeInsets.zero,
                     onPressed: () {
+                      _searchDebounce?.cancel();
                       _searchController.clear();
                       setState(() => _searchQuery = '');
                     },

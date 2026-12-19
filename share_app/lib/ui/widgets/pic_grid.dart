@@ -65,15 +65,18 @@ class PicGrid extends ConsumerStatefulWidget {
   static String thumbUrl(String url, {int width = 360}) =>
       ShareActions.thumbVariantUrl(url, width: width);
 
-  /// Exact `(url, cacheWidth)` pair cached by `PicGrid`, shared with
+  /// Exact `(url, cacheWidth)` tuple cached by `PicGrid`, shared with
   /// `GalleryPage` and its zoom-route proxy so opening an image hits the warm
   /// `ImageCache` synchronously without a black flash frame.
+  /// Intentionally omits `cacheHeight` so Flutter preserves the original aspect
+  /// ratio instead of non-uniformly squashing long images (`ResizeImagePolicy.exact`).
   static ({String url, int? cacheWidth}) cachedSpecFor(
     String url, {
     required AppSettings settings,
     required bool isWifi,
     required int width,
     bool isGif = false,
+    bool isLongImage = false,
   }) {
     final quality = settings.imageQuality;
     String resolvedUrl;
@@ -94,7 +97,10 @@ class PicGrid extends ConsumerStatefulWidget {
     if (settings.httpDns && resolvedUrl.startsWith('http://')) {
       resolvedUrl = 'https://${resolvedUrl.substring(7)}';
     }
-    return (url: resolvedUrl, cacheWidth: isGif ? null : decodeWidth);
+    return (
+      url: resolvedUrl,
+      cacheWidth: isGif ? null : decodeWidth,
+    );
   }
 
   const PicGrid({
@@ -156,7 +162,26 @@ class _PicGridState extends ConsumerState<PicGrid> {
     final video = widget.video;
     if (pics.isEmpty && video == null) return const SizedBox.shrink();
 
-    final settings = ref.watch(settingsProvider);
+    final settings = ref.read(settingsProvider);
+    ref.watch(
+      settingsProvider.select(
+        (s) => (
+          loadImageOnMobile: s.loadImageOnMobile,
+          imageQuality: s.imageQuality,
+          scrollIdleLoadPhoto: s.scrollIdleLoadPhoto,
+          autoPlayOption: s.autoPlayOption,
+          httpDns: s.httpDns,
+          nightShade: s.nightShade,
+          themeKey: s.themeKey,
+          followSystemDark: s.followSystemDark,
+          autoNight: s.autoNight,
+          nightFollowSystem: s.nightFollowSystem,
+          nightThemeKey: s.nightThemeKey,
+          customTheme: s.customTheme,
+          nightManualLight: s.prefs['night_manual_light_trigger'],
+        ),
+      ),
+    );
     final loadImages = settings.loadImageOnMobile;
     if (!loadImages && !_revealed) {
       final label = video != null && pics.isNotEmpty
@@ -240,6 +265,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
                       fit: BoxFit.cover,
                       width: 720,
                       isGif: pic.isGif,
+                      isLongImage: pic.isLongImage,
                     ),
                     if (badge != null) _badgeOverlay(badge),
                   ],
@@ -349,6 +375,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
               fit: BoxFit.cover,
               width: 360,
               isGif: pic.isGif,
+              isLongImage: pic.isLongImage,
             ),
             if (badge != null && !showOverflow) _badgeOverlay(badge),
             if (showOverflow) _overflowScrim(overflowCount),
@@ -481,6 +508,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
     BoxFit fit = BoxFit.cover,
     int width = 360,
     bool isGif = false,
+    bool isLongImage = false,
   }) {
     final isWifi = NetworkStatus.instance.isWifi;
     final spec = PicGrid.cachedSpecFor(
@@ -489,52 +517,118 @@ class _PicGridState extends ConsumerState<PicGrid> {
       isWifi: isWifi,
       width: width,
       isGif: isGif,
+      isLongImage: isLongImage,
     );
     final resolvedUrl = spec.url;
     final decodeWidth = spec.cacheWidth;
     final staticGifWidth = width >= 720 ? 540 : 360;
 
     final pauseGif = isGif && !settings.shouldAutoPlayMedia(isWifi: isWifi);
-    final filter = ShareColors.activeImageFilter;
+    final dimForNight = ShareColors.isDark && ShareColors.nightShade;
 
     Widget buildNetImage() {
-      final img = pauseGif
-          ? _StaticGifFrameImage(
-              url: resolvedUrl,
-              fit: fit,
-              decodeWidth: staticGifWidth,
-            )
-          : Image.network(
-              resolvedUrl,
-              cacheWidth: decodeWidth,
-              headers: PicGrid.imageHttpHeaders,
-              fit: fit,
-              gaplessPlayback: true,
-              frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                if (wasSynchronouslyLoaded || frame != null) return child;
-                return ColoredBox(color: ShareColors.placeholder, child: child);
-              },
-              errorBuilder: (_, _, _) => ColoredBox(
-                color: ShareColors.placeholder,
-                child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
-              ),
-            );
-      if (filter == null) return img;
-      return ColorFiltered(colorFilter: filter, child: img);
+      if (pauseGif) {
+        final img = _StaticGifFrameImage(
+          url: resolvedUrl,
+          fit: fit,
+          decodeWidth: staticGifWidth,
+        );
+        if (!dimForNight) return img;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            img,
+            const IgnorePointer(child: ColoredBox(color: Color(0x55000000))),
+          ],
+        );
+      }
+      return Image.network(
+        resolvedUrl,
+        cacheWidth: decodeWidth,
+        color: dimForNight ? const Color(0x55000000) : null,
+        colorBlendMode: dimForNight ? BlendMode.darken : null,
+        headers: PicGrid.imageHttpHeaders,
+        fit: fit,
+        gaplessPlayback: true,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) return child;
+          return ColoredBox(color: ShareColors.placeholder, child: child);
+        },
+        errorBuilder: (_, _, _) => ColoredBox(
+          color: ShareColors.placeholder,
+          child: Icon(Icons.broken_image_outlined, color: ShareColors.textHint, size: 24),
+        ),
+      );
     }
 
     if (!settings.scrollIdleLoadPhoto) {
       return buildNetImage();
     }
-    return ValueListenableBuilder<bool>(
-      valueListenable: ScrollIdleController.instance.scrolling,
-      builder: (context, scrolling, _) {
-        if (scrolling) {
-          return ColoredBox(color: ShareColors.placeholder);
+    return ScrollIdleDeferredImage(identity: resolvedUrl, builder: buildNetImage);
+  }
+}
+
+/// Defers initiating *new* image loads during fast scrolling while keeping
+/// already-mounted/loaded images visible (eliminating scroll-time flash & remount storms).
+class ScrollIdleDeferredImage extends StatefulWidget {
+  final Widget Function() builder;
+  final Object? identity;
+
+  const ScrollIdleDeferredImage({
+    super.key,
+    required this.builder,
+    this.identity,
+  });
+
+  @override
+  State<ScrollIdleDeferredImage> createState() => _ScrollIdleDeferredImageState();
+}
+
+class _ScrollIdleDeferredImageState extends State<ScrollIdleDeferredImage> {
+  late bool _allowed;
+
+  @override
+  void initState() {
+    super.initState();
+    _allowed = !ScrollIdleController.instance.scrolling.value;
+    if (!_allowed) {
+      ScrollIdleController.instance.scrolling.addListener(_onScrollingChanged);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ScrollIdleDeferredImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.identity != widget.identity) {
+      if (ScrollIdleController.instance.scrolling.value) {
+        if (_allowed) {
+          _allowed = false;
+          ScrollIdleController.instance.scrolling.addListener(_onScrollingChanged);
         }
-        return buildNetImage();
-      },
-    );
+      } else if (!_allowed) {
+        ScrollIdleController.instance.scrolling.removeListener(_onScrollingChanged);
+        _allowed = true;
+      }
+    }
+  }
+
+  void _onScrollingChanged() {
+    if (!ScrollIdleController.instance.scrolling.value && mounted) {
+      ScrollIdleController.instance.scrolling.removeListener(_onScrollingChanged);
+      setState(() => _allowed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    ScrollIdleController.instance.scrolling.removeListener(_onScrollingChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_allowed) return ColoredBox(color: ShareColors.placeholder);
+    return widget.builder();
   }
 }
 

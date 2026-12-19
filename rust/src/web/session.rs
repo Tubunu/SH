@@ -43,6 +43,37 @@ pub struct SessionStore {
     data: SessionFile,
 }
 
+static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn write_file_atomic(path: &std::path::Path, raw: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data");
+    let tmp_path = path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"));
+    if let Err(e) = std::fs::write(&tmp_path, raw) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("写入临时文件失败：{e}"));
+    }
+    match std::fs::rename(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // On Windows, fall back only if rename fails across target edge cases.
+            let _ = std::fs::remove_file(&tmp_path);
+            std::fs::write(path, raw).map_err(|_| format!("写入会话失败：{e}"))
+        }
+    }
+}
+
+pub fn write_session_file(path: &std::path::Path, raw: &str) -> Result<(), String> {
+    write_file_atomic(path, raw)
+}
+
 impl SessionStore {
     pub fn load(dir: &str) -> Self {
         let path = Path::new(dir).join("session.json");
@@ -53,13 +84,16 @@ impl SessionStore {
         Self { path, data }
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
-        }
+    /// Serializes session data to JSON string (safe to call under lock, then write outside lock).
+    pub fn serialize_pretty(&self) -> Result<(std::path::PathBuf, String), String> {
         let raw = serde_json::to_string_pretty(&self.data)
             .map_err(|e| format!("序列化会话失败：{e}"))?;
-        std::fs::write(&self.path, raw).map_err(|e| format!("写入会话失败：{e}"))
+        Ok((self.path.clone(), raw))
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let (path, raw) = self.serialize_pretty()?;
+        write_session_file(&path, &raw)
     }
 
     pub fn active(&self) -> Option<&Account> {

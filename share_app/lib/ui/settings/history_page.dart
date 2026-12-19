@@ -122,7 +122,9 @@ class _HistoryPageState extends ConsumerState<HistoryPage>
         return ListTile(
           leading: CircleAvatar(
             backgroundColor: ShareColors.placeholder,
-            backgroundImage: item.avatar.isNotEmpty ? NetworkImage(item.avatar) : null,
+            backgroundImage: item.avatar.isNotEmpty
+                ? ResizeImage(NetworkImage(item.avatar), width: 120)
+                : null,
             child: item.avatar.isEmpty ? const Icon(Icons.person_outline, size: 18) : null,
           ),
           title: Text(
@@ -167,7 +169,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage>
           leading: CircleAvatar(
             backgroundColor: ShareColors.placeholder,
             backgroundImage: u.targetUserAvatar.isNotEmpty
-                ? NetworkImage(u.targetUserAvatar)
+                ? ResizeImage(NetworkImage(u.targetUserAvatar), width: 120)
                 : null,
             child: u.targetUserAvatar.isEmpty
                 ? const Icon(Icons.person_outline, size: 18)

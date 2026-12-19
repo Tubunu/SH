@@ -60,6 +60,7 @@ pub struct StatusHistoryEntity {
     pub id: Option<i64>,
     pub status_id: String,
     pub username: Option<String>,
+    pub avatar: Option<String>,
     pub total_text: Option<String>,
     pub uid: String,
     pub json: String,

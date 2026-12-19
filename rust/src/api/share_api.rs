@@ -10,11 +10,13 @@
 //!   `GROUP_LIST`, `GROUP_MEMBER`, `FOLLOWER`, `BLACK_LIST`, `USER_HISTORY`, `SHARE_JSON`).
 //! - WeSync binary push frame codec helpers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use aho_corasick::AhoCorasick;
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -168,12 +170,116 @@ pub struct CachedGroupDto {
 // Global CoreEngine
 // ============================================================================
 
+/// Precompiled per-UID blacklist rules: O(1) HashSet for users + single-pass Aho-Corasick for keywords/sources.
+pub(crate) struct CompiledBlacklist {
+    empty: bool,
+    blocked_users: HashSet<String>,
+    keyword_ac: Option<AhoCorasick>,
+    source_ac: Option<AhoCorasick>,
+}
+
+impl CompiledBlacklist {
+    pub(crate) fn from_rules(rules: &[BlackListEntity]) -> Self {
+        let mut blocked_users = HashSet::new();
+        let mut keywords = Vec::new();
+        let mut sources = Vec::new();
+        for r in rules {
+            if r.state != 1 || r.key.is_empty() {
+                continue;
+            }
+            match r.type_ {
+                0 => {
+                    blocked_users.insert(r.key.clone());
+                }
+                1 => keywords.push(r.key.clone()),
+                2 => sources.push(r.key.clone()),
+                _ => {}
+            }
+        }
+        let keyword_ac = if keywords.is_empty() {
+            None
+        } else {
+            AhoCorasick::new(keywords).ok()
+        };
+        let source_ac = if sources.is_empty() {
+            None
+        } else {
+            AhoCorasick::new(sources).ok()
+        };
+        let empty = blocked_users.is_empty() && keyword_ac.is_none() && source_ac.is_none();
+        Self {
+            empty,
+            blocked_users,
+            keyword_ac,
+            source_ac,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.empty
+    }
+
+    pub(crate) fn is_status_blocked(&self, st: &Value) -> bool {
+        if self.empty {
+            return false;
+        }
+        let target = st.get("mblog").unwrap_or(st);
+        if !self.blocked_users.is_empty() {
+            let author_uid = target
+                .pointer("/user/idstr")
+                .or_else(|| target.pointer("/user/id"))
+                .map(json_id_to_string)
+                .unwrap_or_default();
+            if !author_uid.is_empty() && self.blocked_users.contains(&author_uid) {
+                return true;
+            }
+            if let Some(name) = target.pointer("/user/screen_name").and_then(|v| v.as_str()) {
+                if !name.is_empty() && self.blocked_users.contains(name) {
+                    return true;
+                }
+            }
+        }
+        if let Some(ref ac) = self.keyword_ac {
+            let text = target.get("text").and_then(|v| v.as_str()).unwrap_or_default();
+            if !text.is_empty() && ac.is_match(text) {
+                return true;
+            }
+            let retweet_text = target
+                .pointer("/retweeted_status/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if !retweet_text.is_empty() && ac.is_match(retweet_text) {
+                return true;
+            }
+        }
+        if let Some(ref ac) = self.source_ac {
+            let source = target.get("source").and_then(|v| v.as_str()).unwrap_or_default();
+            if !source.is_empty() && ac.is_match(source) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct AccountCache {
+    active_uid: Option<Option<String>>,
+    active_user: Option<Option<UserEntity>>,
+    clean_cookie: Option<Option<String>>,
+}
+
 struct CoreEngine {
     data_dir: PathBuf,
     db: DatabaseManager,
     api_cn: ApiCnClient,
     web_http: reqwest::Client,
     visitor_web: std::sync::Mutex<Option<crate::web::client::WebClient>>,
+    visitor_login_lock: tokio::sync::Mutex<()>,
+    account_cache: RwLock<AccountCache>,
+    cookie_persist_seq: std::sync::atomic::AtomicU64,
+    cookie_persist_state: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    cached_blacklist: RwLock<HashMap<String, Arc<CompiledBlacklist>>>,
 }
 
 static CORE_ENGINE: OnceLock<Arc<CoreEngine>> = OnceLock::new();
@@ -185,6 +291,7 @@ impl CoreEngine {
         let db_path = data_dir.join(DB_FILE_NAME);
         let db = DatabaseManager::open_file(&db_path).map_err(|e| e.to_string())?;
         let web_http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(8))
             .timeout(std::time::Duration::from_secs(25))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -194,10 +301,51 @@ impl CoreEngine {
             api_cn: ApiCnClient::default(),
             web_http,
             visitor_web: std::sync::Mutex::new(None),
+            visitor_login_lock: tokio::sync::Mutex::new(()),
+            account_cache: RwLock::new(AccountCache::default()),
+            cookie_persist_seq: std::sync::atomic::AtomicU64::new(0),
+            cookie_persist_state: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            cached_blacklist: RwLock::new(HashMap::new()),
         };
         engine.migrate_legacy_session_if_present()?;
         engine.restore_session_into_client()?;
         Ok(engine)
+    }
+
+    fn invalidate_account_cache(&self) {
+        if let Ok(mut g) = self.account_cache.write() {
+            *g = AccountCache::default();
+        }
+    }
+
+    fn invalidate_blacklist_cache(&self, uid: Option<&str>) {
+        if let Ok(mut g) = self.cached_blacklist.write() {
+            if let Some(u) = uid {
+                g.remove(u);
+            } else {
+                g.clear();
+            }
+        }
+    }
+
+    fn compiled_blacklist(&self, uid: &str) -> Arc<CompiledBlacklist> {
+        if let Ok(g) = self.cached_blacklist.read() {
+            if let Some(compiled) = g.get(uid) {
+                return Arc::clone(compiled);
+            }
+        }
+        let rules = match BlackListDao::new(&self.db).list_by_uid(uid, None) {
+            Ok(r) => r,
+            Err(_) => {
+                // Do not poison the cache with an empty blacklist on transient DB failure.
+                return Arc::new(CompiledBlacklist::from_rules(&[]));
+            }
+        };
+        let compiled = Arc::new(CompiledBlacklist::from_rules(&rules));
+        if let Ok(mut g) = self.cached_blacklist.write() {
+            g.insert(uid.to_string(), Arc::clone(&compiled));
+        }
+        compiled
     }
 
     /// Reads optional legacy `session.json` created by `web_api.rs` and imports into `USER`.
@@ -264,48 +412,85 @@ impl CoreEngine {
     }
 
     fn restore_session_into_client(&self) -> Result<(), String> {
+        self.invalidate_account_cache();
         let mut session = self
             .get_kv(MOBILE_GUEST_SESSION_KEY)?
             .and_then(|raw| serde_json::from_str::<MobileSession>(&raw).ok())
             .unwrap_or_default();
 
-        if let Some(uid) = self.active_uid()? {
+        let uid = self.active_uid()?;
+        let mut loaded_user: Option<UserEntity> = None;
+        let mut clean_cookie: Option<String> = None;
+        if let Some(ref uid_str) = uid {
             if let Some(mut user) = UserDao::new(&self.db)
-                .get_by_uid(&uid)
+                .get_by_uid(uid_str)
                 .map_err(|e| e.to_string())?
             {
                 if let Some(raw) = user.cookie.as_deref().filter(|s| !s.is_empty()) {
                     if let Some(cleaned) = normalize_cookie_value(&Value::String(raw.to_string())) {
                         if cleaned != raw {
-                            user.cookie = Some(cleaned);
+                            user.cookie = Some(cleaned.clone());
                             let _ = UserDao::new(&self.db).insert_or_replace(&user);
+                        }
+                        if cleaned.contains("SUB=") {
+                            clean_cookie = Some(cleaned);
                         }
                     }
                 }
                 apply_user_to_session(&user, &mut session);
+                loaded_user = Some(user);
             }
+        }
+        if let Ok(mut g) = self.account_cache.write() {
+            g.active_user = Some(loaded_user);
+            g.clean_cookie = Some(clean_cookie);
         }
         self.api_cn.set_session(session);
         Ok(())
     }
 
     fn active_uid(&self) -> Result<Option<String>, String> {
-        if let Some(uid) = self.get_kv(ACTIVE_UID_KEY)? {
-            if !uid.is_empty() {
-                return Ok(Some(uid));
+        if let Ok(g) = self.account_cache.read() {
+            if let Some(ref cached) = g.active_uid {
+                return Ok(cached.clone());
             }
         }
-        let all = UserDao::new(&self.db).get_all().map_err(|e| e.to_string())?;
-        Ok(all.first().map(|u| u.uid.clone()))
+        let resolved = if let Some(uid) = self.get_kv(ACTIVE_UID_KEY)? {
+            if !uid.is_empty() {
+                Some(uid)
+            } else {
+                let all = UserDao::new(&self.db).get_all().map_err(|e| e.to_string())?;
+                all.first().map(|u| u.uid.clone())
+            }
+        } else {
+            let all = UserDao::new(&self.db).get_all().map_err(|e| e.to_string())?;
+            all.first().map(|u| u.uid.clone())
+        };
+        if let Ok(mut g) = self.account_cache.write() {
+            g.active_uid = Some(resolved.clone());
+        }
+        Ok(resolved)
     }
 
     fn active_user(&self) -> Result<Option<UserEntity>, String> {
+        if let Ok(g) = self.account_cache.read() {
+            if let Some(ref cached) = g.active_user {
+                return Ok(cached.clone());
+            }
+        }
         let Some(uid) = self.active_uid()? else {
+            if let Ok(mut g) = self.account_cache.write() {
+                g.active_user = Some(None);
+            }
             return Ok(None);
         };
-        UserDao::new(&self.db)
+        let user = UserDao::new(&self.db)
             .get_by_uid(&uid)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if let Ok(mut g) = self.account_cache.write() {
+            g.active_user = Some(user.clone());
+        }
+        Ok(user)
     }
 
     fn persist_guest_snapshot(&self, sess: &MobileSession) -> Result<(), String> {
@@ -316,7 +501,7 @@ impl CoreEngine {
     fn get_kv(&self, key: &str) -> Result<Option<String>, String> {
         self.db
             .with_conn(|conn| {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare_cached(
                     "SELECT \"JSON\" FROM \"SHARE_JSON\" WHERE \"MODEL\" = ?1 LIMIT 1;",
                 )?;
                 let mut rows = stmt.query(params![key])?;
@@ -333,13 +518,13 @@ impl CoreEngine {
     fn set_kv(&self, key: &str, value: &str) -> Result<(), String> {
         self.db
             .with_conn(|conn| {
-                conn.execute(
+                let mut stmt = conn.prepare_cached(
                     "INSERT INTO \"SHARE_JSON\" (\"MODEL\", \"JSON\")
                      VALUES (?1, ?2)
                      ON CONFLICT(\"MODEL\") DO UPDATE SET
                         \"JSON\" = excluded.\"JSON\";",
-                    params![key, value],
                 )?;
+                stmt.execute(params![key, value])?;
                 Ok(())
             })
             .map_err(|e| e.to_string())
@@ -357,10 +542,22 @@ impl CoreEngine {
     }
 
     fn clean_active_web_cookie(&self) -> Option<String> {
-        let user = self.active_user().ok().flatten()?;
-        let raw = user.cookie.filter(|c| !c.is_empty())?;
-        let cleaned = normalize_cookie_value(&Value::String(raw))?;
-        cleaned.contains("SUB=").then_some(cleaned)
+        if let Ok(g) = self.account_cache.read() {
+            if let Some(ref cached) = g.clean_cookie {
+                return cached.clone();
+            }
+        }
+        let cleaned = self
+            .active_user()
+            .ok()
+            .flatten()
+            .and_then(|user| user.cookie.filter(|c| !c.is_empty()))
+            .and_then(|raw| normalize_cookie_value(&Value::String(raw)))
+            .filter(|c| c.contains("SUB="));
+        if let Ok(mut g) = self.account_cache.write() {
+            g.clean_cookie = Some(cleaned.clone());
+        }
+        cleaned
     }
 
     fn persist_active_web_cookie(&self, updated_cookie: &str) {
@@ -373,9 +570,49 @@ impl CoreEngine {
         if user.cookie.as_deref() == Some(updated_cookie) {
             return;
         }
-        user.cookie = Some(updated_cookie.to_string());
-        if UserDao::new(&self.db).insert_or_replace(&user).is_ok() {
-            let _ = self.restore_session_into_client();
+        let uid = user.uid.clone();
+        let owned_cookie = updated_cookie.to_string();
+        user.cookie = Some(owned_cookie.clone());
+        // Update unified in-memory account cache atomically.
+        if let Ok(mut g) = self.account_cache.write() {
+            if g.active_uid
+                .as_ref()
+                .and_then(|o| o.as_deref())
+                .is_some_and(|cur| cur != uid)
+            {
+                return;
+            }
+            g.active_user = Some(Some(user));
+            g.clean_cookie = Some(Some(owned_cookie.clone()));
+        }
+        let mut sess = self.api_cn.session();
+        sess.cookie = owned_cookie.clone();
+        self.api_cn.set_session(sess);
+
+        // Persist only the COOKIE column via UPDATE (never resurrects deleted accounts or clobbers profile/gsid).
+        let db = self.db.clone();
+        let seq = self
+            .cookie_persist_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1);
+        let persist_state = Arc::clone(&self.cookie_persist_state);
+        let do_write = move || {
+            let Ok(mut written_seqs) = persist_state.lock() else {
+                return;
+            };
+            if let Some(&last_seq) = written_seqs.get(&uid) {
+                if seq < last_seq {
+                    return;
+                }
+            }
+            if UserDao::new(&db).update_cookie(&uid, &owned_cookie).is_ok() {
+                written_seqs.insert(uid, seq);
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(do_write);
+        } else {
+            do_write();
         }
     }
 
@@ -587,9 +824,12 @@ impl CoreEngine {
                 .clone()
         };
         if force_refresh || !client.has_session() {
-            crate::web::api::guest_login(&client)
-                .await
-                .map_err(|e| e.to_string())?;
+            let _login_guard = self.visitor_login_lock.lock().await;
+            if force_refresh || !client.has_session() {
+                crate::web::api::guest_login(&client)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(client)
     }
@@ -1547,15 +1787,16 @@ pub async fn get_active_web_cookie_dual() -> Result<Option<String>, String> {
 pub async fn user_profile_dual(uid: String) -> Result<String, String> {
     let engine = core()?;
     let _ = engine.api_cn.ensure_guest_or_user().await;
-    if let Ok(v) = engine.api_cn.profile(Some(&uid), None).await {
+    let mobile_res = engine.api_cn.profile(Some(&uid), None).await;
+    if let Ok(ref v) = mobile_res {
         if v.get("userInfo").is_some() || v.pointer("/data/user").is_some() {
-            return serde_json::to_string(&v).map_err(|e| e.to_string());
+            return serde_json::to_string(v).map_err(|e| e.to_string());
         }
     }
     if let Ok(wv) = engine.web_ajax_get("ajax/profile/info", &[("uid", uid.clone())]).await {
         return serde_json::to_string(&wv).map_err(|e| e.to_string());
     }
-    let val = engine.api_cn.profile(Some(&uid), None).await.map_err(|e| e.to_string())?;
+    let val = mobile_res.map_err(|e| e.to_string())?;
     serde_json::to_string(&val).map_err(|e| e.to_string())
 }
 
@@ -1569,9 +1810,11 @@ pub async fn user_timeline_dual(
     let engine = core()?;
     let mut best: Option<Value> = None;
     let mut last_err: Option<String> = None;
+    let mut tried_web_mymblog = false;
 
     // Web-only accounts without a mobile gsid use weibo.com/ajax/statuses/mymblog first.
     if !engine.active_session_has_gsid() && engine.clean_active_web_cookie().is_some() {
+        tried_web_mymblog = true;
         match engine
             .web_ajax_get(
                 "ajax/statuses/mymblog",
@@ -1583,7 +1826,6 @@ pub async fn user_timeline_dual(
             )
             .await
         {
-            Ok(wv) if !statuses_empty(&wv) => best = Some(wv),
             Ok(wv) => best = Some(wv),
             Err(e) => last_err = Some(e),
         }
@@ -1601,21 +1843,24 @@ pub async fn user_timeline_dual(
                 .profile_statuses(&uid, cid.as_deref(), feature, count, page)
                 .await
             {
-                Ok(card_val) => {
-                    let cards = extract_mblogs_from_cardlist(&card_val);
+                Ok(mut card_val) => {
+                    let since_id = card_val.pointer("/cardlistInfo/since_id").cloned().unwrap_or(Value::Null);
+                    let total = card_val.pointer("/cardlistInfo/total").cloned().unwrap_or(Value::Null);
+                    let has_cards = card_val.get("cards").is_some();
+                    let cards = take_mblogs_from_cardlist(&mut card_val);
                     if !cards.is_empty() {
                         let card_count = cards.len();
                         best = Some(json!({
                             "statuses": cards,
-                            "since_id": card_val.pointer("/cardlistInfo/since_id").cloned().unwrap_or(Value::Null),
-                            "total_number": card_val.pointer("/cardlistInfo/total").cloned().unwrap_or(Value::Null),
+                            "since_id": since_id,
+                            "total_number": total,
                             "hasmore": card_count >= 8,
                         }));
                         break;
-                    } else if best.is_none() && card_val.get("cards").is_some() {
+                    } else if best.is_none() && has_cards {
                         best = Some(json!({
                             "statuses": [],
-                            "total_number": card_val.pointer("/cardlistInfo/total").cloned().unwrap_or(json!(0)),
+                            "total_number": if total.is_null() { json!(0) } else { total },
                         }));
                     }
                 }
@@ -1642,8 +1887,11 @@ pub async fn user_timeline_dual(
         }
     }
 
-    // Fallback 2: weibo.com/ajax/statuses/mymblog when web SUB cookie is available
-    if best.as_ref().is_none_or(statuses_empty) && engine.clean_active_web_cookie().is_some() {
+    // Fallback 2: weibo.com/ajax/statuses/mymblog when web SUB cookie is available (skip if already tried)
+    if !tried_web_mymblog
+        && best.as_ref().is_none_or(statuses_empty)
+        && engine.clean_active_web_cookie().is_some()
+    {
         match engine
             .web_ajax_get(
                 "ajax/statuses/mymblog",
@@ -1829,6 +2077,7 @@ fn absorb_unread_object(
     dm_direct: &mut i64,
     dm_friends: &mut i64,
     dm_groups: &mut i64,
+    dm_seen: &mut bool,
 ) {
     if let Some(v) = first_int_by_keys(obj, &["cmt", "comment", "comments", "comment_to_me", "comments_to_me"]) {
         *cmt = (*cmt).max(v);
@@ -1844,12 +2093,15 @@ fn absorb_unread_object(
     }
     if let Some(v) = first_int_by_keys(obj, &["dm", "dm_single"]) {
         *dm_direct = (*dm_direct).max(v);
+        *dm_seen = true;
     }
     if let Some(v) = obj.get("page_friends_to_me").and_then(json_non_neg_i64) {
         *dm_friends = (*dm_friends).max(v);
+        *dm_seen = true;
     }
     if let Some(v) = obj.get("page_group_to_me").and_then(json_non_neg_i64) {
         *dm_groups = (*dm_groups).max(v);
+        *dm_seen = true;
     }
 
     if let Some(apps) = obj.get("apps").and_then(|v| v.as_array()) {
@@ -1884,6 +2136,7 @@ fn absorb_unread_object(
                 }
                 "dm" | "dm_single" | "chat" | "message" | "私信" => {
                     *dm_direct = (*dm_direct).max(v);
+                    *dm_seen = true;
                 }
                 _ => {}
             }
@@ -1901,16 +2154,17 @@ fn absorb_unread_object(
                 dm_direct,
                 dm_friends,
                 dm_groups,
+                dm_seen,
             );
         }
     }
 }
 
-fn merge_web_unread_values(
+fn merge_web_unread_values_with_meta(
     ajax_val: Option<&Value>,
     m_val: Option<&Value>,
     dm_val: Option<&Value>,
-) -> Value {
+) -> (Value, bool) {
     let mut cmt = 0i64;
     let mut mention_status = 0i64;
     let mut mention_cmt = 0i64;
@@ -1918,6 +2172,7 @@ fn merge_web_unread_values(
     let mut dm_direct = 0i64;
     let mut dm_friends = 0i64;
     let mut dm_groups = 0i64;
+    let mut dm_seen = false;
 
     for src in [ajax_val, m_val].into_iter().flatten() {
         if let Some(top) = src.as_object() {
@@ -1930,6 +2185,7 @@ fn merge_web_unread_values(
                 &mut dm_direct,
                 &mut dm_friends,
                 &mut dm_groups,
+                &mut dm_seen,
             );
             if let Some(data) = top.get("data").and_then(|v| v.as_object()) {
                 absorb_unread_object(
@@ -1941,6 +2197,7 @@ fn merge_web_unread_values(
                     &mut dm_direct,
                     &mut dm_friends,
                     &mut dm_groups,
+                    &mut dm_seen,
                 );
             }
         }
@@ -1950,7 +2207,7 @@ fn merge_web_unread_values(
     let dm_total = dm_direct.max(dm_friends + dm_groups).max(dm_contacts);
     let page_friends = dm_friends.max(dm_total.saturating_sub(dm_groups));
 
-    serde_json::json!({
+    let value = serde_json::json!({
         "cmt": cmt,
         "mention_status": mention_status,
         "mention_cmt": mention_cmt,
@@ -1958,7 +2215,17 @@ fn merge_web_unread_values(
         "dm": dm_total,
         "page_friends_to_me": page_friends,
         "page_group_to_me": dm_groups,
-    })
+    });
+    (value, dm_seen)
+}
+
+#[cfg(test)]
+fn merge_web_unread_values(
+    ajax_val: Option<&Value>,
+    m_val: Option<&Value>,
+    dm_val: Option<&Value>,
+) -> Value {
+    merge_web_unread_values_with_meta(ajax_val, m_val, dm_val).0
 }
 
 pub async fn unread_count_dual() -> Result<String, String> {
@@ -1974,13 +2241,9 @@ pub async fn unread_count_dual() -> Result<String, String> {
             engine.web_ajax_get("ajax/message/unreadHint", &[]),
             engine.m_weibo_get("api/remind/unread", &[]),
         );
-        let preliminary = merge_web_unread_values(ajax_res.as_ref().ok(), m_res.as_ref().ok(), None);
-        let has_hint_dm = preliminary
-            .get("dm")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0)
-            > 0;
-        let dm_val = if has_hint_dm {
+        let (_, has_dm_field) =
+            merge_web_unread_values_with_meta(ajax_res.as_ref().ok(), m_res.as_ref().ok(), None);
+        let dm_val = if has_dm_field {
             None
         } else {
             let contacts_query = vec![
@@ -2007,7 +2270,7 @@ pub async fn unread_count_dual() -> Result<String, String> {
                     .ok(),
             }
         };
-        let merged = merge_web_unread_values(
+        let (merged, _) = merge_web_unread_values_with_meta(
             ajax_res.as_ref().ok(),
             m_res.as_ref().ok(),
             dm_val.as_ref(),
@@ -2835,31 +3098,43 @@ pub async fn translate_status_dual(idstr: String, locale: String) -> Result<Stri
 
 pub async fn hot_search_bands_dual() -> Result<String, String> {
     let engine = core()?;
-    let _ = engine.api_cn.ensure_guest_or_user().await;
-    let mobile_res = engine
-        .api_cn
-        .cardlist(
-            "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
-            1,
-            None,
-        )
-        .await;
-    let band_res = engine
-        .web_ajax_get_or_visitor("ajax/statuses/hot_band", &[])
-        .await;
-    let realtime_res = engine
-        .web_ajax_get_or_visitor("ajax/side/hotSearch", &[])
-        .await;
+    let (mobile_res, band_res, realtime_res) = tokio::join!(
+        async {
+            let _ = engine.api_cn.ensure_guest_or_user().await;
+            engine
+                .api_cn
+                .cardlist(
+                    "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
+                    1,
+                    None,
+                )
+                .await
+        },
+        engine.web_ajax_get_or_visitor("ajax/statuses/hot_band", &[]),
+        engine.web_ajax_get_or_visitor("ajax/side/hotSearch", &[]),
+    );
 
     let mobile = mobile_res.ok().unwrap_or(Value::Null);
-    let band = band_res.as_ref().ok().cloned().unwrap_or(Value::Null);
-    let realtime = realtime_res.as_ref().ok().cloned().unwrap_or(Value::Null);
+    let mut err_msg: Option<String> = None;
+    let band = match band_res {
+        Ok(v) => v,
+        Err(e) => {
+            err_msg = Some(e);
+            Value::Null
+        }
+    };
+    let realtime = match realtime_res {
+        Ok(v) => v,
+        Err(e) => {
+            if err_msg.is_none() {
+                err_msg = Some(e);
+            }
+            Value::Null
+        }
+    };
 
     if mobile.is_null() && band.is_null() && realtime.is_null() {
-        return Err(band_res
-            .err()
-            .or_else(|| realtime_res.err())
-            .unwrap_or_else(|| "加载热搜失败".to_string()));
+        return Err(err_msg.unwrap_or_else(|| "加载热搜失败".to_string()));
     }
     Ok(serde_json::json!({
         "mobile": mobile,
@@ -3556,7 +3831,7 @@ pub async fn history_record_status(
     uid: String,
     status_id: String,
     username: String,
-    _avatar: String,
+    avatar: String,
     total_text: String,
     status_json: String,
 ) -> Result<i64, String> {
@@ -3565,14 +3840,43 @@ pub async fn history_record_status(
         id: None,
         status_id,
         username: non_empty(username),
+        avatar: non_empty(avatar),
         total_text: non_empty(total_text),
         uid,
         json: status_json,
         create_at: now_millis(),
     };
-    HistoryDao::new(&engine.db)
-        .record_status_view(&entity)
-        .map_err(|e| e.to_string())
+    let db = engine.db.clone();
+    tokio::task::spawn_blocking(move || {
+        HistoryDao::new(&db)
+            .record_status_view(&entity)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Minimal deserialization target for legacy history rows missing the `AVATAR` column.
+/// Avoids allocating a full `serde_json::Value` DOM tree just to extract one string.
+fn extract_avatar_fast(json: &str) -> String {
+    #[derive(Deserialize)]
+    struct AvatarWrap<'a> {
+        #[serde(borrow, default)]
+        user: Option<AvatarUser<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct AvatarUser<'a> {
+        #[serde(borrow, default)]
+        avatar_hd: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow, default)]
+        profile_image_url: Option<std::borrow::Cow<'a, str>>,
+    }
+    serde_json::from_str::<AvatarWrap<'_>>(json)
+        .ok()
+        .and_then(|w| w.user)
+        .and_then(|u| u.avatar_hd.or(u.profile_image_url))
+        .map(|s| s.into_owned())
+        .unwrap_or_default()
 }
 
 pub async fn history_list_statuses(
@@ -3580,21 +3884,21 @@ pub async fn history_list_statuses(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<StatusHistoryDto>, String> {
-    let list = HistoryDao::new(&core()?.db)
-        .list_status_history(&uid, limit as usize, offset as usize)
-        .map_err(|e| e.to_string())?;
+    let db = core()?.db.clone();
+    let list = tokio::task::spawn_blocking(move || {
+        HistoryDao::new(&db)
+            .list_status_history(&uid, limit as usize, offset as usize)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(list
         .into_iter()
         .map(|h| {
-            let avatar = serde_json::from_str::<Value>(&h.json)
-                .ok()
-                .and_then(|v| {
-                    v.pointer("/user/avatar_hd")
-                        .or_else(|| v.pointer("/user/profile_image_url"))
-                        .and_then(|s| s.as_str())
-                        .map(str::to_string)
-                })
-                .unwrap_or_default();
+            let avatar = match h.avatar {
+                Some(a) if !a.is_empty() => a,
+                _ => extract_avatar_fast(&h.json),
+            };
             StatusHistoryDto {
                 id: h.id.unwrap_or(0),
                 status_id: h.status_id,
@@ -3677,6 +3981,8 @@ pub async fn blacklist_upsert(
     state: i32,
     black_type: i32,
 ) -> Result<i64, String> {
+    let engine = core()?;
+    let uid_for_cache = uid.clone();
     let entity = BlackListEntity {
         id: None,
         key,
@@ -3686,35 +3992,33 @@ pub async fn blacklist_upsert(
         state,
         black_type,
     };
-    BlackListDao::new(&core()?.db)
+    let id = BlackListDao::new(&engine.db)
         .insert(&entity)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    engine.invalidate_blacklist_cache(Some(&uid_for_cache));
+    Ok(id)
 }
 
 pub async fn blacklist_toggle(id: i64, state: i32) -> Result<bool, String> {
-    core()?
-        .db
-        .with_conn(|conn| {
-            let affected = conn.execute(
-                "UPDATE \"BLACK_LIST\" SET \"STATE\" = ?1 WHERE \"_id\" = ?2;",
-                params![state, id],
-            )?;
-            Ok(affected > 0)
-        })
-        .map_err(|e| e.to_string())
+    let engine = core()?;
+    let ok = BlackListDao::new(&engine.db)
+        .update_state(id, state)
+        .map_err(|e| e.to_string())?;
+    if ok {
+        engine.invalidate_blacklist_cache(None);
+    }
+    Ok(ok)
 }
 
 pub async fn blacklist_delete(id: i64) -> Result<bool, String> {
-    core()?
-        .db
-        .with_conn(|conn| {
-            let affected = conn.execute(
-                "DELETE FROM \"BLACK_LIST\" WHERE \"_id\" = ?1;",
-                params![id],
-            )?;
-            Ok(affected > 0)
-        })
-        .map_err(|e| e.to_string())
+    let engine = core()?;
+    let ok = BlackListDao::new(&engine.db)
+        .delete_by_id(id)
+        .map_err(|e| e.to_string())?;
+    if ok {
+        engine.invalidate_blacklist_cache(None);
+    }
+    Ok(ok)
 }
 
 /// Exports `BLACK_LIST` rules into a JSON string compatible with `.share_backup`.
@@ -3729,7 +4033,8 @@ pub async fn blacklist_export_backup(uid: String) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Imports rules from a `.share_backup` JSON string (or bare JSON array) into `BLACK_LIST`.
+/// Imports rules from a `.share_backup` JSON string (or bare JSON array) into `BLACK_LIST`
+/// using a single batched SQLite transaction with a cached prepared statement.
 pub async fn blacklist_import_backup(uid: String, backup_json: String) -> Result<usize, String> {
     let val: Value = serde_json::from_str(&backup_json)
         .map_err(|e| format!("Invalid .share_backup JSON: {e}"))?;
@@ -3739,8 +4044,7 @@ pub async fn blacklist_import_backup(uid: String, backup_json: String) -> Result
         .or_else(|| val.as_array())
         .ok_or_else(|| "Backup JSON missing 'black_list' array".to_string())?;
 
-    let dao = BlackListDao::new(&core()?.db);
-    let mut count = 0usize;
+    let mut batch = Vec::with_capacity(arr.len());
     for item in arr {
         let key = item
             .get("key")
@@ -3774,7 +4078,7 @@ pub async fn blacklist_import_backup(uid: String, backup_json: String) -> Result
             .and_then(|v| v.as_i64())
             .unwrap_or(1) as i32;
 
-        dao.insert(&BlackListEntity {
+        batch.push(BlackListEntity {
             id: None,
             key,
             uid: uid.clone(),
@@ -3782,10 +4086,19 @@ pub async fn blacklist_import_backup(uid: String, backup_json: String) -> Result
             type_: rule_type,
             state,
             black_type,
-        })
-        .map_err(|e| e.to_string())?;
-        count += 1;
+        });
     }
+
+    let engine = core()?;
+    let db = engine.db.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        BlackListDao::new(&db)
+            .insert_batch(&batch)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    engine.invalidate_blacklist_cache(Some(&uid));
     Ok(count)
 }
 
@@ -3943,7 +4256,12 @@ pub async fn share_json_get(key: String) -> Result<Option<String>, String> {
 }
 
 pub async fn share_json_set(key: String, value: String) -> Result<(), String> {
-    core()?.set_kv(&key, &value)
+    let engine = core()?;
+    engine.set_kv(&key, &value)?;
+    if key == ACTIVE_UID_KEY {
+        engine.invalidate_account_cache();
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -4099,16 +4417,13 @@ fn apply_blacklist_to_response(engine: &CoreEngine, val: &mut Value) {
 }
 
 fn filter_value_with_uid(engine: &CoreEngine, uid: &str, val: &mut Value) {
-    let Ok(rules) = BlackListDao::new(&engine.db).list_by_uid(uid, None) else {
-        return;
-    };
-    let active_rules: Vec<BlackListEntity> = rules.into_iter().filter(|r| r.state == 1).collect();
-    if active_rules.is_empty() {
+    let compiled = engine.compiled_blacklist(uid);
+    if compiled.is_empty() {
         return;
     }
 
     let filter_arr = |items: &mut Vec<Value>| {
-        items.retain(|st| !is_status_blocked(st, &active_rules));
+        items.retain(|st| !compiled.is_status_blocked(st));
     };
 
     if let Some(arr) = val.get_mut("statuses").and_then(|v| v.as_array_mut()) {
@@ -4118,53 +4433,6 @@ fn filter_value_with_uid(engine: &CoreEngine, uid: &str, val: &mut Value) {
     } else if let Some(arr) = val.as_array_mut() {
         filter_arr(arr);
     }
-}
-
-fn is_status_blocked(st: &Value, rules: &[BlackListEntity]) -> bool {
-    let target = st.get("mblog").unwrap_or(st);
-    let author_uid = target
-        .pointer("/user/idstr")
-        .or_else(|| target.pointer("/user/id"))
-        .map(json_id_to_string)
-        .unwrap_or_default();
-    let author_name = target
-        .pointer("/user/screen_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let text = target.get("text").and_then(|v| v.as_str()).unwrap_or_default();
-    let retweet_text = target
-        .pointer("/retweeted_status/text")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let source = target
-        .get("source")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-
-    for r in rules {
-        if r.state != 1 || r.key.is_empty() {
-            continue;
-        }
-        match r.type_ {
-            0 => {
-                if r.key == author_uid || r.key == author_name {
-                    return true;
-                }
-            }
-            1 => {
-                if text.contains(&r.key) || retweet_text.contains(&r.key) {
-                    return true;
-                }
-            }
-            2 => {
-                if source.contains(&r.key) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 fn user_to_summary(u: &UserEntity, active_uid: Option<&str>) -> AccountSummary {
@@ -4466,6 +4734,26 @@ fn clean_and_sort_chronological_statuses(val: &mut Value) {
     }
 }
 
+fn take_mblogs_from_cardlist(val: &mut Value) -> Vec<Value> {
+    fn collect_cards(cards: &mut [Value], out: &mut Vec<Value>) {
+        for c in cards {
+            if let Some(mblog) = c.get_mut("mblog") {
+                if mblog.is_object() {
+                    out.push(mblog.take());
+                }
+            }
+            if let Some(sub) = c.get_mut("card_group").and_then(|v| v.as_array_mut()) {
+                collect_cards(sub, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(cards) = val.get_mut("cards").and_then(|v| v.as_array_mut()) {
+        collect_cards(cards, &mut out);
+    }
+    out
+}
+
 fn extract_mblogs_from_cardlist(val: &Value) -> Vec<Value> {
     fn collect_cards(cards: &[Value], out: &mut Vec<Value>) {
         for c in cards {
@@ -4668,10 +4956,11 @@ mod tests {
         let st_src = json!({"user": {"idstr": "111", "screen_name": "C"}, "text": "ok", "source": "<a>营销号客户端</a>"});
         let st_ok = json!({"user": {"idstr": "111", "screen_name": "D"}, "text": "包含已暂停关键词但正常", "source": "Share"});
 
-        assert!(is_status_blocked(&st_user, &rules));
-        assert!(is_status_blocked(&st_kw, &rules));
-        assert!(is_status_blocked(&st_src, &rules));
-        assert!(!is_status_blocked(&st_ok, &rules));
+        let compiled = CompiledBlacklist::from_rules(&rules);
+        assert!(compiled.is_status_blocked(&st_user));
+        assert!(compiled.is_status_blocked(&st_kw));
+        assert!(compiled.is_status_blocked(&st_src));
+        assert!(!compiled.is_status_blocked(&st_ok));
     }
 
     #[test]
@@ -4904,6 +5193,22 @@ mod tests {
         assert_eq!(merged["dm"], 3);
         assert_eq!(merged["page_group_to_me"], 1);
         assert_eq!(merged["page_friends_to_me"], 2);
+    }
+
+    #[test]
+    fn test_merge_web_unread_values_reports_dm_presence() {
+        let ajax_no_dm = serde_json::json!({"cmt": 2});
+        let m_no_dm = serde_json::json!({"data": {"attitude": 1}});
+        let (_, seen_none) =
+            merge_web_unread_values_with_meta(Some(&ajax_no_dm), Some(&m_no_dm), None);
+        assert!(!seen_none, "DM fallback must run when upstream omits DM keys");
+
+        let (_, seen_empty) = merge_web_unread_values_with_meta(None, None, None);
+        assert!(!seen_empty, "DM fallback must run when both upstream calls fail");
+
+        let m_zero_dm = serde_json::json!({"data": {"dm": 0}});
+        let (_, seen_zero) = merge_web_unread_values_with_meta(Some(&ajax_no_dm), Some(&m_zero_dm), None);
+        assert!(seen_zero, "DM field explicitly present with 0 must skip fallback");
     }
 
     #[test]

@@ -301,6 +301,11 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   @override
   Widget build(BuildContext context) {
     final swipeTabs = ref.watch(settingsProvider).statusDetailTabScroll;
+    final headSlivers = (_visited.contains(0) || _visited.contains(2))
+        ? _headSlivers()
+        : const <Widget>[];
+    final repostSlivers = _visited.contains(0) ? headSlivers : const <Widget>[];
+    final likersSlivers = _visited.contains(2) ? headSlivers : const <Widget>[];
     return Scaffold(
       appBar: AppBar(
         title: const Text('微博正文'),
@@ -356,17 +361,17 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                     controller: _pageController,
                     onPageChanged: (i) => _selectTab(i, animatePage: false),
                     children: [
-                      _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: _headSlivers())),
+                      _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: repostSlivers)),
                       _tabSlot(1, _commentView()),
-                      _tabSlot(2, LikersList(statusId: _status.id, headSlivers: _headSlivers())),
+                      _tabSlot(2, LikersList(statusId: _status.id, headSlivers: likersSlivers)),
                     ],
                   )
                 : IndexedStack(
                     index: _tab,
                     children: [
-                      _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: _headSlivers())),
+                      _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: repostSlivers)),
                       _tabSlot(1, _commentView()),
-                      _tabSlot(2, LikersList(statusId: _status.id, headSlivers: _headSlivers())),
+                      _tabSlot(2, LikersList(statusId: _status.id, headSlivers: likersSlivers)),
                     ],
                   ),
           ),
@@ -778,7 +783,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                 width: 34,
                 height: 34,
                 child: comment.user?.avatar.isNotEmpty == true
-                    ? Image.network(comment.user!.avatar, fit: BoxFit.cover,
+                    ? Image.network(comment.user!.avatar, cacheWidth: 102, fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => ColoredBox(
                               color: ShareColors.placeholder,
                               child: Icon(Icons.person, size: 18, color: ShareColors.textHint),
@@ -860,6 +865,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                               comment.pics[i].url,
                               width: 78,
                               height: 78,
+                              cacheWidth: 234,
                               fit: BoxFit.cover,
                               errorBuilder: (_, _, _) => Container(
                                 width: 78,
@@ -1068,6 +1074,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                     reply.pics[i].url,
                     width: 56,
                     height: 56,
+                    cacheWidth: 168,
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => Container(
                       width: 56,

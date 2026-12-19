@@ -61,28 +61,27 @@ class _LongImagePageState extends State<LongImagePage> {
   }
 
   Future<void> _prepareData() async {
-    Status expanded = _status;
-    try {
-      expanded = await WeiboApi.instance.expandStatusLongText(_status);
-    } catch (_) {}
+    final expandFuture = WeiboApi.instance
+        .expandStatusLongText(_status)
+        .catchError((_) => _status);
+    final needComments = _comments.isEmpty && _status.comments > 0;
+    final commentsFuture = needComments
+        ? WeiboApi.instance
+            .comments(
+              statusId: _status.id,
+              authorUid: _status.user?.id ?? '',
+              flow: 0,
+              count: 15,
+            )
+            .then<List<Comment>>((p) => p.items)
+            .catchError((_) => _comments)
+        : Future<List<Comment>>.value(_comments);
 
-    List<Comment> loadedComments = _comments;
-    if (loadedComments.isEmpty && _status.comments > 0) {
-      try {
-        final page = await WeiboApi.instance.comments(
-          statusId: _status.id,
-          authorUid: _status.user?.id ?? '',
-          flow: 0,
-          count: 15,
-        );
-        loadedComments = page.items;
-      } catch (_) {}
-    }
-
+    final results = await Future.wait<Object>([expandFuture, commentsFuture]);
     if (!mounted) return;
     setState(() {
-      _status = expanded;
-      _comments = loadedComments;
+      _status = results[0] as Status;
+      _comments = results[1] as List<Comment>;
       _loadingDetails = false;
     });
   }
@@ -105,21 +104,22 @@ class _LongImagePageState extends State<LongImagePage> {
   }
 
   Future<void> _precachePosterImages() async {
-    final urls = <String>[
-      if (_status.user?.avatar.isNotEmpty == true) _status.user!.avatar,
+    final targets = <(String, int)>{
+      if (_status.user?.avatar.isNotEmpty == true) (_status.user!.avatar, 132),
       if (_status.retweeted?.user?.avatar.isNotEmpty == true)
-        _status.retweeted!.user!.avatar,
-      ..._posterImageUrls(),
-    ];
-    for (final c in _visibleComments) {
-      if (c.user?.avatar.isNotEmpty == true) urls.add(c.user!.avatar);
-    }
+        (_status.retweeted!.user!.avatar, 132),
+      for (final url in _posterImageUrls()) (url, 950),
+      for (final c in _visibleComments)
+        if (c.user?.avatar.isNotEmpty == true) (c.user!.avatar, 78),
+    };
     await Future.wait(
-      urls.toSet().map((url) async {
+      targets.map((entry) async {
         try {
           if (!mounted) return;
-          await precacheImage(NetworkImage(url), context)
-              .timeout(const Duration(seconds: 6));
+          await precacheImage(
+            ResizeImage(NetworkImage(entry.$1), width: entry.$2),
+            context,
+          ).timeout(const Duration(seconds: 6));
         } catch (_) {}
       }),
     );
@@ -138,9 +138,17 @@ class _LongImagePageState extends State<LongImagePage> {
       final boundary =
           _posterKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
       if (boundary == null) return null;
-      final image = await boundary.toImage(pixelRatio: 2.5);
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      return data?.buffer.asUint8List();
+      const maxOutputHeight = 12000.0;
+      final logicalH = math.max(1.0, boundary.size.height);
+      final pixelRatio =
+          math.min(2.5, maxOutputHeight / logicalH).clamp(1.0, 2.5);
+      final image = await boundary.toImage(pixelRatio: pixelRatio);
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        return data?.buffer.asUint8List();
+      } finally {
+        image.dispose();
+      }
     } catch (_) {
       return null;
     } finally {
@@ -463,7 +471,7 @@ class _PosterCanvas extends StatelessWidget {
                 width: 44,
                 height: 44,
                 child: (user?.avatar.isNotEmpty == true)
-                    ? Image.network(user!.avatar, fit: BoxFit.cover)
+                    ? Image.network(user!.avatar, cacheWidth: 132, fit: BoxFit.cover)
                     : ColoredBox(color: dividerColor),
               ),
             ),
@@ -678,6 +686,7 @@ class _PosterCanvas extends StatelessWidget {
             borderRadius: BorderRadius.circular(6),
             child: Image.network(
               pics[i].large ?? pics[i].url,
+              cacheWidth: 950,
               fit: BoxFit.fitWidth,
               errorBuilder: (_, _, _) => Container(
                 height: 120,
@@ -737,7 +746,7 @@ class _PosterCanvas extends StatelessWidget {
         children: [
           AspectRatio(
             aspectRatio: 16 / 9,
-            child: Image.network(coverUrl, fit: BoxFit.cover),
+            child: Image.network(coverUrl, cacheWidth: 950, fit: BoxFit.cover),
           ),
           Container(
             width: 40,
@@ -768,7 +777,7 @@ class _PosterCanvas extends StatelessWidget {
               width: 26,
               height: 26,
               child: (c.user?.avatar.isNotEmpty == true)
-                  ? Image.network(c.user!.avatar, fit: BoxFit.cover)
+                  ? Image.network(c.user!.avatar, cacheWidth: 78, fit: BoxFit.cover)
                   : ColoredBox(color: dividerColor),
             ),
           ),
@@ -845,6 +854,7 @@ class _WatermarkPainter extends CustomPainter {
       }
     }
     canvas.restore();
+    painter.dispose();
   }
 
   @override
