@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -82,12 +83,16 @@ class ShareColors {
       return;
     }
 
+    final isApple = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS;
     pageBg = preset.windowBg;
     mainBg = preset.mainBg;
     cardBg = preset.cardBg;
     repostBg = preset.repostBg;
     divider = preset.divider;
-    textPrimary = preset.textPrimary;
+    textPrimary = (!preset.dark && isApple)
+        ? Color.lerp(preset.textPrimary, Colors.black, 0.28)!
+        : preset.textPrimary;
     textSecondary = preset.textSecondary;
     textHint = preset.textTertiary;
 
@@ -139,6 +144,33 @@ class _SelectedColorProperty implements WidgetStateProperty<Color?> {
   int get hashCode => selectedColor.hashCode;
 }
 
+@immutable
+class ShareTypography extends ThemeExtension<ShareTypography> {
+  final FontWeight bodyFontWeight;
+  final FontWeight nameFontWeight;
+
+  const ShareTypography({
+    required this.bodyFontWeight,
+    required this.nameFontWeight,
+  });
+
+  @override
+  ShareTypography copyWith({
+    FontWeight? bodyFontWeight,
+    FontWeight? nameFontWeight,
+  }) =>
+      ShareTypography(
+        bodyFontWeight: bodyFontWeight ?? this.bodyFontWeight,
+        nameFontWeight: nameFontWeight ?? this.nameFontWeight,
+      );
+
+  @override
+  ShareTypography lerp(ThemeExtension<ShareTypography>? other, double t) {
+    if (other is! ShareTypography) return this;
+    return t < 0.5 ? this : other;
+  }
+}
+
 class ShareTheme {
   static Object? _lastCacheKey;
   static int _lastAppliedEpoch = -1;
@@ -148,8 +180,18 @@ class ShareTheme {
     ShareThemePreset preset, {
     AppSettings? settings,
   }) {
+    final isApple = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    final bodyWeight = settings?.bodyFontWeight ?? FontWeight.w400;
+    final nameWeight =
+        settings?.nameFontWeight ?? (isApple ? FontWeight.w600 : FontWeight.w500);
+    final fontFamily = isApple ? 'PingFang SC' : null;
+    final fontFamilyFallback =
+        isApple ? const ['PingFang SC', '.SF UI Text', 'Heiti SC'] : null;
+
     final custom = settings?.customTheme;
     final cacheKey = (
+      defaultTargetPlatform,
       preset.key,
       preset.dark,
       preset.isTransparent,
@@ -159,6 +201,8 @@ class ShareTheme {
       settings?.accentColorFollowTheme ?? false,
       settings?.toolBarColorTheme ?? false,
       settings?.transparentWhiteFont ?? (custom?.lightFont ?? false),
+      bodyWeight,
+      nameWeight,
       custom?.primaryColor.toARGB32() ?? 0,
       custom?.accentColor.toARGB32() ?? 0,
       custom?.lightFont ?? false,
@@ -177,6 +221,8 @@ class ShareTheme {
 
     final base = ThemeData(
       useMaterial3: true,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFamilyFallback,
       brightness: isDark ? Brightness.dark : Brightness.light,
       colorScheme: ColorScheme.fromSeed(
         seedColor: ShareColors.themeColor,
@@ -220,8 +266,10 @@ class ShareTheme {
         ),
         titleTextStyle: TextStyle(
           color: ShareColors.toolbarFg,
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFamilyFallback,
           fontSize: 17,
-          fontWeight: FontWeight.w500,
+          fontWeight: isApple ? FontWeight.w600 : FontWeight.w500,
         ),
       ),
       dividerTheme: DividerThemeData(
@@ -238,6 +286,8 @@ class ShareTheme {
       textTheme: base.textTheme.apply(
         bodyColor: ShareColors.textPrimary,
         displayColor: ShareColors.textPrimary,
+        fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallback,
       ),
       iconTheme: IconThemeData(color: ShareColors.textPrimary, size: 22),
       switchTheme: SwitchThemeData(
@@ -246,6 +296,12 @@ class ShareTheme {
           ShareColors.accent.withValues(alpha: 0.45),
         ),
       ),
+      extensions: <ThemeExtension<dynamic>>[
+        ShareTypography(
+          bodyFontWeight: bodyWeight,
+          nameFontWeight: nameWeight,
+        ),
+      ],
     );
     _lastCacheKey = cacheKey;
     _lastThemeData = built;

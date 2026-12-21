@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../core/emotions.dart';
 import '../../core/models.dart';
 import '../../core/offline_emoticons.dart';
+import '../app_theme.dart';
 
 /// Renders Weibo rich text: plain text + offline/online emoticon images + tappable
 /// #topics#, @mentions, and links.
@@ -17,7 +18,7 @@ class WeiboRichText extends StatefulWidget {
   final int? maxLines;
   final Color color;
   final Color linkColor;
-  final FontWeight fontWeight;
+  final FontWeight? fontWeight;
   final double height;
   final void Function(RichSegment segment)? onTapSegment;
 
@@ -28,7 +29,7 @@ class WeiboRichText extends StatefulWidget {
     this.maxLines,
     this.color = const Color(0xFF1A1A1A),
     this.linkColor = const Color(0xFF507DAF),
-    this.fontWeight = FontWeight.w400,
+    this.fontWeight,
     this.height = 1.45,
     this.onTapSegment,
   });
@@ -42,6 +43,7 @@ class _WeiboRichTextState extends State<WeiboRichText> {
   List<InlineSpan>? _cachedSpans;
   bool _listeningEmotions = false;
   int _builtEmoticonVersion = -1;
+  FontWeight? _builtFontWeight;
 
   bool get _mightNeedEmotions =>
       widget.html.contains('[') || widget.html.contains('<img');
@@ -103,13 +105,16 @@ class _WeiboRichTextState extends State<WeiboRichText> {
     _recognizers.clear();
   }
 
-  List<InlineSpan> _buildSpans() {
+  List<InlineSpan> _buildSpans(FontWeight effectiveWeight) {
     final version = EmoticonRegistry.instance.version.value;
     final cached = _cachedSpans;
-    if (cached != null && _builtEmoticonVersion == version) {
+    if (cached != null &&
+        _builtEmoticonVersion == version &&
+        _builtFontWeight == effectiveWeight) {
       return cached;
     }
     _builtEmoticonVersion = version;
+    _builtFontWeight = effectiveWeight;
     _disposeRecognizers();
     final segments = RichTextParser.parse(widget.html);
     final emojiSize = widget.fontSize * 1.24;
@@ -135,7 +140,11 @@ class _WeiboRichTextState extends State<WeiboRichText> {
                 gaplessPlayback: true,
                 errorBuilder: (_, _, _) => Text(
                   seg.text,
-                  style: TextStyle(fontSize: widget.fontSize, color: widget.color),
+                  style: TextStyle(
+                    fontSize: widget.fontSize,
+                    color: widget.color,
+                    fontWeight: effectiveWeight,
+                  ),
                 ),
               ),
             ),
@@ -155,7 +164,11 @@ class _WeiboRichTextState extends State<WeiboRichText> {
                 gaplessPlayback: true,
                 errorBuilder: (_, _, _) => Text(
                   seg.text,
-                  style: TextStyle(fontSize: widget.fontSize, color: widget.color),
+                  style: TextStyle(
+                    fontSize: widget.fontSize,
+                    color: widget.color,
+                    fontWeight: effectiveWeight,
+                  ),
                 ),
               ),
             ),
@@ -181,7 +194,7 @@ class _WeiboRichTextState extends State<WeiboRichText> {
           fontSize: widget.fontSize,
           height: widget.height,
           color: isLink ? widget.linkColor : widget.color,
-          fontWeight: widget.fontWeight,
+          fontWeight: effectiveWeight,
         ),
         recognizer: recognizer,
       ));
@@ -192,7 +205,10 @@ class _WeiboRichTextState extends State<WeiboRichText> {
 
   @override
   Widget build(BuildContext context) {
-    final spans = _buildSpans();
+    final effectiveWeight = widget.fontWeight ??
+        Theme.of(context).extension<ShareTypography>()?.bodyFontWeight ??
+        FontWeight.w400;
+    final spans = _buildSpans(effectiveWeight);
     return Text.rich(
       TextSpan(children: spans),
       maxLines: widget.maxLines,

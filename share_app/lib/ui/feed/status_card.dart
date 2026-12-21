@@ -206,6 +206,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           themeKey: s.themeKey,
           fontSize: s.fontSize,
           lineSpacing: s.lineSpacing,
+          fontWeightChoice: s.fontWeightChoice,
           imageQuality: s.imageQuality,
           loadImageOnMobile: s.loadImageOnMobile,
           httpDns: s.httpDns,
@@ -393,7 +394,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14.5,
-                        fontWeight: settings.nameBold ? FontWeight.w500 : FontWeight.w400,
+                        fontWeight: settings.nameFontWeight,
                         color: settings.nameAccent ? ShareColors.accent : ShareColors.textPrimary,
                         height: 1.25,
                       ),
@@ -592,6 +593,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                     style: TextStyle(
                       fontSize: (fs - 0.5).clamp(12, 22).toDouble(),
                       height: settings.lineSpacing,
+                      fontWeight: settings.bodyFontWeight,
                       color: ShareColors.textPrimary,
                     ),
                   ),

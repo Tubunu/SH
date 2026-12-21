@@ -220,6 +220,14 @@ final _fontSizes = [
     PrefOption(pt, '$pt pt'),
 ];
 
+const _fontWeights = [
+  PrefOption(0, '自动（推荐）'),
+  PrefOption(1, '偏细 (Light)'),
+  PrefOption(2, '标准 (Regular)'),
+  PrefOption(3, '偏粗 (Medium)'),
+  PrefOption(4, '粗体 (SemiBold)'),
+];
+
 /// 6.13.3 基本与常规交互设置 (i.xml)
 final prefBasic = PrefPage(
   key: 'basic',
@@ -489,6 +497,11 @@ final prefCard = PrefPage(
           defaultChoice: 15, live: true, options: _fontSizes),
       const PrefItem.slider('font_spacing_value', '微博字体行距调整',
           defaultChoice: 50, min: 0, max: 100, live: true),
+      PrefItem.choice('font_weight', '微博正文字体粗细',
+          defaultChoice: 0,
+          live: true,
+          options: _fontWeights,
+          note: 'iOS 已自动修复苹方字重映射并加深字色；如需更粗正文可选「偏粗」'),
       const PrefItem.toggle('show_status_card_background', '显示头像框和卡片背景',
           live: true),
       PrefItem.choice('avatar_style', '调整头像样式',

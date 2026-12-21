@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -535,6 +536,23 @@ class AppSettings {
   double get fontSize => choiceOf('font_size').clamp(12, 26).toDouble();
   double get lineSpacing =>
       (1.22 + choiceOf('font_spacing_value') / 220).clamp(1.22, 1.72);
+  int get fontWeightChoice => choiceOf('font_weight');
+  FontWeight get bodyFontWeight => switch (fontWeightChoice) {
+        1 => FontWeight.w300,
+        2 => FontWeight.w400,
+        3 => FontWeight.w500,
+        4 => FontWeight.w600,
+        _ => FontWeight.w400,
+      };
+  FontWeight get nameFontWeight {
+    final body = bodyFontWeight;
+    if (!nameBold) return body;
+    final isApple = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    if (body == FontWeight.w600) return FontWeight.w700;
+    if (isApple || body == FontWeight.w500) return FontWeight.w600;
+    return FontWeight.w500;
+  }
 
   int get avatarStyle => choiceOf('avatar_style');
   double get avatarRadius => switch (avatarStyle) {

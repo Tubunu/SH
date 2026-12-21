@@ -86,6 +86,8 @@ class ShareApp extends ConsumerWidget {
           accentColorFollowTheme: s.accentColorFollowTheme,
           toolBarColorTheme: s.toolBarColorTheme,
           transparentWhiteFont: s.transparentWhiteFont,
+          fontWeightChoice: s.fontWeightChoice,
+          nameBold: s.nameBold,
           appLocale: s.appLocale,
           customTheme: s.customTheme,
           effectivePreset: s.effectivePreset(brightness),

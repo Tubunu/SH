@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,7 @@ import 'package:share_app/core/settings.dart';
 import 'package:share_app/ui/app_theme.dart';
 import 'package:share_app/ui/common/swipe_back_wrapper.dart';
 import 'package:share_app/ui/widgets/pic_grid.dart';
+import 'package:share_app/ui/widgets/weibo_rich_text.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Status _status(
@@ -348,5 +350,76 @@ void main() {
     expect(tester.takeException(), isNull);
     await gesture.up();
     await tester.pumpAndSettle();
+  });
+
+  test('ShareTheme configures PingFang SC and deepened textPrimary on iOS without affecting Android', () {
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final preset = ShareThemePreset.byKey('default');
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    const iosSettings = AppSettings(prefs: {'status_name_bold': true});
+    final iosTheme = ShareTheme.build(preset, settings: iosSettings);
+    expect(iosTheme.textTheme.bodyMedium?.fontFamily, 'PingFang SC');
+    expect(iosTheme.appBarTheme.titleTextStyle?.fontFamily, 'PingFang SC');
+    expect(iosSettings.nameFontWeight, FontWeight.w600);
+    final iosTextPrimary = ShareColors.textPrimary;
+    expect(iosTextPrimary, Color.lerp(preset.textPrimary, Colors.black, 0.28));
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    const androidSettings = AppSettings(prefs: {'status_name_bold': true});
+    final androidTheme = ShareTheme.build(preset, settings: androidSettings);
+    expect(androidTheme.textTheme.bodyMedium?.fontFamily, 'Roboto');
+    expect(androidTheme.appBarTheme.titleTextStyle?.fontFamily, isNull);
+    expect(androidSettings.nameFontWeight, FontWeight.w500);
+    expect(ShareColors.textPrimary, preset.textPrimary);
+
+    // font_weight choices 0..4 and nameFontWeight scaling.
+    expect(const AppSettings(prefs: {'font_weight': 0}).bodyFontWeight, FontWeight.w400);
+    expect(const AppSettings(prefs: {'font_weight': 1}).bodyFontWeight, FontWeight.w300);
+    expect(const AppSettings(prefs: {'font_weight': 2}).bodyFontWeight, FontWeight.w400);
+    expect(const AppSettings(prefs: {'font_weight': 3}).bodyFontWeight, FontWeight.w500);
+    expect(const AppSettings(prefs: {'font_weight': 4}).bodyFontWeight, FontWeight.w600);
+    expect(
+      const AppSettings(prefs: {'font_weight': 3, 'status_name_bold': true}).nameFontWeight,
+      FontWeight.w600,
+    );
+    expect(
+      const AppSettings(prefs: {'font_weight': 4, 'status_name_bold': true}).nameFontWeight,
+      FontWeight.w700,
+    );
+    expect(
+      const AppSettings(prefs: {'font_weight': 3, 'status_name_bold': false}).nameFontWeight,
+      FontWeight.w500,
+    );
+
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('WeiboRichText inherits ShareTypography.bodyFontWeight and updates cached spans live', (tester) async {
+    Future<void> pumpWithWeight(FontWeight weight) => tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(
+              extensions: [
+                ShareTypography(bodyFontWeight: weight, nameFontWeight: FontWeight.w600),
+              ],
+            ),
+            home: const Scaffold(
+              body: WeiboRichText(html: '测试正文字重'),
+            ),
+          ),
+        );
+
+    FontWeight? renderedWeight() {
+      final text = tester.widget<Text>(find.byType(Text));
+      final root = text.textSpan! as TextSpan;
+      return root.children!.first.style?.fontWeight;
+    }
+
+    await pumpWithWeight(FontWeight.w400);
+    expect(renderedWeight(), FontWeight.w400);
+
+    await pumpWithWeight(FontWeight.w500);
+    await tester.pumpAndSettle();
+    expect(renderedWeight(), FontWeight.w500);
   });
 }
