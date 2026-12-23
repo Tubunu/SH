@@ -262,39 +262,195 @@ class ShareActions {
     }
   }
 
-  /// Downloads and saves a Live Photo / short MP4 clip into the system gallery.
+  static const _rejectedVideoMimePrefixes = <String>[
+    'text/html',
+    'text/plain',
+    'application/json',
+    'application/xml',
+    'application/vnd.apple.mpegurl',
+    'application/x-mpegurl',
+  ];
+
+  static bool _isHlsUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('.m3u8') ||
+        lower.contains('format=hls') ||
+        lower.contains('mpegurl');
+  }
+
+  static bool _isDirectVideoExtUrl(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
+    return path.endsWith('.mp4') || path.endsWith('.mov');
+  }
+
+  /// Filters out non-HTTP and HLS playlist URLs, deduplicates, and prioritizes
+  /// direct `.mp4`/`.mov` URLs ahead of other Weibo video CDN URLs.
+  static List<String> pickDownloadableVideoCandidates(Iterable<String> urls) {
+    final seen = <String>{};
+    final direct = <String>[];
+    final cdn = <String>[];
+    for (final raw in urls) {
+      final url = raw.trim();
+      if (url.isEmpty) continue;
+      final lower = url.toLowerCase();
+      if (!lower.startsWith('http://') && !lower.startsWith('https://')) continue;
+      if (_isHlsUrl(lower)) continue;
+      if (!seen.add(url)) continue;
+      if (_isDirectVideoExtUrl(url)) {
+        direct.add(url);
+      } else if (lower.contains('weibocdn.com') ||
+          lower.contains('f.video.') ||
+          lower.contains('miaopai')) {
+        cdn.add(url);
+      }
+    }
+    return [...direct, ...cdn];
+  }
+
+  /// Streams a remote video/file straight into [targetFile] without buffering the
+  /// entire payload in memory, rejecting non-200 and non-media MIME responses.
+  static Future<bool> downloadToFile(
+    String url,
+    File targetFile, {
+    void Function(int received, int total)? onProgress,
+    HttpClient? client,
+  }) async {
+    final ownsClient = client == null;
+    final http = client ??
+        (HttpClient()
+          ..connectionTimeout = const Duration(seconds: 20)
+          ..userAgent = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36');
+    IOSink? sink;
+    try {
+      final request = await http.getUrl(Uri.parse(url));
+      request.headers.set('Referer', 'https://weibo.com/');
+      final response = await request.close();
+      if (response.statusCode != 200) {
+        await response.drain<void>();
+        return false;
+      }
+      final mime = response.headers.contentType?.mimeType.toLowerCase() ?? '';
+      if (_rejectedVideoMimePrefixes.any(mime.startsWith)) {
+        await response.drain<void>();
+        return false;
+      }
+
+      final total = response.contentLength;
+      var received = 0;
+      var lastNotifyMs = 0;
+      final sw = Stopwatch()..start();
+      sink = targetFile.openWrite();
+      await for (final chunk in response) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (onProgress != null) {
+          final nowMs = sw.elapsedMilliseconds;
+          if (nowMs - lastNotifyMs >= 120) {
+            lastNotifyMs = nowMs;
+            onProgress(received, total);
+          }
+        }
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      if (received <= 0) {
+        if (await targetFile.exists()) {
+          await targetFile.delete();
+        }
+        return false;
+      }
+      onProgress?.call(received, total > 0 ? total : received);
+      return true;
+    } catch (_) {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await targetFile.exists()) {
+          await targetFile.delete();
+        }
+      } catch (_) {}
+      return false;
+    } finally {
+      if (ownsClient) {
+        http.close(force: true);
+      }
+    }
+  }
+
+  /// Downloads and saves a video / Live Photo clip into the system gallery
+  /// using streaming disk writes so long videos never exhaust memory.
   static Future<bool> saveVideo(
     BuildContext context,
     String url, {
+    List<String> fallbackUrls = const [],
     String? name,
+    String label = '实况视频',
     AppSettings? settings,
+    void Function(int received, int total)? onProgress,
+    bool showStartToast = false,
   }) async {
     final granted = await Gal.hasAccess() || await Gal.requestAccess();
     if (!granted) {
-      if (context.mounted) _toast(context, '没有相册权限，无法保存实况视频');
+      if (context.mounted) _toast(context, '没有相册权限，无法保存$label');
       return false;
     }
-    final bytes = await _download(url);
-    if (bytes == null) {
-      if (context.mounted) _toast(context, '实况视频下载失败，请稍后再试');
+    final candidates = pickDownloadableVideoCandidates([url, ...fallbackUrls]);
+    if (candidates.isEmpty) {
+      if (context.mounted) _toast(context, '该$label暂不支持直接下载');
       return false;
     }
+    if (showStartToast && context.mounted) {
+      _toast(context, '正在下载$label…');
+    }
+
     final dir = await getTemporaryDirectory();
-    final safeName = name ?? 'share_live_${DateTime.now().millisecondsSinceEpoch}';
-    final tempFile = File('${dir.path}/$safeName.mp4');
+    final safeName = name ?? 'share_video_${DateTime.now().millisecondsSinceEpoch}';
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..userAgent = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+    File? tempFile;
+    var downloaded = false;
     try {
-      await tempFile.writeAsBytes(bytes);
+      for (final candidate in candidates) {
+        final pathLower = Uri.tryParse(candidate)?.path.toLowerCase() ?? '';
+        final ext = pathLower.endsWith('.mov') ? 'mov' : 'mp4';
+        final file = File('${dir.path}/$safeName.$ext');
+        tempFile = file;
+        if (await downloadToFile(
+          candidate,
+          file,
+          onProgress: onProgress,
+          client: client,
+        )) {
+          downloaded = true;
+          break;
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+
+    if (!downloaded || tempFile == null) {
+      if (context.mounted) _toast(context, '$label下载失败，请稍后再试');
+      return false;
+    }
+
+    try {
       await Gal.putVideo(tempFile.path, album: 'Share');
       if (settings != null) {
         ShareFeedback.playSound(settings, ShareFeedback.soundVideoSaved);
       }
-      if (context.mounted) _toast(context, '实况视频已保存到相册');
+      if (context.mounted) _toast(context, '$label已保存到相册');
       return true;
     } on GalException catch (e) {
       if (context.mounted) _toast(context, '保存失败：${e.type.message}');
       return false;
     } catch (_) {
-      if (context.mounted) _toast(context, '实况视频保存失败');
+      if (context.mounted) _toast(context, '$label保存失败');
       return false;
     } finally {
       if (await tempFile.exists()) {
@@ -303,6 +459,115 @@ class ShareActions {
         } catch (_) {}
       }
     }
+  }
+
+  /// Resolves fresh highest-quality downloadable MP4 URLs for a Weibo status
+  /// video (handling expired timeline links and retweets) and saves to gallery.
+  static Future<bool> saveStatusVideo(
+    BuildContext context,
+    Status status, {
+    AppSettings? settings,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final target = status.resolvedVideoTarget;
+    final effectiveSettings = settings ?? const AppSettings();
+    final granted = await Gal.hasAccess() || await Gal.requestAccess();
+    if (!granted) {
+      if (context.mounted) _toast(context, '没有相册权限，无法保存视频');
+      return false;
+    }
+
+    final statusId = target.mblogid.isNotEmpty ? target.mblogid : target.id;
+    List<String> buildCandidates(VideoResolveResult resolved) {
+      final highestQualities = VideoPage.orderQualitiesForSettings(
+        resolved.qualities,
+        choice: 1,
+        isWifi: true,
+      );
+      return pickDownloadableVideoCandidates([
+        for (final q in highestQualities) q.url,
+        ...resolved.candidates,
+      ]).where((u) => !VideoPage.isExpiredSignedUrl(u)).toList();
+    }
+
+    var resolved = await VideoPage.resolvePlaybackCandidates(
+      url: target.videoUrl ?? '',
+      objectId: target.videoObjectId,
+      statusId: statusId,
+      settings: effectiveSettings,
+      isWifi: true,
+    );
+    var candidates = buildCandidates(resolved);
+    if (candidates.isEmpty &&
+        !resolved.refreshedStatus &&
+        statusId.trim().isNotEmpty) {
+      resolved = await VideoPage.resolvePlaybackCandidates(
+        url: target.videoUrl ?? '',
+        objectId: target.videoObjectId,
+        statusId: statusId,
+        settings: effectiveSettings,
+        isWifi: true,
+        forceStatusRefresh: true,
+      );
+      candidates = buildCandidates(resolved);
+    }
+    if (candidates.isEmpty) {
+      if (context.mounted) {
+        _toast(context, '该视频暂不支持直接下载（仅提供流媒体）');
+      }
+      return false;
+    }
+    if (!context.mounted) return false;
+    final name = effectiveSettings.samePhotoName
+        ? deterministicImageName(target.videoObjectId ?? statusId)
+        : null;
+    return saveVideo(
+      context,
+      candidates.first,
+      fallbackUrls: candidates.skip(1).toList(),
+      name: name,
+      label: '视频',
+      settings: effectiveSettings,
+      onProgress: onProgress,
+      showStartToast: true,
+    );
+  }
+
+  /// Long-press action sheet for feed video covers.
+  static Future<void> showVideoLongPressMenu(
+    BuildContext context,
+    Status status, {
+    AppSettings? settings,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: ShareColors.cardBg,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 6),
+            ListTile(
+              leading: const Icon(Icons.download_rounded, size: 20),
+              title: const Text('保存视频到手机'),
+              onTap: () {
+                Navigator.pop(ctx);
+                saveStatusVideo(context, status, settings: settings);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.link_rounded, size: 20),
+              title: const Text('复制微博链接'),
+              onTap: () {
+                Navigator.pop(ctx);
+                copyText(context, statusLink(status), toast: '链接已复制');
+              },
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Saves every picture of a status using a pooled [HttpClient], a single

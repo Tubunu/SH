@@ -11,7 +11,10 @@ import 'package:share_app/core/keyword_filter.dart';
 import 'package:share_app/core/models.dart';
 import 'package:share_app/core/settings.dart';
 import 'package:share_app/ui/app_theme.dart';
+import 'package:share_app/ui/common/share_actions.dart';
+import 'package:share_app/ui/common/status_action_sheet.dart';
 import 'package:share_app/ui/common/swipe_back_wrapper.dart';
+import 'package:share_app/ui/media/video_page.dart';
 import 'package:share_app/ui/widgets/pic_grid.dart';
 import 'package:share_app/ui/widgets/weibo_rich_text.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -422,4 +425,167 @@ void main() {
     await tester.pumpAndSettle();
     expect(renderedWeight(), FontWeight.w500);
   });
+
+  test('ShareActions.pickDownloadableVideoCandidates filters HLS/non-HTTP and prioritizes MP4/MOV', () {
+    final res = ShareActions.pickDownloadableVideoCandidates([
+      '',
+      'ftp://example.com/v.mp4',
+      'https://f.video.weibocdn.com/hls/playlist.m3u8?Expires=123',
+      'https://f.video.weibocdn.com/stream?format=hls',
+      'https://f.video.weibocdn.com/cdn_fallback_id',
+      'https://f.video.weibocdn.com/main.mp4?Expires=999',
+      'https://f.video.weibocdn.com/main.mp4?Expires=999',
+      'https://f.video.weibocdn.com/clip.mov',
+      'https://example.com/not_weibo_unknown',
+    ]);
+    expect(res, [
+      'https://f.video.weibocdn.com/main.mp4?Expires=999',
+      'https://f.video.weibocdn.com/clip.mov',
+      'https://f.video.weibocdn.com/cdn_fallback_id',
+    ]);
+  });
+
+  test('ShareActions.downloadToFile streams bytes with progress and rejects non-200 or HTML', () async {
+    await HttpOverrides.runZoned(
+      () async {
+        final tmpDir = await Directory.systemTemp.createTemp('share_video_dl_test_');
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        try {
+          final payload = List<int>.generate(16 * 1024, (i) => i % 256);
+          server.listen((req) async {
+            if (req.uri.path == '/ok.mp4') {
+              req.response.statusCode = 200;
+              req.response.headers.contentType = ContentType('video', 'mp4');
+              req.response.contentLength = payload.length;
+              req.response.add(payload);
+            } else if (req.uri.path == '/forbidden') {
+              req.response.statusCode = 403;
+              req.response.write('denied');
+            } else {
+              req.response.statusCode = 200;
+              req.response.headers.contentType = ContentType.html;
+              req.response.write('<html>error</html>');
+            }
+            await req.response.close();
+          });
+
+          final okFile = File('${tmpDir.path}/ok.mp4');
+          final progressCalls = <(int, int)>[];
+          final ok = await ShareActions.downloadToFile(
+            'http://127.0.0.1:${server.port}/ok.mp4',
+            okFile,
+            onProgress: (r, t) => progressCalls.add((r, t)),
+          );
+          expect(ok, isTrue);
+          expect(await okFile.readAsBytes(), payload);
+          expect(progressCalls, isNotEmpty);
+          expect(progressCalls.last, (payload.length, payload.length));
+
+          final bad403 = File('${tmpDir.path}/bad403.mp4');
+          expect(
+            await ShareActions.downloadToFile(
+              'http://127.0.0.1:${server.port}/forbidden',
+              bad403,
+            ),
+            isFalse,
+          );
+          expect(await bad403.exists(), isFalse);
+
+          final badHtml = File('${tmpDir.path}/badHtml.mp4');
+          expect(
+            await ShareActions.downloadToFile(
+              'http://127.0.0.1:${server.port}/html',
+              badHtml,
+            ),
+            isFalse,
+          );
+          expect(await badHtml.exists(), isFalse);
+        } finally {
+          await server.close(force: true);
+          if (await tmpDir.exists()) {
+            await tmpDir.delete(recursive: true);
+          }
+        }
+      },
+      createHttpClient: (ctx) => _RealHttpOverrides().createHttpClient(ctx),
+    );
+  });
+
+  testWidgets('VideoPage displays download button in top chrome', (tester) async {
+    initialSettings = const AppSettings();
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: VideoPage(
+            url: '',
+            title: '测试视频',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byTooltip('保存视频到手机'), findsOneWidget);
+    expect(find.byIcon(Icons.download_rounded), findsOneWidget);
+  });
+
+  testWidgets('StatusActionSheet shows video save option for direct and retweeted video statuses', (tester) async {
+    initialSettings = const AppSettings();
+    const textOnly = Status(
+      id: '1',
+      mblogid: 'm1',
+      createdAt: '',
+      textHtml: '纯文本',
+      textRaw: '纯文本',
+      source: '',
+    );
+    const rtVideo = Status(
+      id: '2',
+      mblogid: 'm2',
+      createdAt: '',
+      textHtml: '转发视频',
+      textRaw: '转发视频',
+      source: '',
+      retweeted: Status(
+        id: '3',
+        mblogid: 'm3',
+        createdAt: '',
+        textHtml: '原博视频',
+        textRaw: '原博视频',
+        source: '',
+        isVideo: true,
+        videoUrl: 'https://f.video.weibocdn.com/test.mp4',
+      ),
+    );
+
+    Future<void> openSheet(Status status) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Consumer(
+              builder: (context, ref, _) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () => showStatusActionSheet(context, ref, status),
+                    child: const Text('open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    await openSheet(textOnly);
+    expect(find.text('保存视频到手机'), findsNothing);
+    Navigator.of(tester.element(find.text('分享'))).pop();
+    await tester.pumpAndSettle();
+
+    await openSheet(rtVideo);
+    expect(find.text('保存视频到手机'), findsOneWidget);
+  });
 }
+
+class _RealHttpOverrides extends HttpOverrides {}

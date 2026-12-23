@@ -192,6 +192,15 @@ Future<void> showStatusActionSheet(
                       },
                     ),
                   ],
+                  if (status.resolvedVideoTarget.hasPlayableVideo)
+                    row(Icons.download_rounded, '保存视频到手机', () {
+                      Navigator.pop(ctx);
+                      ShareActions.saveStatusVideo(
+                        context,
+                        status.resolvedVideoTarget,
+                        settings: ref.read(settingsProvider),
+                      );
+                    }),
                   if (status.retweeted != null)
                     row(Icons.repeat_rounded, '查看原微博', () {
                       Navigator.pop(ctx);

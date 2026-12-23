@@ -893,6 +893,11 @@ class _StatusCardState extends ConsumerState<StatusCard> {
         SizedBox(height: hasPics ? 8 : topSpacing),
         GestureDetector(
           onTap: videoTapHandler,
+          onLongPress: () => ShareActions.showVideoLongPressMenu(
+            context,
+            target,
+            settings: ref.read(settingsProvider),
+          ),
           child: _videoCover(
             maxWidth,
             settings: settings,

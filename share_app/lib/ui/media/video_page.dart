@@ -12,6 +12,7 @@ import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
+import '../common/share_actions.dart';
 import 'floating_video_overlay.dart';
 
 typedef VideoResolveResult = ({
@@ -254,7 +255,11 @@ class _VideoPageState extends ConsumerState<VideoPage> {
   double _speed = 1;
   bool _longPressBoost = false;
   List<({String label, String url})> _qualities = const [];
+  List<String> _resolvedCandidates = const [];
   String? _activeQualityLabel;
+  String? _playingUrl;
+  bool _downloading = false;
+  double? _downloadProgress;
 
   /// 拖动进度时的临时位置（毫秒），null 表示没有在拖。
   double? _seekPreview;
@@ -538,6 +543,9 @@ class _VideoPageState extends ConsumerState<VideoPage> {
   }
 
   void _applyResolvedMeta(VideoResolveResult resolved) {
+    if (resolved.candidates.isNotEmpty) {
+      _resolvedCandidates = resolved.candidates;
+    }
     if (resolved.qualities.isNotEmpty) {
       _qualities = resolved.qualities;
       _activeQualityLabel = resolved.activeQualityLabel;
@@ -575,6 +583,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         }
         final prev = _controller;
         _controller = controller;
+        _playingUrl = url;
         prev?.removeListener(_onTick);
         await prev?.dispose();
         _resetTickTracking();
@@ -803,6 +812,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
         }
         setState(() {
           _controller = nextCtrl;
+          _playingUrl = u;
           _activeQualityLabel = picked.label;
         });
         _flashHud('已切换 ${picked.label}');
@@ -821,6 +831,98 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     if (!mounted) return;
     _flashHud('${speed}x');
     _scheduleChromeHide();
+  }
+
+  Future<void> _downloadCurrentVideo() async {
+    if (_downloading) return;
+    final settings = ref.read(settingsProvider);
+
+    List<String> collectValidCandidates({
+      String? activeUrl,
+      List<({String label, String url})>? qualities,
+      List<String>? resolved,
+    }) {
+      final qList = qualities ?? _qualities;
+      final activeLabel = _activeQualityLabel;
+      final orderedHighest = VideoPage.orderQualitiesForSettings(
+        qList,
+        choice: 1,
+        isWifi: true,
+      );
+      final raw = <String>[
+        if (activeLabel != null)
+          for (final q in qList)
+            if (q.label == activeLabel) q.url,
+        if ((activeUrl ?? _playingUrl ?? '').isNotEmpty) (activeUrl ?? _playingUrl!),
+        for (final q in orderedHighest) q.url,
+        ...(resolved ?? _resolvedCandidates),
+        _activeUrl,
+      ];
+      return ShareActions.pickDownloadableVideoCandidates(raw)
+          .where((u) => !VideoPage.isExpiredSignedUrl(u))
+          .toList();
+    }
+
+    var candidates = collectValidCandidates();
+    if (candidates.isEmpty && (_activeStatusId?.trim().isNotEmpty ?? false)) {
+      final refreshed = await VideoPage.resolvePlaybackCandidates(
+        url: _activeUrl,
+        objectId: _activeObjectId,
+        statusId: _activeStatusId,
+        settings: settings,
+        isWifi: true,
+        forceStatusRefresh: true,
+      );
+      if (!mounted) return;
+      _applyResolvedMeta(refreshed);
+      candidates = collectValidCandidates(
+        activeUrl: refreshed.updatedUrl,
+        qualities: refreshed.qualities,
+        resolved: refreshed.candidates,
+      );
+    }
+    if (candidates.isEmpty) {
+      _flashHud('该视频暂不支持直接下载');
+      return;
+    }
+
+    setState(() {
+      _downloading = true;
+      _downloadProgress = null;
+      _showChrome = true;
+    });
+    _chromeTimer?.cancel();
+    try {
+      final nameKey = (_activeObjectId?.isNotEmpty == true)
+          ? _activeObjectId!
+          : (_activeStatusId ?? '');
+      final ok = await ShareActions.saveVideo(
+        context,
+        candidates.first,
+        fallbackUrls: candidates.skip(1).toList(),
+        name: (settings.samePhotoName && nameKey.isNotEmpty)
+            ? ShareActions.deterministicImageName(nameKey)
+            : null,
+        label: '视频',
+        settings: settings,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          final next = total > 0 ? (received / total).clamp(0.0, 1.0) : null;
+          setState(() => _downloadProgress = next);
+        },
+      );
+      if (mounted && ok) {
+        _flashHud('视频已保存到相册');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloading = false;
+          _downloadProgress = null;
+        });
+        _scheduleChromeHide();
+      }
+    }
   }
 
   @override
@@ -1003,6 +1105,14 @@ class _VideoPageState extends ConsumerState<VideoPage> {
               ),
 
             if (_hud != null) Center(child: _hudPill(_hud!)),
+            if (_downloading && _hud == null && _seekPreview == null)
+              Center(
+                child: _hudPill(
+                  _downloadProgress != null
+                      ? '正在下载 ${(_downloadProgress! * 100).round()}%'
+                      : '正在下载视频…',
+                ),
+              ),
             if (_seekPreview != null)
               Center(
                 child: _hudPill(
@@ -1028,6 +1138,25 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: Colors.white, fontSize: 14),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '保存视频到手机',
+                      icon: _downloading
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                value: _downloadProgress,
+                                strokeWidth: 2.2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.download_rounded,
+                              color: Colors.white,
+                              size: 21,
+                            ),
+                      onPressed: _downloading ? null : _downloadCurrentVideo,
                     ),
                     IconButton(
                       tooltip: '悬浮窗播放',
