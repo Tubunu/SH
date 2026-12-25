@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../app_theme.dart';
@@ -214,7 +215,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
               height: 64,
               color: Color(0xFFEFEFEF),
               child: (account?.avatar.isNotEmpty ?? false)
-                  ? Image.network(account!.avatar, fit: BoxFit.cover)
+                  ? shareNetworkImage(account!.avatar, fit: BoxFit.cover)
                   : Icon(Icons.person, size: 32, color: Color(0xFFBDBDBD)),
             ),
           ),

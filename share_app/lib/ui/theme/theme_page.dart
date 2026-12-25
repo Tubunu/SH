@@ -260,6 +260,23 @@ class _ThemeCustomPageState extends ConsumerState<ThemeCustomPage>
     Color(0xFFFFFF00), Color(0xFFFFD740), Color(0xFFFFAB40), Color(0xFFFF6E40),
   ];
 
+  String? _checkedBgPath;
+  bool _bgImageExists = false;
+
+  void _syncBgImageExists(String? path) {
+    _checkedBgPath = path;
+    if (path == null || path.isEmpty) {
+      if (_bgImageExists) {
+        setState(() => _bgImageExists = false);
+      }
+      return;
+    }
+    File(path).exists().then((exists) {
+      if (!mounted || _checkedBgPath != path || exists == _bgImageExists) return;
+      setState(() => _bgImageExists = exists);
+    }).catchError((_) {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -269,6 +286,7 @@ class _ThemeCustomPageState extends ConsumerState<ThemeCustomPage>
       initialIndex: widget.initialTransparent ? 1 : 0,
     );
     _draft = ref.read(settingsProvider).customTheme;
+    _syncBgImageExists(_draft.backgroundImagePath);
   }
 
   @override
@@ -372,7 +390,13 @@ class _ThemeCustomPageState extends ConsumerState<ThemeCustomPage>
             if (_draft.backgroundImagePath != null) ...[
               const SizedBox(width: 10),
               OutlinedButton(
-                onPressed: () => setState(() => _draft = _draft.copyWith(clearImage: true)),
+                onPressed: () {
+                  setState(() {
+                    _draft = _draft.copyWith(clearImage: true);
+                    _bgImageExists = false;
+                    _checkedBgPath = null;
+                  });
+                },
                 child: const Text('清除图片'),
               ),
             ],
@@ -422,6 +446,7 @@ class _ThemeCustomPageState extends ConsumerState<ThemeCustomPage>
     setState(() {
       _draft = _draft.copyWith(backgroundImagePath: file.path);
     });
+    _syncBgImageExists(file.path);
   }
 
   Widget _colorSectionHeader(String title, Color current, ValueChanged<Color> onPicked) {
@@ -595,8 +620,13 @@ class _ThemeCustomPageState extends ConsumerState<ThemeCustomPage>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (imagePath != null && File(imagePath).existsSync())
-              Image.file(File(imagePath), fit: BoxFit.cover)
+            if (imagePath != null && _bgImageExists && _checkedBgPath == imagePath)
+              Image.file(
+                File(imagePath),
+                fit: BoxFit.cover,
+                cacheWidth: 720,
+                filterQuality: FilterQuality.medium,
+              )
             else
               Container(
                 decoration: BoxDecoration(

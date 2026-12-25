@@ -3,28 +3,48 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Clears every image cache this build owns.
-///
-/// Images are loaded with `Image.network`, which keeps decoded bitmaps in
-/// Flutter's in-memory `ImageCache` (there is no disk cache layer), so the
-/// original's 「清除图片缓存」 maps to dropping that cache plus any scratch files
-/// the Rust core may have written under `cache/`.
+import '../../core/image_disk_cache.dart';
+
+/// Clears every image cache this build owns: Flutter's in-memory [ImageCache],
+/// [ShareDiskImageCache] (`img_cache/`), and any scratch files under `cache/`.
 Future<int> clearImageCache() async {
   final cache = PaintingBinding.instance.imageCache;
-  final freed = cache.currentSizeBytes;
+  var freed = cache.currentSizeBytes;
   cache.clear();
   cache.clearLiveImages();
 
+  if (ShareDiskImageCache.instance.isInitialized) {
+    freed += await ShareDiskImageCache.instance.clearAndCountBytes();
+  }
+
   try {
     final dir = await getApplicationSupportDirectory();
-    final scratch = Directory('${dir.path}/cache');
-    if (await scratch.exists()) {
-      await scratch.delete(recursive: true);
+    if (!ShareDiskImageCache.instance.isInitialized) {
+      final imgCache = Directory('${dir.path}${Platform.pathSeparator}img_cache');
+      freed += await _deleteDirAndCountBytes(imgCache);
     }
+    final scratch = Directory('${dir.path}${Platform.pathSeparator}cache');
+    freed += await _deleteDirAndCountBytes(scratch);
   } catch (_) {
     // A missing or locked cache directory is not worth surfacing.
   }
   return freed;
+}
+
+Future<int> _deleteDirAndCountBytes(Directory dir) async {
+  var bytes = 0;
+  try {
+    if (!await dir.exists()) return 0;
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          bytes += await entity.length();
+        } catch (_) {}
+      }
+    }
+    await dir.delete(recursive: true);
+  } catch (_) {}
+  return bytes;
 }
 
 /// Human-readable size used by the settings footer.

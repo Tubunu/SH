@@ -9,6 +9,7 @@ import '../../core/api.dart';
 import '../../core/feedback.dart';
 import '../../core/feed_cache.dart';
 import '../../core/following_directory.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/groups.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
@@ -1082,9 +1083,29 @@ class FeedPageState extends ConsumerState<FeedPage>
         });
       }
     });
-    final settings = ref.watch(settingsProvider);
-    final fromLeft = settings.showDrawerFromLeft;
-    if (settings.toolbarFixOnScroll &&
+    final feedSlice = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          showDrawerFromLeft: s.showDrawerFromLeft,
+          toolbarFixOnScroll: s.toolbarFixOnScroll,
+          scrollIdleLoadPhoto: s.scrollIdleLoadPhoto,
+          fastScroll: s.fastScroll,
+          cardStyle: s.cardStyle,
+          cardBackground: s.cardBackground,
+          themeKey: s.themeKey,
+          followSystemDark: s.followSystemDark,
+          autoNight: s.autoNight,
+          nightFollowSystem: s.nightFollowSystem,
+          nightThemeKey: s.nightThemeKey,
+          customTheme: s.customTheme,
+          nightManualLight: s.prefs['night_manual_light_trigger'],
+        ),
+      ),
+    );
+    _cachedScrollIdleLoadPhoto = feedSlice.scrollIdleLoadPhoto;
+    _cachedToolbarFixOnScroll = feedSlice.toolbarFixOnScroll;
+    final fromLeft = feedSlice.showDrawerFromLeft;
+    if (feedSlice.toolbarFixOnScroll &&
         (!_toolbarVisible || _toolbarController.value < 1.0)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _setToolbarVisible(true);
@@ -1136,7 +1157,10 @@ class FeedPageState extends ConsumerState<FeedPage>
             child: MediaQuery.removePadding(
               context: context,
               removeTop: true,
-              child: _buildBody(),
+              child: _buildBody(
+                cardStyle: feedSlice.cardStyle,
+                fastScroll: feedSlice.fastScroll,
+              ),
             ),
           ),
           if (!ShareColors.isTransparent && topPad > 0)
@@ -1190,7 +1214,7 @@ class FeedPageState extends ConsumerState<FeedPage>
                           child: Icon(Icons.person,
                               size: 18, color: ShareColors.textSecondary),
                         )
-                      : Image.network(
+                      : shareNetworkImage(
                           avatar,
                           cacheWidth: 96,
                           fit: BoxFit.cover,
@@ -1318,7 +1342,10 @@ class FeedPageState extends ConsumerState<FeedPage>
     if (picked is WeiboGroup) return selectGroup(picked);
   }
 
-  Widget _buildBody() {
+  Widget _buildBody({
+    required bool cardStyle,
+    required bool fastScroll,
+  }) {
     if (_loading && _items.isEmpty) {
       return const Padding(
         padding: EdgeInsets.only(top: 52),
@@ -1382,19 +1409,6 @@ class FeedPageState extends ConsumerState<FeedPage>
       );
     }
 
-    final feedCfg = ref.watch(
-      settingsProvider.select(
-        (s) => (
-          cardStyle: s.cardStyle,
-          scrollIdleLoadPhoto: s.scrollIdleLoadPhoto,
-          toolbarFixOnScroll: s.toolbarFixOnScroll,
-          fastScroll: s.fastScroll,
-        ),
-      ),
-    );
-    final cardStyle = feedCfg.cardStyle;
-    _cachedScrollIdleLoadPhoto = feedCfg.scrollIdleLoadPhoto;
-    _cachedToolbarFixOnScroll = feedCfg.toolbarFixOnScroll;
     // 底栏实际占 48 + 系统手势条高度，列表尾部留白必须按这个算，
     // 否则最后一条微博的尾部会被底栏盖住。
     final navPad = 48 + MediaQuery.paddingOf(context).bottom;
@@ -1478,7 +1492,7 @@ class FeedPageState extends ConsumerState<FeedPage>
         }
         return false;
       },
-      child: feedCfg.fastScroll
+      child: fastScroll
           ? Scrollbar(
               controller: _controller,
               interactive: true,

@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:share_app/core/api.dart';
+import 'package:share_app/core/emotions.dart';
 import 'package:share_app/core/feed_cache.dart';
 import 'package:share_app/core/following_directory.dart';
+import 'package:share_app/core/image_disk_cache.dart';
 import 'package:share_app/core/keyword_filter.dart';
 import 'package:share_app/core/models.dart';
 import 'package:share_app/core/settings.dart';
@@ -14,6 +16,9 @@ import 'package:share_app/ui/app_theme.dart';
 import 'package:share_app/ui/common/share_actions.dart';
 import 'package:share_app/ui/common/status_action_sheet.dart';
 import 'package:share_app/ui/common/swipe_back_wrapper.dart';
+import 'package:share_app/ui/feed/card_shot.dart';
+import 'package:share_app/ui/feed/status_card.dart';
+import 'package:share_app/ui/media/floating_video_overlay.dart';
 import 'package:share_app/ui/media/video_page.dart';
 import 'package:share_app/ui/widgets/pic_grid.dart';
 import 'package:share_app/ui/widgets/weibo_rich_text.dart';
@@ -585,6 +590,277 @@ void main() {
 
     await openSheet(rtVideo);
     expect(find.text('保存视频到手机'), findsOneWidget);
+  });
+
+  test('ShareDiskImageCache persists to disk, serves cache hits, and deduplicates in-flight HTTP',
+      () async {
+    addTearDown(() => ShareDiskImageCache.instance.resetForTest());
+    await HttpOverrides.runZoned(
+      () async {
+        final tmpDir = await Directory.systemTemp.createTemp('share_img_disk_cache_');
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        var hitCount = 0;
+        final payload = Uint8List.fromList([
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x20,
+        ]);
+        server.listen((req) async {
+          hitCount++;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('image', 'png');
+          req.response.add(payload);
+          await req.response.close();
+        });
+        try {
+          await ShareDiskImageCache.instance.init(customDir: tmpDir);
+          final url = 'http://127.0.0.1:${server.port}/avatar.png';
+
+          // 5 concurrent fetches for the same URL must coalesce into 1 HTTP request.
+          final batch = await Future.wait(
+            List.generate(5, (_) => ShareDiskImageCache.instance.getOrFetchBytes(url)),
+          );
+          expect(hitCount, 1);
+          for (final bytes in batch) {
+            expect(bytes, payload);
+          }
+
+          // Allow atomic disk persistence to finish, then verify cold disk hit avoids HTTP.
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          expect(ShareDiskImageCache.instance.peekCachedFileSync(url), isNotNull);
+          final second = await ShareDiskImageCache.instance.getOrFetchBytes(url);
+          expect(second, payload);
+          expect(hitCount, 1);
+
+          // Re-initialize from disk on simulated cold start and confirm hit persists across restarts.
+          ShareDiskImageCache.instance.resetForTest();
+          await ShareDiskImageCache.instance.init(customDir: tmpDir);
+          final afterRestart = await ShareDiskImageCache.instance.getOrFetchBytes(url);
+          expect(afterRestart, payload);
+          expect(hitCount, 1);
+        } finally {
+          await server.close(force: true);
+          ShareDiskImageCache.instance.resetForTest();
+          if (await tmpDir.exists()) {
+            await tmpDir.delete(recursive: true);
+          }
+        }
+      },
+      createHttpClient: (ctx) => _RealHttpOverrides().createHttpClient(ctx),
+    );
+  });
+
+  test('sniffImageDimensions parses PNG, GIF, JPEG SOF0, and WebP VP8X headers without full decode',
+      () {
+    // PNG 600 x 6000
+    final png = Uint8List(24)
+      ..setAll(0, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+      ..[16] = 0x00
+      ..[17] = 0x00
+      ..[18] = 0x02
+      ..[19] = 0x58
+      ..[20] = 0x00
+      ..[21] = 0x00
+      ..[22] = 0x17
+      ..[23] = 0x70;
+    expect(sniffImageDimensions(png), (width: 600, height: 6000));
+
+    // GIF 320 x 240 (little-endian)
+    final gif = Uint8List.fromList([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
+      0x40, 0x01, 0xF0, 0x00,
+    ]);
+    expect(sniffImageDimensions(gif), (width: 320, height: 240));
+
+    // JPEG SOF0 1080 x 1920
+    final jpeg = Uint8List.fromList([
+      0xFF, 0xD8,
+      0xFF, 0xC0, 0x00, 0x0B, 0x08,
+      0x07, 0x80, // height 1920
+      0x04, 0x38, // width 1080
+      0x03, 0x01, 0x11, 0x00,
+    ]);
+    expect(sniffImageDimensions(jpeg), (width: 1080, height: 1920));
+
+    // WebP VP8X 800 x 1200 (stored as w-1, h-1 in 24-bit LE at bytes 24..30)
+    final webp = Uint8List(30)
+      ..setAll(0, [0x52, 0x49, 0x46, 0x46])
+      ..setAll(8, [0x57, 0x45, 0x42, 0x50])
+      ..setAll(12, [0x56, 0x50, 0x38, 0x58])
+      ..[24] = (799 & 0xFF)
+      ..[25] = ((799 >> 8) & 0xFF)
+      ..[26] = 0
+      ..[27] = (1199 & 0xFF)
+      ..[28] = ((1199 >> 8) & 0xFF)
+      ..[29] = 0;
+    expect(sniffImageDimensions(webp), (width: 800, height: 1200));
+  });
+
+  test('FollowingDirectory inverted rune index matches linear fuzzyMatch identically at 2,000+ users',
+      () {
+    FollowingDirectory.instance.resetForTest();
+    addTearDown(() => FollowingDirectory.instance.resetForTest());
+
+    final users = <User>[
+      for (var i = 0; i < 2000; i++)
+        User(
+          id: 'u_$i',
+          name: i == 1337
+              ? '天天座萝世'
+              : (i == 777 ? '王小明科技' : '博主_${i}_频道'),
+          avatar: '',
+          description: i == 500 ? '专注 Flutter 与 Rust 性能优化' : '日常分享 $i',
+          followers: i == 1337 ? 5000 : i,
+          following: true,
+        ),
+    ];
+    FollowingDirectory.instance.recordUsers('me_perf', users);
+
+    for (final q in ['天萝', '王小明', 'Flutter', '不存在的查询词']) {
+      final indexed = FollowingDirectory.instance.searchSync('me_perf', q, limit: 6);
+      final linear = FollowingDirectory.fuzzyMatch(users, q, limit: 6);
+      expect(
+        indexed.map((u) => u.id).toList(),
+        linear.map((u) => u.id).toList(),
+        reason: 'Inverted index must match linear fuzzyMatch exactly for "$q"',
+      );
+    }
+  });
+
+  test('RichTextParser selective eviction keeps plain entries warm while re-parsing unresolved emojis',
+      () {
+    const plainHtml = '纯文本微博没有任何表情括号_cache_probe';
+    const bracketHtml = '带自定义表情 [测试新表情_perf_99] 文本';
+
+    final plainBefore = RichTextParser.parse(plainHtml);
+    final bracketBefore = RichTextParser.parse(bracketHtml);
+    expect(
+      bracketBefore.any((s) => s.kind == RichKind.emoji),
+      isFalse,
+    );
+
+    EmoticonRegistry.instance.registerPairs({
+      '[测试新表情_perf_99]': 'https://face.t.sinajs.cn/test_perf_99.png',
+    });
+
+    final plainAfter = RichTextParser.parse(plainHtml);
+    final bracketAfter = RichTextParser.parse(bracketHtml);
+    expect(identical(plainBefore, plainAfter), isTrue);
+    expect(
+      bracketAfter.any((s) => s.kind == RichKind.emoji && s.text == '[测试新表情_perf_99]'),
+      isTrue,
+    );
+  });
+
+  test('FloatingVideoOverlay.computeLongPressDragDelta computes incremental delta without cumulative runaway',
+      () {
+    var pos = Offset.zero;
+    var last = Offset.zero;
+    for (final offsetFromOrigin in const [
+      Offset(10, 15),
+      Offset(20, 30),
+      Offset(25, 40),
+    ]) {
+      final delta = FloatingVideoOverlay.computeLongPressDragDelta(offsetFromOrigin, last);
+      last = offsetFromOrigin;
+      pos += delta;
+    }
+    expect(pos, const Offset(25, 40));
+  });
+
+  testWidgets('Zero-GlobalKey StatusCard registers mounted context and resolves RenderBox',
+      (tester) async {
+    final s = _status('card_zero_gk_1', textHtml: '无 GlobalKey 卡片定位测试');
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: StatusCard(status: s, showActions: false),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      mountedStatusCardEntries.any((e) => e.key == 'card_zero_gk_1'),
+      isTrue,
+    );
+    final ro = findStatusCardRenderBox('card_zero_gk_1');
+    expect(ro, isNotNull);
+    expect(ro!.hasSize, isTrue);
+    expect(ro.size.height, greaterThan(20));
+
+    // Unmounting removes context cleanly.
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pump();
+    expect(findStatusCardRenderBox('card_zero_gk_1'), isNull);
+  });
+
+  test('ShareDiskImageCache cold-start pre-scan hits disk immediately without network', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('share_img_cache_cold_');
+    addTearDown(() async {
+      ShareDiskImageCache.instance.resetForTest();
+      if (await tmpDir.exists()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+
+    const url = 'https://wx1.sinaimg.cn/mw690/cold_start_test.png';
+    final key = ShareDiskImageCache.cacheKeyForUrl(url);
+    // Minimal valid PNG header bytes.
+    final payload = Uint8List.fromList(<int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4,
+    ]);
+    await File('${tmpDir.path}${Platform.pathSeparator}$key.img').writeAsBytes(payload);
+
+    final initFuture = ShareDiskImageCache.instance.init(customDir: tmpDir);
+    expect(ShareDiskImageCache.instance.isInitialized, isTrue);
+
+    final bytes = await ShareDiskImageCache.instance.getOrFetchBytes(url);
+    await initFuture;
+    expect(bytes, equals(payload));
+
+    final freed = await ShareDiskImageCache.instance.clearAndCountBytes();
+    expect(freed, equals(payload.length));
+    expect(ShareDiskImageCache.instance.entryCount, equals(0));
+    expect(ShareDiskImageCache.instance.totalBytes, equals(0));
+  });
+
+  test('ShareDiskImageCache validates image payloads and enforces host domain boundaries', () {
+    final htmlBytes = Uint8List.fromList('<html><body>portal</body></html>'.codeUnits);
+    final jsonBytes = Uint8List.fromList('{"error":"blocked"}'.codeUnits);
+    final jpegBytes = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0, 16]);
+    final pngBytes = Uint8List.fromList(<int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    final gifBytes = Uint8List.fromList('GIF89a\x01\x00'.codeUnits);
+    final webpBytes = Uint8List.fromList('RIFF\x10\x00\x00\x00WEBP'.codeUnits);
+    final svgBytes = Uint8List.fromList('<svg xmlns="http://www.w3.org/2000/svg"></svg>'.codeUnits);
+
+    expect(ShareDiskImageCache.isPlausibleImageBytes(htmlBytes, contentType: 'text/html'), isFalse);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(htmlBytes), isFalse);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(jsonBytes, contentType: 'application/json'), isFalse);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(Uint8List(0)), isFalse);
+
+    expect(ShareDiskImageCache.isPlausibleImageBytes(jpegBytes, contentType: 'image/jpeg'), isTrue);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(pngBytes, contentType: 'image/png'), isTrue);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(gifBytes, contentType: 'image/gif'), isTrue);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(webpBytes, contentType: 'image/webp'), isTrue);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(svgBytes, contentType: 'image/svg+xml'), isTrue);
+    expect(ShareDiskImageCache.isPlausibleImageBytes(svgBytes, contentType: 'text/html'), isFalse);
+
+    expect(
+      ShareDiskImageCache.mergeHeaders('https://wx1.sinaimg.cn/mw690/a.jpg', null)?['Referer'],
+      'https://weibo.com/',
+    );
+    expect(
+      ShareDiskImageCache.mergeHeaders('https://sinaimg.cn/mw690/a.jpg', null)?['Referer'],
+      'https://weibo.com/',
+    );
+    expect(
+      ShareDiskImageCache.mergeHeaders('https://evilsinaimg.cn/mw690/a.jpg', null),
+      isNull,
+    );
   });
 }
 

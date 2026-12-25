@@ -1,13 +1,18 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/network_status.dart';
 import '../../core/settings.dart';
+import '../../core/share_core.dart';
+import '../../src/rust/api/share_api.dart' show ImageTileDto;
 import '../common/share_actions.dart';
 import '../common/swipe_back_wrapper.dart';
 import '../widgets/pic_grid.dart';
@@ -161,13 +166,27 @@ class _GalleryPageState extends ConsumerState<GalleryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
-    final allowDragBack = settings.flag('drag_photo_back');
+    final settings = ref.read(settingsProvider);
+    final gallerySlice = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          dragPhotoBack: s.flag('drag_photo_back'),
+          clickPhotoBack: s.flag('click_photo_back'),
+          imageQuality: s.imageQuality,
+          bigImageImprove: s.bigImageImprove,
+          autoPlayOption: s.autoPlayOption,
+          httpDns: s.httpDns,
+          saveImageOriginal: s.saveImageOriginal,
+          samePhotoName: s.samePhotoName,
+        ),
+      ),
+    );
+    final allowDragBack = gallerySlice.dragPhotoBack;
     final isCurrentLong = widget.pics.isNotEmpty &&
         (widget.pics[_index].isLongImage ||
             _detectedLongIndexes.contains(_index));
     final canDragDismiss = allowDragBack && !_isZoomed && !isCurrentLong;
-    final allowClickBack = settings.flag('click_photo_back');
+    final allowClickBack = gallerySlice.clickPhotoBack;
     return SwipeBackGuard(
       disabled: _isZoomed,
       child: ValueListenableBuilder<double>(
@@ -397,9 +416,10 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   void _ensureAspectRatioResolved(int idx, Pic pic) {
     if (_resolvedRatios.containsKey(idx) || (pic.width > 0 && pic.height > 0)) return;
     _resolvedRatios[idx] = pic.aspectRatio;
-    final provider = NetworkImage(
+    final provider = shareNetworkImageProvider(
       PicGrid.thumbUrl(pic.url),
       headers: _httpHeaders,
+      cacheWidth: 360,
     );
     final stream = provider.resolve(const ImageConfiguration());
     late final ImageStreamListener listener;
@@ -529,7 +549,7 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
               child: IgnorePointer(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(5.0 * (1.0 - t)),
-                  child: Image.network(
+                  child: shareNetworkImage(
                     cachedSpec.url,
                     cacheWidth: cachedSpec.cacheWidth,
                     headers: _httpHeaders,
@@ -623,12 +643,15 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
   };
 
   final TransformationController _transformController = TransformationController();
+  final ScrollController _longScrollController = ScrollController();
   final ValueNotifier<bool> _mainLoaded = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _fadeDone = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _detectedLong = ValueNotifier<bool>(false);
   bool _wasSyncLoaded = false;
-  ImageStream? _probeStream;
-  ImageStreamListener? _probeListener;
+  int _probeEpoch = 0;
+  bool _longTileFallbackToRaw = false;
+  List<ImageTileDto>? _longTiles;
+  String? _tiledForUrl;
   late final AnimationController _animController;
   Animation<Matrix4>? _animation;
   Offset _doubleTapPosition = Offset.zero;
@@ -655,55 +678,124 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     if (widget.isActive && widget.liveVideoUrl != null) {
       _initLiveVideo(widget.liveVideoUrl!);
     }
-  }
-
-  void _probeImageDimensions() {
-    if (_probeStream != null || widget.isLongImage) return;
-    if (widget.imageUrl.trim().isEmpty) return;
-    try {
-      final stream = NetworkImage(
-        widget.imageUrl,
-        headers: _httpHeaders,
-      ).resolve(ImageConfiguration.empty);
-      final listener = ImageStreamListener(
-        (info, _) {
-          final w = info.image.width;
-          final h = info.image.height;
-          if (w > 0 && h >= w * 2.2) {
-            if (!_detectedLong.value && mounted) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _detectedLong.value = true;
-              });
-            }
-            widget.onLongImageDetected?.call();
-          }
-          _disposeProbe();
-        },
-        onError: (_, _) => _disposeProbe(),
-      );
-      _probeStream = stream;
-      _probeListener = listener;
-      stream.addListener(listener);
-    } catch (_) {}
-  }
-
-  void _disposeProbe() {
-    if (_probeStream != null && _probeListener != null) {
-      _probeStream!.removeListener(_probeListener!);
+    if (widget.isLongImage) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _probeAndTileFromDiskCache();
+      });
     }
-    _probeStream = null;
-    _probeListener = null;
+  }
+
+  static bool _isGifUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    final path = (uri?.path ?? url).toLowerCase();
+    return path.endsWith('.gif');
+  }
+
+  static bool _isGifBytes(Uint8List bytes) {
+    return bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38;
+  }
+
+  /// Header-only dimension sniff + off-thread Rust vertical strip slicing for ultra-long
+  /// images (`height > 4096`) without decoding a full 200 MB bitmap on the GPU.
+  Future<void> _probeAndTileFromDiskCache() async {
+    if (!ShareDiskImageCache.instance.isInitialized) return;
+    final url = widget.imageUrl.trim();
+    if (url.isEmpty || _tiledForUrl == url) return;
+    if (_isGifUrl(url)) {
+      _tiledForUrl = url;
+      if (widget.isLongImage && !_longTileFallbackToRaw && mounted) {
+        setState(() => _longTileFallbackToRaw = true);
+      }
+      return;
+    }
+    final epoch = ++_probeEpoch;
+    try {
+      final bytes = await ShareDiskImageCache.instance.getOrFetchBytes(
+        url,
+        headers: _httpHeaders,
+      );
+      if (!mounted || epoch != _probeEpoch || widget.imageUrl.trim() != url) {
+        return;
+      }
+      if (bytes == null || bytes.isEmpty || _isGifBytes(bytes)) {
+        _tiledForUrl = url;
+        if (widget.isLongImage && !_longTileFallbackToRaw) {
+          setState(() => _longTileFallbackToRaw = true);
+        }
+        return;
+      }
+      final dims = sniffImageDimensions(bytes);
+      final isLong = widget.isLongImage ||
+          (dims != null && dims.width > 0 && dims.height >= dims.width * 2.2);
+      if (isLong) {
+        if (!_detectedLong.value) {
+          _detectedLong.value = true;
+        }
+        widget.onLongImageDetected?.call();
+      }
+      if (dims != null && dims.height > 4096) {
+        _tiledForUrl = url;
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final logicalW = _viewportSize.width > 0 ? _viewportSize.width : 390.0;
+        final targetW = (logicalW * dpr).round().clamp(360, 1440);
+        final tiles = await ShareCore.instance.trySliceLongImageTiles(
+          bytes,
+          targetWidth: targetW,
+          maxTileHeight: 2048,
+          quality: 88,
+        );
+        if (!mounted || epoch != _probeEpoch || widget.imageUrl.trim() != url) {
+          return;
+        }
+        if (tiles != null && tiles.length > 1) {
+          setState(() {
+            _longTiles = tiles;
+            _wasSyncLoaded = true;
+            _mainLoaded.value = true;
+            _fadeDone.value = true;
+          });
+        } else if (widget.isLongImage && !_longTileFallbackToRaw) {
+          setState(() => _longTileFallbackToRaw = true);
+        }
+      } else {
+        _tiledForUrl = url;
+        if (widget.isLongImage && !_longTileFallbackToRaw) {
+          setState(() => _longTileFallbackToRaw = true);
+        }
+      }
+    } catch (_) {
+      if (mounted &&
+          epoch == _probeEpoch &&
+          widget.imageUrl.trim() == url &&
+          widget.isLongImage &&
+          !_longTileFallbackToRaw) {
+        _tiledForUrl = url;
+        setState(() => _longTileFallbackToRaw = true);
+      }
+    }
   }
 
   @override
   void didUpdateWidget(covariant _ZoomableGalleryImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.imageUrl != oldWidget.imageUrl) {
-      _disposeProbe();
+      _probeEpoch++;
+      _longTiles = null;
+      _tiledForUrl = null;
+      _longTileFallbackToRaw = false;
       _wasSyncLoaded = false;
       _mainLoaded.value = false;
       _fadeDone.value = false;
       _detectedLong.value = false;
+      if (widget.isLongImage) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _probeAndTileFromDiskCache();
+        });
+      }
     }
     if (widget.liveVideoUrl != oldWidget.liveVideoUrl) {
       _disposeVideo();
@@ -724,7 +816,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
   @override
   void dispose() {
     _initEpoch++;
-    _disposeProbe();
+    _longScrollController.dispose();
     _mainLoaded.dispose();
     _fadeDone.dispose();
     _detectedLong.dispose();
@@ -1003,7 +1095,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                           fit: StackFit.expand,
                           children: [
                             if (widget.thumbUrl.isNotEmpty)
-                              Image.network(
+                              shareNetworkImage(
                                 widget.thumbUrl,
                                 cacheWidth: widget.thumbCacheWidth,
                                 width: longMode ? viewportSize.width : null,
@@ -1047,6 +1139,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
                           children: [
                             placeholderLayers,
                             SingleChildScrollView(
+                              controller: _longScrollController,
                               physics: _isZoomed
                                   ? const NeverScrollableScrollPhysics()
                                   : const BouncingScrollPhysics(),
@@ -1166,7 +1259,59 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     bool longMode,
     BoxFit mainFit,
   ) {
-    final netImg = Image.network(
+    final tiles = _longTiles;
+    if (longMode && tiles != null && tiles.length > 1) {
+      return ListenableBuilder(
+        listenable: _longScrollController,
+        builder: (context, _) {
+          final offset = _longScrollController.hasClients
+              ? _longScrollController.offset
+              : 0.0;
+          final minVisible = offset - viewportSize.height * 1.5;
+          final maxVisible = offset + viewportSize.height * 2.5;
+          var y = 0.0;
+          final children = <Widget>[];
+          for (final tile in tiles) {
+            final tileH = tile.width > 0
+                ? viewportSize.width * (tile.height / tile.width)
+                : viewportSize.height;
+            final inWindow = (y + tileH) >= minVisible && y <= maxVisible;
+            if (inWindow) {
+              children.add(
+                Image.memory(
+                  tile.jpegBytes,
+                  width: viewportSize.width,
+                  height: tileH,
+                  fit: BoxFit.fitWidth,
+                  gaplessPlayback: true,
+                  filterQuality: widget.improveQuality
+                      ? FilterQuality.high
+                      : FilterQuality.medium,
+                ),
+              );
+            } else {
+              children.add(SizedBox(width: viewportSize.width, height: tileH));
+            }
+            y += tileH;
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          );
+        },
+      );
+    }
+
+    // Defer uncapped full-bitmap GPU decode for known long images until disk probe/Rust slicing finishes.
+    if (widget.isLongImage &&
+        ShareDiskImageCache.instance.isInitialized &&
+        !_isGifUrl(widget.imageUrl) &&
+        !_longTileFallbackToRaw) {
+      return const SizedBox.shrink();
+    }
+
+    final netImg = shareNetworkImage(
       widget.imageUrl,
       width: longMode ? viewportSize.width : null,
       headers: _httpHeaders,
@@ -1186,7 +1331,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
               if (wasSynchronouslyLoaded && !_fadeDone.value) {
                 _fadeDone.value = true;
               }
-              _probeImageDimensions();
+              unawaited(_probeAndTileFromDiskCache());
             });
           }
           return child;
@@ -1195,7 +1340,7 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
       },
       errorBuilder: (_, _, _) => (widget.fallbackUrl.isNotEmpty &&
               widget.fallbackUrl != widget.imageUrl)
-          ? Image.network(
+          ? shareNetworkImage(
               widget.fallbackUrl,
               width: longMode ? viewportSize.width : null,
               headers: _httpHeaders,

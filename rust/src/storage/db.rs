@@ -3,9 +3,10 @@
 //! Handles schema creation, PRAGMA optimizations, in-memory testing mode,
 //! and synchronized access across asynchronous Tokio tasks.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use rusqlite::OptionalExtension;
 use thiserror::Error;
 
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
@@ -29,8 +30,12 @@ pub enum StorageError {
 #[derive(Clone)]
 pub struct DatabaseManager {
     conn: Arc<Mutex<rusqlite::Connection>>,
+    db_path: Option<Arc<PathBuf>>,
+    read_pool: Arc<Mutex<Vec<rusqlite::Connection>>>,
     has_follower_fts: Arc<AtomicBool>,
 }
+
+const MAX_READ_POOL_CONNS: usize = 4;
 
 impl DatabaseManager {
     /// Opens an in-memory database and executes schema initialization.
@@ -39,6 +44,8 @@ impl DatabaseManager {
         let conn = rusqlite::Connection::open_in_memory()?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: None,
+            read_pool: Arc::new(Mutex::new(Vec::new())),
             has_follower_fts: Arc::new(AtomicBool::new(false)),
         };
         db.init_pragmas(true)?;
@@ -59,6 +66,8 @@ impl DatabaseManager {
         let conn = rusqlite::Connection::open(path_ref)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(Arc::new(path_ref.to_path_buf())),
+            read_pool: Arc::new(Mutex::new(Vec::new())),
             has_follower_fts: Arc::new(AtomicBool::new(false)),
         };
         db.init_pragmas(false)?;
@@ -80,15 +89,32 @@ impl DatabaseManager {
         if !is_memory {
             conn.execute_batch(
                 "PRAGMA journal_mode = WAL;
-                 PRAGMA synchronous = NORMAL;",
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA mmap_size = 67108864;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -8000;",
             )?;
         }
         Ok(())
     }
 
+    fn open_read_only_connection(path: &Path) -> Result<rusqlite::Connection, StorageError> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = rusqlite::Connection::open_with_flags(path, flags)?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA query_only = ON;
+             PRAGMA mmap_size = 67108864;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -4000;",
+        )?;
+        Ok(conn)
+    }
+
     /// Executes the 9 core tables DDL script and idempotent migrations.
     pub fn init_schema(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockError)?;
+        let mut conn = self.conn.lock().map_err(|_| StorageError::LockError)?;
         conn.execute_batch(SCHEMA_SQL)?;
 
         // Idempotent migration: add AVATAR column to existing STATUS_HISTORY tables.
@@ -114,11 +140,86 @@ impl DatabaseManager {
             }
         }
 
+        // Idempotent migration: add PINYIN_INITIALS column to existing FOLLOWER tables.
+        let has_pinyin_initials: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(\"FOLLOWER\");")?;
+            let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for c in cols {
+                if c?.eq_ignore_ascii_case("PINYIN_INITIALS") {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_pinyin_initials {
+            if let Err(e) =
+                conn.execute_batch("ALTER TABLE \"FOLLOWER\" ADD COLUMN \"PINYIN_INITIALS\" TEXT;")
+            {
+                if !e.to_string().to_lowercase().contains("duplicate column name") {
+                    return Err(StorageError::Rusqlite(e));
+                }
+            }
+        }
+
         // Idempotent index migrations for existing databases.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS \"IDX_STATUS_DRAFTS_UID\" ON \"STATUS_DRAFTS\" (\"UID\", \"DATE\" DESC);
-             CREATE INDEX IF NOT EXISTS \"IDX_BLACK_LIST_UID\" ON \"BLACK_LIST\" (\"UID\", \"TYPE\", \"STATE\", \"KEY\");",
+             CREATE INDEX IF NOT EXISTS \"IDX_BLACK_LIST_UID\" ON \"BLACK_LIST\" (\"UID\", \"TYPE\", \"STATE\", \"KEY\");
+             CREATE INDEX IF NOT EXISTS \"IDX_FOLLOWER_UID_PINYIN\" ON \"FOLLOWER\" (\"UID\", \"PINYIN_NAME\");
+             CREATE INDEX IF NOT EXISTS \"IDX_FOLLOWER_UID_INITIALS\" ON \"FOLLOWER\" (\"UID\", \"PINYIN_INITIALS\");",
         )?;
+
+        // Idempotent one-time backfill for pre-upgrade FOLLOWER rows missing PINYIN_INITIALS.
+        let mut pinyin_name_changed = false;
+        let needs_backfill: bool = conn
+            .query_row(
+                "SELECT 1 FROM \"FOLLOWER\" WHERE \"PINYIN_INITIALS\" IS NULL LIMIT 1;",
+                [],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if needs_backfill {
+            let pending: Vec<(i64, String, Option<String>)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT \"_id\", \"NAME\", \"PINYIN_NAME\" FROM \"FOLLOWER\" WHERE \"PINYIN_INITIALS\" IS NULL;",
+                )?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                out
+            };
+            if !pending.is_empty() {
+                let tx = conn.transaction()?;
+                {
+                    let mut upd_both = tx.prepare_cached(
+                        "UPDATE \"FOLLOWER\" SET \"PINYIN_NAME\" = ?1, \"PINYIN_INITIALS\" = ?2 WHERE \"_id\" = ?3;",
+                    )?;
+                    let mut upd_init = tx.prepare_cached(
+                        "UPDATE \"FOLLOWER\" SET \"PINYIN_INITIALS\" = ?1 WHERE \"_id\" = ?2;",
+                    )?;
+                    for (rowid, name, existing_py) in pending {
+                        let (auto_full, auto_initials) =
+                            crate::storage::dao::follower_dao::compute_pinyin_keys(&name);
+                        let missing_py = existing_py
+                            .as_deref()
+                            .map(str::trim)
+                            .is_none_or(|s| s.is_empty());
+                        if missing_py && !auto_full.is_empty() {
+                            upd_both.execute(rusqlite::params![auto_full, auto_initials, rowid])?;
+                            pinyin_name_changed = true;
+                        } else {
+                            upd_init.execute(rusqlite::params![auto_initials, rowid])?;
+                        }
+                    }
+                }
+                tx.commit()?;
+            }
+        }
 
         // Create FTS5 trigram table for fast substring @ autocomplete when available.
         let fts_ok = conn
@@ -144,7 +245,7 @@ impl DatabaseManager {
             let row_count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM \"FOLLOWER\";", [], |r| r.get(0))
                 .unwrap_or(0);
-            if docsize_count != row_count {
+            if docsize_count != row_count || pinyin_name_changed {
                 if conn
                     .execute_batch(
                         "INSERT INTO \"FOLLOWER_FTS\"(\"FOLLOWER_FTS\") VALUES('rebuild');",
@@ -159,13 +260,47 @@ impl DatabaseManager {
         Ok(())
     }
 
-    /// Executes a closure with a borrowed connection.
+    /// Executes a closure with a borrowed writer connection.
     pub fn with_conn<F, R>(&self, f: F) -> Result<R, StorageError>
     where
         F: FnOnce(&rusqlite::Connection) -> Result<R, StorageError>,
     {
         let conn = self.conn.lock().map_err(|_| StorageError::LockError)?;
         f(&conn)
+    }
+
+    /// Executes a read-only query using a pooled WAL reader connection on file-backed DBs,
+    /// allowing concurrent reads without blocking on the single writer mutex.
+    pub fn with_read_conn<F, R>(&self, f: F) -> Result<R, StorageError>
+    where
+        F: FnOnce(&rusqlite::Connection) -> Result<R, StorageError>,
+    {
+        let Some(ref path) = self.db_path else {
+            return self.with_conn(f);
+        };
+
+        let pooled = {
+            let mut pool = self.read_pool.lock().map_err(|_| StorageError::LockError)?;
+            pool.pop()
+        };
+
+        let reader = match pooled {
+            Some(conn) => conn,
+            None => match Self::open_read_only_connection(path.as_ref()) {
+                Ok(conn) => conn,
+                Err(_) => return self.with_conn(f),
+            },
+        };
+
+        let result = f(&reader);
+
+        if let Ok(mut pool) = self.read_pool.lock() {
+            if pool.len() < MAX_READ_POOL_CONNS {
+                pool.push(reader);
+            }
+        }
+
+        result
     }
 
     /// Executes a closure with a mutable connection.
@@ -249,5 +384,47 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_file_db_concurrent_wal_readers() {
+        let dir = std::env::temp_dir().join(format!(
+            "share_wal_pool_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db_path = dir.join("test.db");
+        let db = DatabaseManager::open_file(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO \"SHARE_JSON\" (\"MODEL\", \"JSON\") VALUES ('k1', '{\"ok\":1}');",
+            &[],
+        )
+        .unwrap();
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let db_clone = db.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..20 {
+                    let v: String = db_clone
+                        .with_read_conn(|conn| {
+                            conn.query_row(
+                                "SELECT \"JSON\" FROM \"SHARE_JSON\" WHERE \"MODEL\" = 'k1';",
+                                [],
+                                |r| r.get(0),
+                            )
+                            .map_err(StorageError::Rusqlite)
+                        })
+                        .unwrap();
+                    assert_eq!(v, "{\"ok\":1}");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

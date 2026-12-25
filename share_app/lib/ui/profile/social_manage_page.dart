@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/following_directory.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
@@ -101,7 +102,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                   radius: 36,
                   backgroundColor: ShareColors.placeholder,
                   backgroundImage: widget.user.avatar.isNotEmpty
-                      ? ResizeImage(NetworkImage(widget.user.avatar), width: 216)
+                      ? shareNetworkImageProvider(widget.user.avatar, cacheWidth: 216)
                       : null,
                 ),
                 TextButton(
@@ -426,7 +427,7 @@ class _MyFriendPageState extends State<MyFriendPage> {
                             leading: CircleAvatar(
                               backgroundColor: ShareColors.placeholder,
                               backgroundImage: u.avatar.isNotEmpty
-                                  ? ResizeImage(NetworkImage(u.avatar), width: 120)
+                                  ? shareNetworkImageProvider(u.avatar, cacheWidth: 120)
                                   : null,
                             ),
                             title: Text(u.displayName),

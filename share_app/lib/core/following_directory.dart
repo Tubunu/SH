@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -61,6 +62,8 @@ class FollowingDirectory {
       <String, Map<String, User>>{};
   final Map<String, List<_IndexedFollowee>> _searchIndexByUid =
       <String, List<_IndexedFollowee>>{};
+  final Map<String, Map<int, Uint32List>> _runePostingsByUid =
+      <String, Map<int, Uint32List>>{};
   final Map<String, DateTime> _syncedAtByUid = <String, DateTime>{};
   final Set<String> _loadedKvUids = <String>{};
   final Map<String, Future<void>> _inFlight = <String, Future<void>>{};
@@ -86,6 +89,7 @@ class FollowingDirectory {
     _saveTimers.clear();
     _cacheMapByUid.clear();
     _searchIndexByUid.clear();
+    _runePostingsByUid.clear();
     _syncedAtByUid.clear();
     _loadedKvUids.clear();
     _inFlight.clear();
@@ -252,10 +256,43 @@ class FollowingDirectory {
     return const [];
   }
 
+  static List<int> _intersectPostings(
+    List<Uint32List> lists,
+  ) {
+    if (lists.isEmpty) return const [];
+    if (lists.length == 1) return lists.first;
+    lists.sort((a, b) => a.length.compareTo(b.length));
+    var current = lists.first;
+    var buf = <int>[];
+    for (var li = 1; li < lists.length; li++) {
+      final other = lists[li];
+      buf = <int>[];
+      var i = 0;
+      var j = 0;
+      while (i < current.length && j < other.length) {
+        final a = current[i];
+        final b = other[j];
+        if (a == b) {
+          buf.add(a);
+          i++;
+          j++;
+        } else if (a < b) {
+          i++;
+        } else {
+          j++;
+        }
+      }
+      if (buf.isEmpty) return const [];
+      current = Uint32List.fromList(buf);
+    }
+    return current;
+  }
+
   static List<User> _fuzzyMatchIndexed(
     List<_IndexedFollowee> entries,
     String query, {
     int limit = 6,
+    Map<int, Uint32List>? runePostings,
   }) {
     final trimmed = query.trim();
     if (trimmed.isEmpty || limit <= 0 || entries.isEmpty) return const [];
@@ -266,10 +303,28 @@ class FollowingDirectory {
         : compactQ.runes.toList(growable: false);
     final allowBioMatch = trimmed.runes.length >= 2;
 
-    final scored = <({User user, int tier, int span})>[];
+    // Narrow candidate set via inverted rune postings when available: every valid
+    // exact/prefix/substring/subsequence/bio match must contain every rune in qRunes.
+    List<int>? candidateIndices;
+    if (runePostings != null && qRunes.isNotEmpty) {
+      final uniqueRunes = <int>{...qRunes};
+      final lists = <Uint32List>[];
+      for (final r in uniqueRunes) {
+        final posting = runePostings[r];
+        if (posting == null || posting.isEmpty) {
+          return const [];
+        }
+        lists.add(posting);
+      }
+      candidateIndices = _intersectPostings(lists);
+      if (candidateIndices.isEmpty) return const [];
+    }
 
-    for (var i = 0; i < entries.length; i++) {
-      final e = entries[i];
+    final scored = <({User user, int tier, int span})>[];
+    final iterLen = candidateIndices?.length ?? entries.length;
+
+    for (var idx = 0; idx < iterLen; idx++) {
+      final e = entries[candidateIndices != null ? candidateIndices[idx] : idx];
       int? tier;
       var span = 1 << 20;
 
@@ -422,10 +477,38 @@ class FollowingDirectory {
     final map = _cacheMapByUid[uid];
     if (map == null || map.isEmpty) {
       _searchIndexByUid.remove(uid);
+      _runePostingsByUid.remove(uid);
       return;
     }
-    _searchIndexByUid[uid] =
-        map.values.map(_IndexedFollowee.new).toList(growable: false);
+    final entries = map.values.map(_IndexedFollowee.new).toList(growable: false);
+    _searchIndexByUid[uid] = entries;
+
+    final postings = <int, List<int>>{};
+    final seenInEntry = <int>{};
+    for (var i = 0; i < entries.length; i++) {
+      final e = entries[i];
+      seenInEntry.clear();
+      for (final r in e.nameLowerRunes) {
+        if (seenInEntry.add(r)) (postings[r] ??= <int>[]).add(i);
+      }
+      for (final r in e.remarkLowerRunes) {
+        if (seenInEntry.add(r)) (postings[r] ??= <int>[]).add(i);
+      }
+      if (e.verifiedLower.isNotEmpty) {
+        for (final r in e.verifiedLower.runes) {
+          if (seenInEntry.add(r)) (postings[r] ??= <int>[]).add(i);
+        }
+      }
+      if (e.descLower.isNotEmpty) {
+        for (final r in e.descLower.runes) {
+          if (seenInEntry.add(r)) (postings[r] ??= <int>[]).add(i);
+        }
+      }
+    }
+    _runePostingsByUid[uid] = <int, Uint32List>{
+      for (final entry in postings.entries)
+        entry.key: Uint32List.fromList(entry.value),
+    };
   }
 
   Future<void> _replaceSqlFollowersEncoded(String uid, String encodedUsersJson) async {
@@ -543,10 +626,12 @@ class FollowingDirectory {
       }
       if (raw == null || raw.trim().isEmpty) break;
 
-      final res = decodeObject(raw);
-      if (res.isEmpty) break;
+      final pageData = raw.length >= 4096
+          ? await Isolate.run(() => _parseFriendsPageRaw(raw!))
+          : _parseFriendsPageRaw(raw);
+      if (pageData == null) break;
 
-      final parsed = parseFriendsPageUsers(res);
+      final parsed = pageData.users;
       var addedOnPage = 0;
       for (final u in parsed) {
         final key = _userKey(u);
@@ -559,13 +644,8 @@ class FollowingDirectory {
         }
       }
 
-      final nextCursorRaw = res['next_cursor'] ??
-          res['next_cursor_str'] ??
-          (res['data'] is Map ? (res['data'] as Map)['next_cursor'] : null);
-      final nextCursor = int.tryParse('${nextCursorRaw ?? 0}') ?? 0;
-      final totalRaw = res['total_number'] ??
-          (res['data'] is Map ? (res['data'] as Map)['total_number'] : null);
-      final totalNumber = int.tryParse('${totalRaw ?? 0}') ?? 0;
+      final nextCursor = pageData.nextCursor;
+      final totalNumber = pageData.totalNumber;
 
       if (parsed.isEmpty ||
           addedOnPage == 0 ||
@@ -646,13 +726,35 @@ class FollowingDirectory {
     });
   }
 
-  /// Synchronous in-memory lookup (uses pre-lowercased index; safe for frame-1 autocomplete).
+  static ({List<User> users, int nextCursor, int totalNumber})? _parseFriendsPageRaw(
+    String raw,
+  ) {
+    final res = decodeObject(raw);
+    if (res.isEmpty) return null;
+    final users = parseFriendsPageUsers(res);
+    final nextCursorRaw = res['next_cursor'] ??
+        res['next_cursor_str'] ??
+        (res['data'] is Map ? (res['data'] as Map)['next_cursor'] : null);
+    final nextCursor = int.tryParse('${nextCursorRaw ?? 0}') ?? 0;
+    final totalRaw = res['total_number'] ??
+        (res['data'] is Map ? (res['data'] as Map)['total_number'] : null);
+    final totalNumber = int.tryParse('${totalRaw ?? 0}') ?? 0;
+    return (users: users, nextCursor: nextCursor, totalNumber: totalNumber);
+  }
+
+  /// Synchronous in-memory lookup (uses inverted rune postings + pre-lowercased index;
+  /// safe for frame-1 autocomplete over 5,000+ followees).
   List<User> searchSync(String uid, String query, {int limit = 5}) {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) return const [];
     final indexed = _searchIndexByUid[cleanUid];
     if (indexed == null || indexed.isEmpty) return const [];
-    return _fuzzyMatchIndexed(indexed, query, limit: limit);
+    return _fuzzyMatchIndexed(
+      indexed,
+      query,
+      limit: limit,
+      runePostings: _runePostingsByUid[cleanUid],
+    );
   }
 
   /// Ensures KV cache is loaded, triggers background sync if missing or stale,

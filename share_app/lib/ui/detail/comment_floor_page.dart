@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -736,7 +737,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: _applyImageFilter(
-                Image.network(
+                shareNetworkImage(
                   pics[i].url,
                   width: 82,
                   height: 82,
@@ -935,7 +936,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
         height: size,
         child: (url != null && url.isNotEmpty)
             ? _applyImageFilter(
-                Image.network(
+                shareNetworkImage(
                   url,
                   cacheWidth: (size * 3).round(),
                   fit: BoxFit.cover,

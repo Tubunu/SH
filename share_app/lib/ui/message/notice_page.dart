@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/notice.dart';
 import '../../core/session.dart';
@@ -461,7 +462,7 @@ class _NoticeTile extends ConsumerWidget {
                 width: 36,
                 height: 36,
                 child: user != null && user.avatar.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         user.avatar,
                         fit: BoxFit.cover,
                         cacheWidth: 110,
@@ -548,7 +549,7 @@ class _NoticeTile extends ConsumerWidget {
                             ),
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(4),
-                              child: Image.network(
+                              child: shareNetworkImage(
                                 notice.pics[i].url,
                                 width: 72,
                                 height: 72,
@@ -651,7 +652,7 @@ class _NoticeTile extends ConsumerWidget {
               child: SizedBox(
                 width: 66,
                 height: 66,
-                child: Image.network(
+                child: shareNetworkImage(
                   status.pics.first.url,
                   fit: BoxFit.cover,
                   cacheWidth: 200,

@@ -11,7 +11,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
+import '../../core/share_core.dart';
 import '../app_theme.dart';
 import 'share_actions.dart';
 import '../widgets/qr_code_box.dart';
@@ -117,7 +119,7 @@ class _LongImagePageState extends State<LongImagePage> {
         try {
           if (!mounted) return;
           await precacheImage(
-            ResizeImage(NetworkImage(entry.$1), width: entry.$2),
+            shareNetworkImageProvider(entry.$1, cacheWidth: entry.$2),
             context,
           ).timeout(const Duration(seconds: 6));
         } catch (_) {}
@@ -144,6 +146,22 @@ class _LongImagePageState extends State<LongImagePage> {
           math.min(2.5, maxOutputHeight / logicalH).clamp(1.0, 2.5);
       final image = await boundary.toImage(pixelRatio: pixelRatio);
       try {
+        final rgba = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (rgba != null) {
+          final rgbaBytes = rgba.buffer.asUint8List(
+            rgba.offsetInBytes,
+            rgba.lengthInBytes,
+          );
+          final jpeg = await ShareCore.instance.tryEncodeRgbaToJpeg(
+            rgbaBytes,
+            width: image.width,
+            height: image.height,
+            quality: 92,
+          );
+          if (jpeg != null && jpeg.isNotEmpty) {
+            return jpeg;
+          }
+        }
         final data = await image.toByteData(format: ui.ImageByteFormat.png);
         return data?.buffer.asUint8List();
       } finally {
@@ -188,11 +206,14 @@ class _LongImagePageState extends State<LongImagePage> {
       return;
     }
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/share_long_${_status.id}.png');
+    final isJpeg = bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+    final ext = isJpeg ? 'jpg' : 'png';
+    final mime = isJpeg ? 'image/jpeg' : 'image/png';
+    final file = File('${dir.path}/share_long_${_status.id}.$ext');
     await file.writeAsBytes(bytes);
     if (!mounted) return;
     await SharePlus.instance.share(ShareParams(
-      files: [XFile(file.path, mimeType: 'image/png')],
+      files: [XFile(file.path, mimeType: mime)],
       text: ShareActions.statusShareText(_status),
     ));
   }
@@ -471,7 +492,7 @@ class _PosterCanvas extends StatelessWidget {
                 width: 44,
                 height: 44,
                 child: (user?.avatar.isNotEmpty == true)
-                    ? Image.network(user!.avatar, cacheWidth: 132, fit: BoxFit.cover)
+                    ? shareNetworkImage(user!.avatar, cacheWidth: 132, fit: BoxFit.cover)
                     : ColoredBox(color: dividerColor),
               ),
             ),
@@ -684,7 +705,7 @@ class _PosterCanvas extends StatelessWidget {
           if (i > 0) const SizedBox(height: 10),
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
-            child: Image.network(
+            child: shareNetworkImage(
               pics[i].large ?? pics[i].url,
               cacheWidth: 950,
               fit: BoxFit.fitWidth,
@@ -746,7 +767,7 @@ class _PosterCanvas extends StatelessWidget {
         children: [
           AspectRatio(
             aspectRatio: 16 / 9,
-            child: Image.network(coverUrl, cacheWidth: 950, fit: BoxFit.cover),
+            child: shareNetworkImage(coverUrl, cacheWidth: 950, fit: BoxFit.cover),
           ),
           Container(
             width: 40,
@@ -777,7 +798,7 @@ class _PosterCanvas extends StatelessWidget {
               width: 26,
               height: 26,
               child: (c.user?.avatar.isNotEmpty == true)
-                  ? Image.network(c.user!.avatar, cacheWidth: 78, fit: BoxFit.cover)
+                  ? shareNetworkImage(c.user!.avatar, cacheWidth: 78, fit: BoxFit.cover)
                   : ColoredBox(color: dividerColor),
             ),
           ),

@@ -70,6 +70,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
+  ImageTileDto dco_decode_image_tile_dto(dynamic raw);
+
+  @protected
   List<AccountDto> dco_decode_list_account_dto(dynamic raw);
 
   @protected
@@ -86,6 +89,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FollowerDto> dco_decode_list_follower_dto(dynamic raw);
+
+  @protected
+  List<ImageTileDto> dco_decode_list_image_tile_dto(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -175,6 +181,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
+  ImageTileDto sse_decode_image_tile_dto(SseDeserializer deserializer);
+
+  @protected
   List<AccountDto> sse_decode_list_account_dto(SseDeserializer deserializer);
 
   @protected
@@ -197,6 +206,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FollowerDto> sse_decode_list_follower_dto(SseDeserializer deserializer);
+
+  @protected
+  List<ImageTileDto> sse_decode_list_image_tile_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -310,6 +324,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
+  void sse_encode_image_tile_dto(ImageTileDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_account_dto(
     List<AccountDto> self,
     SseSerializer serializer,
@@ -339,6 +356,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_follower_dto(
     List<FollowerDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_image_tile_dto(
+    List<ImageTileDto> self,
     SseSerializer serializer,
   );
 

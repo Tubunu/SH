@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/session.dart';
 import '../app_theme.dart';
 import '../login/login_page.dart';
@@ -206,7 +207,7 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
                 width: 42,
                 height: 42,
                 child: account.avatar.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         account.avatar,
                         fit: BoxFit.cover,
                         cacheWidth: 130,

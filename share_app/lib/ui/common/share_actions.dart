@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/api.dart';
 import '../../core/dm.dart';
 import '../../core/feedback.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/network_status.dart';
 import '../../core/settings.dart';
@@ -183,6 +184,10 @@ class ShareActions {
   }
 
   static Future<Uint8List?> _download(String url, {HttpClient? client}) async {
+    if (ShareDiskImageCache.instance.isInitialized) {
+      final cached = await ShareDiskImageCache.instance.getOrFetchBytes(url);
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
     final ownsClient = client == null;
     final http = client ??
         (HttpClient()
@@ -868,7 +873,7 @@ class ShareActions {
                                 radius: 22,
                                 backgroundColor: ShareColors.placeholder,
                                 backgroundImage: f.avatar.isNotEmpty
-                                    ? NetworkImage(f.avatar)
+                                    ? shareNetworkImageProvider(f.avatar, cacheWidth: 120)
                                     : null,
                                 child: f.avatar.isEmpty
                                     ? Icon(Icons.person,

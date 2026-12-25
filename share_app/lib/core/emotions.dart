@@ -125,7 +125,7 @@ class EmoticonRegistry {
     if (added) version.value++;
   }
 
-  void loadFlatJson(String raw) {
+  static Map<String, String> decodeFlatJsonMap(String raw) {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
@@ -135,9 +135,17 @@ class EmoticonRegistry {
             pairs[k] = v;
           }
         });
-        registerPairs(pairs);
+        return pairs;
       }
     } catch (_) {}
+    return const {};
+  }
+
+  void loadFlatJson(String raw) {
+    final pairs = decodeFlatJsonMap(raw);
+    if (pairs.isNotEmpty) {
+      registerPairs(pairs);
+    }
   }
 
   String exportFlatJson() => jsonEncode(_urls);

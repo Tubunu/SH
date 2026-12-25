@@ -104,7 +104,7 @@ impl<'a> BlackListDao<'a> {
         uid: &str,
         rule_type: Option<i32>,
     ) -> Result<Vec<BlackListEntity>, StorageError> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             if let Some(t) = rule_type {
                 let mut stmt = conn.prepare_cached(
                     "SELECT \"_id\", \"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\"
@@ -141,7 +141,7 @@ impl<'a> BlackListDao<'a> {
         uid: &str,
         target_uid: &str,
     ) -> Result<Option<BlackListEntity>, StorageError> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"KEY\", \"UID\", \"INFO\", \"TYPE\", \"STATE\", \"BLACK_TYPE\"
                  FROM \"BLACK_LIST\"

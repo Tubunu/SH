@@ -129,7 +129,9 @@ class _MainShellState extends ConsumerState<MainShell>
     return pos >= 0 ? pos : 0;
   }
 
-  Future<void> _loadUnread() async {
+  DateTime? _lastUnreadFetchAt;
+
+  Future<void> _loadUnread({bool force = false}) async {
     if (!ref.read(sessionProvider).isLoggedIn) {
       if (mounted && _hint.total != 0) {
         setState(() {
@@ -139,6 +141,13 @@ class _MainShellState extends ConsumerState<MainShell>
       }
       return;
     }
+    final now = DateTime.now();
+    if (!force &&
+        _lastUnreadFetchAt != null &&
+        now.difference(_lastUnreadFetchAt!) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastUnreadFetchAt = now;
     try {
       final hint = await WeiboApi.instance.unreadHint();
       if (!mounted) return;
@@ -243,7 +252,32 @@ class _MainShellState extends ConsumerState<MainShell>
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
+    final settings = ref.read(settingsProvider);
+    ref.watch(
+      settingsProvider.select(
+        (s) => (
+          navigationPosition: s.navigationPosition,
+          navHideOnScroll: s.navHideOnScroll,
+          navigationThemeColor: s.navigationThemeColor,
+          toolBarColorTheme: s.toolBarColorTheme,
+          navigationAnim: s.navigationAnim,
+          notifyOpen: s.notifyOpen,
+          remindNotifyRaw: s.prefs['remind_notify_type'],
+          redDotRaw: s.prefs['remind_unread_type'],
+          showFabFromLeft: s.showFabFromLeft,
+          hideHotTab: s.hideHotTab,
+          showDrawerFromLeft: s.showDrawerFromLeft,
+          fabOption: s.fabOption,
+          themeKey: s.themeKey,
+          followSystemDark: s.followSystemDark,
+          autoNight: s.autoNight,
+          nightFollowSystem: s.nightFollowSystem,
+          nightThemeKey: s.nightThemeKey,
+          customTheme: s.customTheme,
+          nightManualLight: s.prefs['night_manual_light_trigger'],
+        ),
+      ),
+    );
 
     ref.listen<SessionState>(sessionProvider, (previous, next) {
       final prevUid = previous?.account?.uid ?? '';
@@ -397,11 +431,12 @@ class _MainShellState extends ConsumerState<MainShell>
           Navigator.of(context).maybePop();
           return;
         }
-        if (_index != 0 && !settings.homeBack) {
+        final curSettings = ref.read(settingsProvider);
+        if (_index != 0 && !curSettings.homeBack) {
           _select(0);
           return;
         }
-        if (settings.confirmBeforeExit) {
+        if (curSettings.confirmBeforeExit) {
           final now = DateTime.now();
           if (_lastBackPressAt == null ||
               now.difference(_lastBackPressAt!) > const Duration(seconds: 2)) {

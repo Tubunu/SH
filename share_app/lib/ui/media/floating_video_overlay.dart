@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/network_status.dart';
 import '../../core/settings.dart';
@@ -19,13 +20,38 @@ class FloatingVideoOverlay {
   FloatingVideoOverlay._();
 
   static OverlayEntry? _entry;
+  static _FloatingVideoWindowState? _activeState;
 
   static bool get isShowing => _entry != null;
 
   static void dismiss() {
+    _activeState = null;
     _entry?.remove();
     _entry = null;
   }
+
+  /// Detaches the active [VideoPlayerController] from the floating window without
+  /// disposing it and closes the overlay, enabling 0ms fullscreen handoff.
+  static VideoPlayerController? claimControllerForFullscreen([String? matchingUrl]) {
+    final state = _activeState;
+    if (state == null) return null;
+    if (matchingUrl != null &&
+        matchingUrl.isNotEmpty &&
+        state._url != matchingUrl) {
+      return null;
+    }
+    final ctrl = state._detachControllerForHandoff();
+    dismiss();
+    return ctrl;
+  }
+
+  /// Computes incremental long-press drag delta from cumulative `offsetFromOrigin`.
+  @visibleForTesting
+  static Offset computeLongPressDragDelta(
+    Offset currentOffsetFromOrigin,
+    Offset previousOffsetFromOrigin,
+  ) =>
+      currentOffsetFromOrigin - previousOffsetFromOrigin;
 
   static void show(
     BuildContext context, {
@@ -36,6 +62,7 @@ class FloatingVideoOverlay {
     String? title,
     List<Status> playlist = const [],
     int playlistIndex = 0,
+    VideoPlayerController? existingController,
   }) {
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) {
@@ -49,6 +76,7 @@ class FloatingVideoOverlay {
             title: title,
             playlist: playlist,
             playlistIndex: playlistIndex,
+            transferredController: existingController,
           ),
         ),
       );
@@ -65,6 +93,7 @@ class FloatingVideoOverlay {
         initialTitle: title,
         playlist: playlist,
         initialPlaylistIndex: playlistIndex,
+        existingController: existingController,
         onClose: () {
           if (_entry == entry) {
             dismiss();
@@ -72,7 +101,7 @@ class FloatingVideoOverlay {
             entry.remove();
           }
         },
-        onExpand: (curUrl, curObjId, curSid, curCover, curTitle, curIdx) {
+        onExpand: (curUrl, curObjId, curSid, curCover, curTitle, curIdx, handedOffCtrl) {
           if (_entry == entry) {
             dismiss();
           } else {
@@ -89,6 +118,7 @@ class FloatingVideoOverlay {
                 playlist: playlist,
                 playlistIndex: curIdx,
                 bypassFloating: true,
+                transferredController: handedOffCtrl,
               ),
             ),
           );
@@ -108,6 +138,7 @@ class _FloatingVideoWindow extends ConsumerStatefulWidget {
   final String? initialTitle;
   final List<Status> playlist;
   final int initialPlaylistIndex;
+  final VideoPlayerController? existingController;
   final VoidCallback onClose;
   final void Function(
     String url,
@@ -116,6 +147,7 @@ class _FloatingVideoWindow extends ConsumerStatefulWidget {
     String? cover,
     String? title,
     int playlistIndex,
+    VideoPlayerController? controller,
   ) onExpand;
 
   const _FloatingVideoWindow({
@@ -126,6 +158,7 @@ class _FloatingVideoWindow extends ConsumerStatefulWidget {
     this.initialTitle,
     this.playlist = const [],
     this.initialPlaylistIndex = 0,
+    this.existingController,
     required this.onClose,
     required this.onExpand,
   });
@@ -149,11 +182,14 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
   String? _title;
   late int _playlistIndex;
 
-  Offset _offset = const Offset(16, 120);
+  final ValueNotifier<Offset> _offsetNotifier =
+      ValueNotifier<Offset>(const Offset(16, 120));
   bool _positioned = false;
   bool _longPressDragActive = false;
+  Offset _lastLongPressOffset = Offset.zero;
 
   VideoPlayerController? _controller;
+  bool _handedOff = false;
   bool _ready = false;
   bool _advancing = false;
   String? _error;
@@ -161,19 +197,46 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
   @override
   void initState() {
     super.initState();
+    FloatingVideoOverlay._activeState = this;
     _url = widget.initialUrl;
     _objectId = widget.initialObjectId;
     _statusId = widget.initialStatusId;
     _cover = widget.initialCover;
     _title = widget.initialTitle;
     _playlistIndex = widget.initialPlaylistIndex;
-    _initPlayer();
+    final existing = widget.existingController;
+    if (existing != null && existing.value.isInitialized) {
+      _controller = existing;
+      _ready = true;
+      existing.addListener(_onTick);
+      _lastIsPlaying = existing.value.isPlaying;
+      _lastAspectRatio = existing.value.aspectRatio;
+      _lastHasError = existing.value.hasError;
+      _lastInitialized = existing.value.isInitialized;
+    } else {
+      _initPlayer();
+    }
+  }
+
+  VideoPlayerController? _detachControllerForHandoff() {
+    final ctrl = _controller;
+    if (ctrl == null) return null;
+    ctrl.removeListener(_onTick);
+    _controller = null;
+    _handedOff = true;
+    return ctrl;
   }
 
   @override
   void dispose() {
+    if (identical(FloatingVideoOverlay._activeState, this)) {
+      FloatingVideoOverlay._activeState = null;
+    }
+    _offsetNotifier.dispose();
     _controller?.removeListener(_onTick);
-    _controller?.dispose();
+    if (!_handedOff) {
+      _controller?.dispose();
+    }
     super.dispose();
   }
 
@@ -302,29 +365,37 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
   void _moveBy(Offset delta, Size screenSize, EdgeInsets padding) {
     const winW = 216.0;
     const winH = 122.0;
-    final nextX = (_offset.dx + delta.dx)
+    final cur = _offsetNotifier.value;
+    final nextX = (cur.dx + delta.dx)
         .clamp(8.0, (screenSize.width - winW - 8).clamp(8.0, 9999.0));
-    final nextY = (_offset.dy + delta.dy).clamp(
+    final nextY = (cur.dy + delta.dy).clamp(
       padding.top + 8,
       (screenSize.height - winH - padding.bottom - 8).clamp(8.0, 9999.0),
     );
-    setState(() => _offset = Offset(nextX, nextY));
+    _offsetNotifier.value = Offset(nextX, nextY);
   }
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
+    final floatingSlice = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          floatingVideoMove: s.floatingVideoMove,
+          showVideoCloseFromLeft: s.showVideoCloseFromLeft,
+        ),
+      ),
+    );
     final size = MediaQuery.sizeOf(context);
     final padding = MediaQuery.paddingOf(context);
     const winW = 216.0;
     const winH = 122.0;
     if (!_positioned) {
-      _offset = Offset(size.width - winW - 14, padding.top + 76);
+      _offsetNotifier.value = Offset(size.width - winW - 14, padding.top + 76);
       _positioned = true;
     }
 
-    final directMove = settings.floatingVideoMove;
-    final closeOnLeft = settings.showVideoCloseFromLeft;
+    final directMove = floatingSlice.floatingVideoMove;
+    final closeOnLeft = floatingSlice.showVideoCloseFromLeft;
     final c = _controller;
 
     final closeBtn = _MiniCornerButton(
@@ -335,55 +406,82 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
     final expandBtn = _MiniCornerButton(
       icon: Icons.open_in_full_rounded,
       tooltip: '全屏播放',
-      onTap: () => widget.onExpand(_url, _objectId, _statusId, _cover, _title, _playlistIndex),
+      onTap: () {
+        final handedOff = _detachControllerForHandoff();
+        widget.onExpand(
+          _url,
+          _objectId,
+          _statusId,
+          _cover,
+          _title,
+          _playlistIndex,
+          handedOff,
+        );
+      },
     );
 
-    return Positioned(
-      left: _offset.dx,
-      top: _offset.dy,
-      width: winW,
-      height: winH,
-      child: Material(
-        elevation: 10,
-        borderRadius: BorderRadius.circular(10),
-        clipBehavior: Clip.antiAlias,
-        color: Colors.black,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (c == null || !_ready) return;
-            c.value.isPlaying ? c.pause() : c.play();
-          },
-          onPanUpdate: directMove
-              ? (details) => _moveBy(details.delta, size, padding)
-              : null,
-          onLongPressStart: !directMove
-              ? (_) => setState(() => _longPressDragActive = true)
-              : null,
-          onLongPressMoveUpdate: !directMove
-              ? (details) {
-                  if (_longPressDragActive) {
-                    _moveBy(details.offsetFromOrigin - Offset.zero, size, padding);
-                  }
+    final windowContent = Material(
+      elevation: 10,
+      borderRadius: BorderRadius.circular(10),
+      clipBehavior: Clip.antiAlias,
+      color: Colors.black,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (c == null || !_ready) return;
+          c.value.isPlaying ? c.pause() : c.play();
+        },
+        onPanUpdate: directMove
+            ? (details) => _moveBy(details.delta, size, padding)
+            : null,
+        onLongPressStart: !directMove
+            ? (_) {
+                _lastLongPressOffset = Offset.zero;
+                setState(() => _longPressDragActive = true);
+              }
+            : null,
+        onLongPressMoveUpdate: !directMove
+            ? (details) {
+                if (_longPressDragActive) {
+                  final delta = FloatingVideoOverlay.computeLongPressDragDelta(
+                    details.offsetFromOrigin,
+                    _lastLongPressOffset,
+                  );
+                  _lastLongPressOffset = details.offsetFromOrigin;
+                  _moveBy(delta, size, padding);
                 }
-              : null,
-          onLongPressEnd: !directMove
-              ? (_) => setState(() => _longPressDragActive = false)
-              : null,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (_ready && c != null)
-                Center(
+              }
+            : null,
+        onLongPressEnd: !directMove
+            ? (_) {
+                _lastLongPressOffset = Offset.zero;
+                setState(() => _longPressDragActive = false);
+              }
+            : null,
+        onLongPressCancel: !directMove
+            ? () {
+                _lastLongPressOffset = Offset.zero;
+                if (_longPressDragActive && mounted) {
+                  setState(() => _longPressDragActive = false);
+                }
+              }
+            : null,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_ready && c != null)
+              RepaintBoundary(
+                child: Center(
                   child: AspectRatio(
                     aspectRatio: c.value.aspectRatio == 0
                         ? 16 / 9
                         : c.value.aspectRatio,
                     child: VideoPlayer(c),
                   ),
-                )
-              else if (_cover != null && _cover!.isNotEmpty)
-                Image.network(_cover!, fit: BoxFit.cover),
+                ),
+              )
+            else if (_cover != null && _cover!.isNotEmpty)
+              shareNetworkImage(_cover!, fit: BoxFit.cover),
               if (_error != null)
                 Center(
                   child: Text(
@@ -454,6 +552,21 @@ class _FloatingVideoWindowState extends ConsumerState<_FloatingVideoWindow> {
             ],
           ),
         ),
+      );
+
+    return ValueListenableBuilder<Offset>(
+      valueListenable: _offsetNotifier,
+      child: windowContent,
+      builder: (context, offset, child) => Stack(
+        children: [
+          Positioned(
+            left: offset.dx,
+            top: offset.dy,
+            width: winW,
+            height: winH,
+            child: child!,
+          ),
+        ],
       ),
     );
   }

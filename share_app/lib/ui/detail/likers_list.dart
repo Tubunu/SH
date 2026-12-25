@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -310,7 +311,7 @@ class _LikersListState extends ConsumerState<LikersList> {
                   height: 36,
                   child: user.avatar.isEmpty
                       ? _avatarFallback()
-                      : Image.network(
+                      : shareNetworkImage(
                           user.avatar,
                           cacheWidth: 108,
                           fit: BoxFit.cover,

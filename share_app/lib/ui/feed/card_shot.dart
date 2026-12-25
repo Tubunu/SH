@@ -1,63 +1,50 @@
 import 'package:flutter/widgets.dart';
 
-/// Tracks active [RepaintBoundary] keys per status id without reusing a single
-/// [GlobalKey] across tabs or stacked routes (preventing Duplicate GlobalKey
-/// assertions/detachment inside [IndexedStack] and [Navigator]).
-final Map<String, List<GlobalKey>> _shotKeys = {};
+/// Tracks mounted [StatusCard] [BuildContext]s per status id WITHOUT allocating
+/// a [GlobalKey] per card (eliminating Flutter's global key registry overhead
+/// during 120Hz feed scrolling while still supporting O(visible) scroll-anchor
+/// capture and viewport restoration).
+final Map<String, List<BuildContext>> _mountedContexts = {};
 
-void registerStatusCardShotKey(String statusId, GlobalKey key) {
+void registerStatusCardContext(String statusId, BuildContext context) {
   if (statusId.isEmpty) return;
-  final list = _shotKeys.putIfAbsent(statusId, () => <GlobalKey>[]);
-  if (!list.contains(key)) {
-    list.add(key);
+  final list = _mountedContexts.putIfAbsent(statusId, () => <BuildContext>[]);
+  if (!list.contains(context)) {
+    list.add(context);
   }
 }
 
-void unregisterStatusCardShotKey(String statusId, GlobalKey key) {
+void unregisterStatusCardContext(String statusId, BuildContext context) {
   if (statusId.isEmpty) return;
-  final list = _shotKeys[statusId];
+  final list = _mountedContexts[statusId];
   if (list == null) return;
-  list.remove(key);
+  list.remove(context);
   if (list.isEmpty) {
-    _shotKeys.remove(statusId);
+    _mountedContexts.remove(statusId);
   }
 }
-
-GlobalKey? statusCardShotKeyOrNull(String statusId) {
-  final list = _shotKeys[statusId];
-  if (list == null || list.isEmpty) return null;
-  for (var i = list.length - 1; i >= 0; i--) {
-    if (list[i].currentContext != null) return list[i];
-  }
-  return list.last;
-}
-
-GlobalKey statusCardShotKey(String statusId) =>
-    statusCardShotKeyOrNull(statusId) ?? GlobalKey();
 
 /// Iterates only currently mounted status card entries (O(visible) instead of O(total loaded)).
-Iterable<MapEntry<String, GlobalKey>> get mountedStatusCardEntries sync* {
-  for (final entry in _shotKeys.entries) {
+Iterable<MapEntry<String, BuildContext>> get mountedStatusCardEntries sync* {
+  for (final entry in _mountedContexts.entries) {
     final list = entry.value;
     for (var i = list.length - 1; i >= 0; i--) {
-      final key = list[i];
-      if (key.currentContext != null) {
-        yield MapEntry<String, GlobalKey>(entry.key, key);
+      final ctx = list[i];
+      if (ctx.mounted) {
+        yield MapEntry<String, BuildContext>(entry.key, ctx);
         break;
       }
     }
   }
 }
 
-/// Locates a mounted [StatusCard]'s [RenderBox] inside [ancestor] using the
-/// card's existing [_shotKeys] registry so feed lists don't need a duplicate
-/// [GlobalKey] per row.
+/// Locates a mounted [StatusCard]'s [RenderBox] inside [ancestor] without any [GlobalKey].
 RenderBox? findStatusCardRenderBox(String statusId, {RenderObject? ancestor}) {
-  final list = _shotKeys[statusId];
+  final list = _mountedContexts[statusId];
   if (list == null || list.isEmpty) return null;
   for (var i = list.length - 1; i >= 0; i--) {
-    final ctx = list[i].currentContext;
-    if (ctx == null) continue;
+    final ctx = list[i];
+    if (!ctx.mounted) continue;
     final ro = ctx.findRenderObject();
     if (ro is! RenderBox || !ro.attached || !ro.hasSize) continue;
     if (ancestor != null) {

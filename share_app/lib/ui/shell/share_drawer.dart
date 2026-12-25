@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -300,7 +301,7 @@ class ShareDrawer extends ConsumerWidget {
                     errorBuilder: (_, _, _) => _coverGradient(),
                   )
                 : (coverUrl.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         coverUrl,
                         fit: BoxFit.cover,
                         cacheWidth: 960,
@@ -363,7 +364,7 @@ class ShareDrawer extends ConsumerWidget {
                                     color: Colors.white24,
                                     child: Icon(Icons.person, color: Colors.white70),
                                   )
-                                : Image.network(
+                                : shareNetworkImage(
                                     avatar,
                                     cacheWidth: 162,
                                     fit: BoxFit.cover,
@@ -563,7 +564,7 @@ class ShareDrawer extends ConsumerWidget {
                   backgroundColor: ShareColors.placeholder,
                   backgroundImage: a.avatar.isEmpty
                       ? null
-                      : ResizeImage(NetworkImage(a.avatar), width: 96),
+                      : shareNetworkImageProvider(a.avatar, cacheWidth: 96),
                 ),
                 title: Text(a.screenName, style: const TextStyle(fontSize: 15)),
                 subtitle: Text(a.isGuest ? '访客' : a.uid, style: const TextStyle(fontSize: 11)),

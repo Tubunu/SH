@@ -126,8 +126,8 @@ impl<'a> DraftDao<'a> {
 
     /// Retrieves a draft by ID.
     pub fn get_by_id(&self, id: i64) -> Result<Option<StatusDraftEntity>, StorageError> {
-        self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"CONTENT\", \"DATE\", \"URLS\", \"UID\", \"TARGET_STATUS_JSON\",
                         \"TARGET_STATUS_ID\", \"TARGET_COMMENT_ID\", \"TARGET_COMMENT_USER_NAME\",
                         \"TARGET_COMMENT_CONTENT\", \"ASSIGN_GROUP_ID_STR\", \"ASSIGN_GROUP_TYPE\",
@@ -146,8 +146,8 @@ impl<'a> DraftDao<'a> {
 
     /// Lists drafts for a specific user UID sorted by date descending.
     pub fn list_by_uid(&self, uid: &str) -> Result<Vec<StatusDraftEntity>, StorageError> {
-        self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"CONTENT\", \"DATE\", \"URLS\", \"UID\", \"TARGET_STATUS_JSON\",
                         \"TARGET_STATUS_ID\", \"TARGET_COMMENT_ID\", \"TARGET_COMMENT_USER_NAME\",
                         \"TARGET_COMMENT_CONTENT\", \"ASSIGN_GROUP_ID_STR\", \"ASSIGN_GROUP_TYPE\",
@@ -188,12 +188,10 @@ impl<'a> DraftDao<'a> {
 
     /// Counts drafts for a specific user UID.
     pub fn count_by_uid(&self, uid: &str) -> Result<usize, StorageError> {
-        self.db.with_conn(|conn| {
-            let count: usize = conn.query_row(
-                "SELECT COUNT(*) FROM \"STATUS_DRAFTS\" WHERE \"UID\" = ?1;",
-                params![uid],
-                |r| r.get(0),
-            )?;
+        self.db.with_read_conn(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT COUNT(*) FROM \"STATUS_DRAFTS\" WHERE \"UID\" = ?1;")?;
+            let count: usize = stmt.query_row(params![uid], |r| r.get(0))?;
             Ok(count)
         })
     }

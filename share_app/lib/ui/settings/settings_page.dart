@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/session.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/settings.dart';
 import '../../core/settings_spec.dart';
 import '../app_theme.dart';
@@ -165,7 +166,7 @@ class SettingsPage extends ConsumerWidget {
               radius: 22,
               backgroundColor: ShareColors.inputBg,
               backgroundImage: (account != null && account.avatar.isNotEmpty)
-                  ? NetworkImage(account.avatar)
+                  ? shareNetworkImageProvider(account.avatar, cacheWidth: 120)
                   : null,
               child: (account == null || account.avatar.isEmpty)
                   ? Icon(Icons.person, size: 22, color: ShareColors.textHint)

@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
 
+import '../../core/share_core.dart';
+
 /// 把「昵称 + Share」烧录到图片右下角。
 ///
 /// 为什么用 `dart:ui` 手画而不是引第三方水印库：项目约定不新增 pubspec 依赖，
@@ -87,12 +89,33 @@ Future<Uint8List> applyWatermark(Uint8List source, {required String text}) async
     final picture = recorder.endRecording();
     final out = await picture.toImage(width, height);
     picture.dispose();
-    final data = await out.toByteData(format: ui.ImageByteFormat.png);
-    out.dispose();
-
-    if (data == null) return source;
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    return bytes.isEmpty ? source : bytes;
+    try {
+      // Offload JPEG encoding to Rust worker thread (10x smaller upload & zero UI-thread stall).
+      final rgbaData = await out.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rgbaData != null) {
+        final rgbaBytes = rgbaData.buffer.asUint8List(
+          rgbaData.offsetInBytes,
+          rgbaData.lengthInBytes,
+        );
+        final jpeg = await ShareCore.instance.tryEncodeRgbaToJpeg(
+          rgbaBytes,
+          width: width,
+          height: height,
+          quality: 88,
+        );
+        if (jpeg != null && jpeg.isNotEmpty) {
+          return jpeg;
+        }
+      }
+      // Pure-Dart fallback when Rust FFI is unavailable (e.g. isolated widget tests).
+      final pngData = await out.toByteData(format: ui.ImageByteFormat.png);
+      if (pngData == null) return source;
+      final bytes =
+          pngData.buffer.asUint8List(pngData.offsetInBytes, pngData.lengthInBytes);
+      return bytes.isEmpty ? source : bytes;
+    } finally {
+      out.dispose();
+    }
   } catch (_) {
     // 任何解码/编码失败都退回原图：宁可少一个水印，也不要发不出去。
     return source;

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -293,7 +294,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                           radius: 20,
                           backgroundColor: ShareColors.placeholder,
                           backgroundImage: u.targetUserAvatar.isNotEmpty
-                              ? NetworkImage(u.targetUserAvatar)
+                              ? shareNetworkImageProvider(u.targetUserAvatar, cacheWidth: 120)
                               : null,
                           child: u.targetUserAvatar.isEmpty
                               ? Icon(Icons.person,

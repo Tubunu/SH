@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/session.dart';
 import '../../core/share_core.dart';
 import '../../src/rust/api/share_api.dart' show StatusHistoryDto, UserHistoryDto;
@@ -123,7 +124,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage>
           leading: CircleAvatar(
             backgroundColor: ShareColors.placeholder,
             backgroundImage: item.avatar.isNotEmpty
-                ? ResizeImage(NetworkImage(item.avatar), width: 120)
+                ? shareNetworkImageProvider(item.avatar, cacheWidth: 120)
                 : null,
             child: item.avatar.isEmpty ? const Icon(Icons.person_outline, size: 18) : null,
           ),
@@ -169,7 +170,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage>
           leading: CircleAvatar(
             backgroundColor: ShareColors.placeholder,
             backgroundImage: u.targetUserAvatar.isNotEmpty
-                ? ResizeImage(NetworkImage(u.targetUserAvatar), width: 120)
+                ? shareNetworkImageProvider(u.targetUserAvatar, cacheWidth: 120)
                 : null,
             child: u.targetUserAvatar.isEmpty
                 ? const Icon(Icons.person_outline, size: 18)

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
 import '../../core/feedback.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
@@ -70,7 +71,6 @@ class StatusCard extends ConsumerStatefulWidget {
 }
 
 class _StatusCardState extends ConsumerState<StatusCard> {
-  final GlobalKey _shotKey = GlobalKey();
   bool? _liked;
   int? _attitudes;
   bool? _favorited;
@@ -82,12 +82,12 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   @override
   void initState() {
     super.initState();
-    registerStatusCardShotKey(widget.status.id, _shotKey);
+    registerStatusCardContext(widget.status.id, context);
   }
 
   @override
   void dispose() {
-    unregisterStatusCardShotKey(widget.status.id, _shotKey);
+    unregisterStatusCardContext(widget.status.id, context);
     super.dispose();
   }
 
@@ -129,8 +129,8 @@ class _StatusCardState extends ConsumerState<StatusCard> {
   void didUpdateWidget(covariant StatusCard old) {
     super.didUpdateWidget(old);
     if (widget.status.id != old.status.id) {
-      unregisterStatusCardShotKey(old.status.id, _shotKey);
-      registerStatusCardShotKey(widget.status.id, _shotKey);
+      unregisterStatusCardContext(old.status.id, context);
+      registerStatusCardContext(widget.status.id, context);
       _liked = null;
       _attitudes = null;
       _favorited = null;
@@ -276,7 +276,6 @@ class _StatusCardState extends ConsumerState<StatusCard> {
                 onChanged: onDeleted,
               ),
       child: RepaintBoundary(
-        key: _shotKey,
         child: Container(
           margin: card ? const EdgeInsets.fromLTRB(8, 8, 8, 0) : EdgeInsets.zero,
           decoration: card
@@ -501,7 +500,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
     );
   }
 
-  Future<void> _toggleTranslate(AppSettings settings) async {
+  Future<void> _toggleTranslate() async {
     if (_translatedText != null) {
       setState(() {
         _translatedText = null;
@@ -510,6 +509,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
       return;
     }
     if (_translating) return;
+    final settings = ref.read(settingsProvider);
     setState(() => _translating = true);
     try {
       final res = await WeiboApi.instance.translate(
@@ -565,7 +565,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
           const SizedBox(height: 4),
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => _toggleTranslate(settings),
+            onTap: _toggleTranslate,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Text(
@@ -719,7 +719,7 @@ class _StatusCardState extends ConsumerState<StatusCard> {
       if (coverUrl == null || coverUrl.isEmpty) {
         return const ColoredBox(color: Color(0xFF1E1E22));
       }
-      return Image.network(
+      return shareNetworkImage(
         coverUrl,
         cacheWidth: 720,
         headers: PicGrid.imageHttpHeaders,
@@ -1203,7 +1203,7 @@ class _Avatar extends StatelessWidget {
             color: ShareColors.placeholder,
             child: const Icon(Icons.person, color: Colors.white, size: 22),
           )
-        : Image.network(
+        : shareNetworkImage(
             url,
             cacheWidth: 120,
             headers: PicGrid.imageHttpHeaders,

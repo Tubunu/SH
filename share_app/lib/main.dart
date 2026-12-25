@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'core/api.dart';
 import 'core/feed_cache.dart';
+import 'core/image_disk_cache.dart';
 import 'core/network_status.dart';
 import 'core/session.dart';
 import 'core/settings.dart';
@@ -39,6 +40,7 @@ Future<void> main() async {
   try {
     initialSessionAccount = await WeiboApi.instance.currentAccount();
   } catch (_) {}
+  initialSessionAccount ??= await SessionNotifier.loadLastActiveAccountHint();
   if (initialSessionAccount != null) {
     await FeedCacheStore.instance.preloadForColdStart(
       initialSessionAccount!.uid,
@@ -46,7 +48,12 @@ Future<void> main() async {
     );
   }
 
-  // Defer ShareCore DB + mobile guest handshake to background so first frame renders immediately.
+  // Defer ShareCore DB + disk image cache indexing to background so first frame renders immediately.
+  unawaited(
+    ShareDiskImageCache.instance.init(
+      customDir: Directory('${supportDir.path}${Platform.pathSeparator}img_cache'),
+    ),
+  );
   unawaited(
     ShareCore.instance.init(customDataDir: supportDir.path).then<void>((_) {}, onError: (_) {}),
   );

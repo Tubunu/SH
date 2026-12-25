@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/user_search.dart';
 import '../app_theme.dart';
@@ -218,7 +219,7 @@ class _UserSearchPageState extends State<UserSearchPage> {
                 height: 44,
                 child: user.avatar.isEmpty
                     ? ColoredBox(color: ShareColors.placeholder)
-                    : Image.network(
+                    : shareNetworkImage(
                         user.avatar,
                         cacheWidth: 132,
                         fit: BoxFit.cover,

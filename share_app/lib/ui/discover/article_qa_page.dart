@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
@@ -262,7 +263,7 @@ class _ArticlePageState extends State<ArticlePage> {
                       const SizedBox(height: 14),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
-                        child: Image.network(cover, fit: BoxFit.cover),
+                        child: shareNetworkImage(cover, fit: BoxFit.cover),
                       ),
                     ],
                     const SizedBox(height: 16),

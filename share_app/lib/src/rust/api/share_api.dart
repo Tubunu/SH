@@ -7,12 +7,13 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `absorb_set_cookie_into_string`, `absorb_unread_object`, `active_session_has_gsid`, `active_uid`, `active_user`, `any_non_empty_array`, `apply_blacklist_to_response`, `apply_user_to_session`, `blacklist_to_dto`, `clean_active_web_cookie`, `clean_and_sort_chronological_statuses`, `collect_ad_ids`, `comments_empty`, `core`, `dm_json_failure`, `dm_messages_len`, `draft_to_dto`, `ensure_visitor_web_client`, `extract_cookie_pair`, `extract_flat_cookie`, `extract_mblogs_from_cardlist`, `extract_users_from_cardlist`, `filter_value_with_uid`, `first_int_by_keys`, `get_kv`, `has_ad_label`, `is_ad_promotion_object`, `is_promoted_status_with_ids`, `is_promoted_status`, `is_status_blocked`, `json_non_neg_i64`, `likers_empty`, `m_weibo_get`, `merge_web_unread_values`, `migrate_legacy_session_if_present`, `non_empty`, `normalize_m_feed_response`, `now_millis`, `open`, `parse_json_id`, `parse_string_map`, `persist_active_web_cookie`, `persist_guest_snapshot`, `refresh_weibo_xsrf_with_cookie`, `reposts_empty`, `restore_session_into_client`, `save_login_json_to_db`, `set_kv`, `status_numeric_id`, `statuses_empty`, `sum_dm_unread_from_value`, `user_to_summary`, `web_ajax_get_or_visitor`, `web_ajax_get`, `web_ajax_post`, `web_request`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CoreEngine`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `absorb_set_cookie_into_string`, `absorb_unread_object`, `active_session_has_gsid`, `active_uid`, `active_user`, `any_non_empty_array`, `apply_blacklist_to_response`, `apply_user_to_session`, `blacklist_to_dto`, `clean_active_web_cookie`, `clean_and_sort_chronological_statuses`, `collect_ad_ids`, `comments_empty`, `compiled_blacklist`, `core`, `dm_json_failure`, `dm_messages_len`, `draft_to_dto`, `empty`, `encode_rgba_to_jpeg_sync`, `ensure_visitor_web_client`, `extract_avatar_fast`, `extract_cookie_pair`, `extract_flat_cookie`, `extract_mblogs_from_cardlist`, `extract_users_from_cardlist`, `filter_value_with_uid`, `first_int_by_keys`, `from_rules`, `get_kv`, `has_ad_label`, `invalidate_account_cache`, `invalidate_blacklist_cache`, `is_ad_promotion_object`, `is_authoritative_empty_list_response`, `is_empty`, `is_promoted_status_with_ids`, `is_promoted_status`, `is_status_blocked`, `json_non_neg_i64`, `likers_empty`, `m_weibo_get`, `merge_web_unread_values_with_meta`, `migrate_legacy_session_if_present`, `non_empty`, `normalize_m_feed_response`, `now_millis`, `open`, `parse_json_id`, `parse_string_map`, `persist_active_web_cookie`, `persist_guest_snapshot`, `prune_status_or_comment_object`, `prune_user_object`, `prune_weibo_payload`, `refresh_weibo_xsrf_with_cookie`, `reposts_empty`, `restore_session_into_client`, `save_login_json_to_db`, `set_kv`, `slice_long_image_tiles_sync`, `status_numeric_id`, `statuses_empty`, `sum_dm_unread_from_value`, `take_mblogs_from_cardlist`, `user_to_summary`, `web_ajax_get_or_visitor`, `web_ajax_get`, `web_ajax_post`, `web_request`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountCache`, `CompiledBlacklist`, `CoreEngine`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Initializes SQLite persistence, migrates any legacy session file, restores the active
-/// account or registers an anonymous guest session via `POST /2/guest/login`.
+/// Initializes SQLite persistence, migrates any legacy session file, and restores the active
+/// account or persisted guest session immediately without blocking on network I/O.
+/// If guest credentials are missing, refreshes them asynchronously in the background.
 Future<CoreInitResult> initShareCore({required String dataDir}) =>
     RustLib.instance.api.crateApiShareApiInitShareCore(dataDir: dataDir);
 
@@ -723,7 +724,8 @@ Future<bool> blacklistDelete({required PlatformInt64 id}) =>
 Future<String> blacklistExportBackup({required String uid}) =>
     RustLib.instance.api.crateApiShareApiBlacklistExportBackup(uid: uid);
 
-/// Imports rules from a `.share_backup` JSON string (or bare JSON array) into `BLACK_LIST`.
+/// Imports rules from a `.share_backup` JSON string (or bare JSON array) into `BLACK_LIST`
+/// using a single batched SQLite transaction with a cached prepared statement.
 Future<BigInt> blacklistImportBackup({
   required String uid,
   required String backupJson,
@@ -780,6 +782,35 @@ Future<String?> shareJsonGet({required String key}) =>
 
 Future<void> shareJsonSet({required String key, required String value}) =>
     RustLib.instance.api.crateApiShareApiShareJsonSet(key: key, value: value);
+
+/// Encodes raw RGBA8 pixel bytes into a JPEG buffer on a background worker thread.
+/// Alpha-blends semi-transparent pixels over opaque white so watermark/poster edges stay crisp.
+Future<Uint8List> encodeRgbaToJpeg({
+  required List<int> rgba,
+  required int width,
+  required int height,
+  required int quality,
+}) => RustLib.instance.api.crateApiShareApiEncodeRgbaToJpeg(
+  rgba: rgba,
+  width: width,
+  height: height,
+  quality: quality,
+);
+
+/// Decodes an ultra-long image off-thread, scales down to `target_width` (if wider),
+/// and slices it into vertical JPEG strips of at most `max_tile_height` pixels each
+/// so GPU textures never exceed hardware limits or thrash Flutter's imageCache.
+Future<List<ImageTileDto>> sliceLongImageTiles({
+  required List<int> imageBytes,
+  required int targetWidth,
+  required int maxTileHeight,
+  required int quality,
+}) => RustLib.instance.api.crateApiShareApiSliceLongImageTiles(
+  imageBytes: imageBytes,
+  targetWidth: targetWidth,
+  maxTileHeight: maxTileHeight,
+  quality: quality,
+);
 
 Uint8List wesyncEncodeFrame({
   required int cmd,
@@ -1166,6 +1197,30 @@ class FollowerDto {
           verified == other.verified &&
           following == other.following &&
           followMe == other.followMe;
+}
+
+class ImageTileDto {
+  final Uint8List jpegBytes;
+  final int width;
+  final int height;
+
+  const ImageTileDto({
+    required this.jpegBytes,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  int get hashCode => jpegBytes.hashCode ^ width.hashCode ^ height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImageTileDto &&
+          runtimeType == other.runtimeType &&
+          jpegBytes == other.jpegBytes &&
+          width == other.width &&
+          height == other.height;
 }
 
 class StatusHistoryDto {

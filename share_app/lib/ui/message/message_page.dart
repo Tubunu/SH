@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
 import '../../core/dm.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/notice.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -50,12 +51,18 @@ class _MessagePageState extends ConsumerState<MessagePage>
   Timer? _poll;
   Timer? _searchDebounce;
 
+  DateTime? _lastUnreadFetchAt;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshAll());
-    _poll = Timer.periodic(const Duration(seconds: 60), (_) => _tick());
+    // When embedded inside MainShell (onOpenDrawer != null), MainShell already runs
+    // the lifecycle-aware 60s unread polling timer; avoid duplicate concurrent polling.
+    if (widget.onOpenDrawer == null) {
+      _poll = Timer.periodic(const Duration(seconds: 60), (_) => _tick());
+    }
   }
 
   @override
@@ -98,6 +105,13 @@ class _MessagePageState extends ConsumerState<MessagePage>
       }
       return;
     }
+    final now = DateTime.now();
+    if (silent &&
+        _lastUnreadFetchAt != null &&
+        now.difference(_lastUnreadFetchAt!) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastUnreadFetchAt = now;
     if (!silent && mounted) setState(() => _loadingHint = true);
     try {
       final hint = await WeiboApi.instance.unreadHint();
@@ -562,7 +576,7 @@ class _MessagePageState extends ConsumerState<MessagePage>
                 width: 44,
                 height: 44,
                 child: item.avatar.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         item.avatar,
                         fit: BoxFit.cover,
                         cacheWidth: 140,

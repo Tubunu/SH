@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../core/api.dart';
 import '../../core/feedback.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/settings.dart';
 import '../../core/drafts.dart';
 import '../../core/models.dart';
@@ -274,11 +275,14 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     return name.isEmpty ? 'Share' : '$name · Share';
   }
 
-  /// 合成后一定是 PNG，扩展名跟着改，避免服务端按后缀校验格式失败。
-  String _asPngName(String name) {
+  /// 按目标扩展名替换后缀，避免服务端按后缀校验格式失败。
+  String _withExtension(String name, String ext) {
     final dot = name.lastIndexOf('.');
-    return '${dot > 0 ? name.substring(0, dot) : name}.png';
+    return '${dot > 0 ? name.substring(0, dot) : name}$ext';
   }
+
+  /// 合成后回退 PNG 时改后缀。
+  String _asPngName(String name) => _withExtension(name, '.png');
 
   Future<void> _openOptions() async {
     if (_sending) return;
@@ -389,8 +393,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 // 不能把 jpeg 标成 png，微博侧会拒收。
                 if (!identical(marked, bytes)) {
                   bytes = marked;
-                  name = _asPngName(name);
-                  mime = sniffImageMime(marked) ?? 'image/png';
+                  mime = sniffImageMime(marked) ?? 'image/jpeg';
+                  name = mime == 'image/jpeg'
+                      ? _withExtension(name, '.jpg')
+                      : _asPngName(name);
                 }
               }
               if (aborted) return;
@@ -714,8 +720,9 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 height: 32,
                 child: avatar.isEmpty
                     ? ColoredBox(color: ShareColors.placeholder)
-                    : Image.network(
+                    : shareNetworkImage(
                         avatar,
+                        cacheWidth: 96,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) =>
                             ColoredBox(color: ShareColors.placeholder),
@@ -867,7 +874,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
               cacheWidth: 300,
               errorBuilder: (_, _, _) => fallback,
             )
-          : Image.network(
+          : shareNetworkImage(
               img.networkUrl ?? '',
               width: cell,
               height: cell,

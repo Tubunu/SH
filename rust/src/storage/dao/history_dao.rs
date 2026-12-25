@@ -83,7 +83,7 @@ impl<'a> HistoryDao<'a> {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<StatusHistoryEntity>, StorageError> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"STATUS_ID\", \"USERNAME\", \"AVATAR\", \"TOTAL_TEXT\", \"UID\", \"JSON\", \"CREATE_AT\"
                  FROM \"STATUS_HISTORY\"
@@ -169,8 +169,8 @@ impl<'a> HistoryDao<'a> {
         uid: &str,
         limit: usize,
     ) -> Result<Vec<UserHistoryEntity>, StorageError> {
-        self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"TARGET_UID\", \"TARGET_USER_NAME\", \"TARGET_USER_AVATAR\",
                         \"UID\", \"JSON\", \"VISIT_COUNT\", \"CREATE_AT\"
                  FROM \"USER_HISTORY\"

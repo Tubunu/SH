@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/feedback.dart';
 import '../../core/settings.dart';
 import '../../core/dm.dart';
@@ -247,7 +248,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                 width: 28,
                 height: 28,
                 child: widget.peerAvatar.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         widget.peerAvatar,
                         fit: BoxFit.cover,
                         cacheWidth: 90,
@@ -450,7 +451,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                   width: 32,
                   height: 32,
                   child: avatarUrl.isNotEmpty
-                      ? Image.network(
+                      ? shareNetworkImage(
                           avatarUrl,
                           fit: BoxFit.cover,
                           cacheWidth: 100,

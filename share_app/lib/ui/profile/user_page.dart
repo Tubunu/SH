@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -448,7 +449,7 @@ class _UserPageState extends ConsumerState<UserPage> {
                       width: 68,
                       height: 68,
                       child: avatarUrl.isNotEmpty
-                          ? Image.network(
+                          ? shareNetworkImage(
                               avatarUrl,
                               fit: BoxFit.cover,
                               cacheWidth: 220,
@@ -588,7 +589,7 @@ class _UserPageState extends ConsumerState<UserPage> {
       height: 132,
       width: double.infinity,
       child: cover.isNotEmpty
-          ? Image.network(
+          ? shareNetworkImage(
               cover,
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => _coverFallback(),

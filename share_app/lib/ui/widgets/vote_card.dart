@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../app_theme.dart';
 import '../common/segment_actions.dart';
@@ -555,7 +556,7 @@ class _VoteCardState extends State<VoteCard> {
                   aspectRatio: 188 / 250,
                   child: picUrl.isEmpty
                       ? ColoredBox(color: ShareColors.placeholder)
-                      : Image.network(
+                      : shareNetworkImage(
                           PicGrid.thumbUrl(picUrl, width: 360),
                           cacheWidth: 360,
                           headers: PicGrid.imageHttpHeaders,
@@ -656,7 +657,8 @@ class _VoteCardState extends State<VoteCard> {
               child: CircleAvatar(
                 radius: 9,
                 backgroundColor: ShareColors.cardBg,
-                backgroundImage: ResizeImage(NetworkImage(shown[i]), width: 64),
+                backgroundImage:
+                    shareNetworkImageProvider(shown[i], cacheWidth: 64),
               ),
             ),
         ],

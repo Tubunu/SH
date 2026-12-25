@@ -97,8 +97,8 @@ impl<'a> UserDao<'a> {
 
     /// Queries user by UID.
     pub fn get_by_uid(&self, uid: &str) -> Result<Option<UserEntity>, StorageError> {
-        self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"UID\", \"TOKEN\", \"PARENT_TYPE\", \"GSID\", \"S_VALUE\", \"I_VALUE\",
                         \"PARENT_JSON\", \"REFRESH_TOKEN\", \"EXPIRES_IN\", \"NAME\", \"AVATAR\",
                         \"GENDER\", \"SIGN\", \"COVER\", \"ACCOUNT\", \"PASSWORD\", \"AD_TOKEN\",
@@ -116,8 +116,8 @@ impl<'a> UserDao<'a> {
 
     /// Retrieves all user accounts.
     pub fn get_all(&self) -> Result<Vec<UserEntity>, StorageError> {
-        self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"UID\", \"TOKEN\", \"PARENT_TYPE\", \"GSID\", \"S_VALUE\", \"I_VALUE\",
                         \"PARENT_JSON\", \"REFRESH_TOKEN\", \"EXPIRES_IN\", \"NAME\", \"AVATAR\",
                         \"GENDER\", \"SIGN\", \"COVER\", \"ACCOUNT\", \"PASSWORD\", \"AD_TOKEN\",
@@ -183,8 +183,9 @@ impl<'a> UserDao<'a> {
 
     /// Returns account count.
     pub fn count(&self) -> Result<usize, StorageError> {
-        self.db.with_conn(|conn| {
-            let count: usize = conn.query_row("SELECT COUNT(*) FROM \"USER\";", [], |r| r.get(0))?;
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM \"USER\";")?;
+            let count: usize = stmt.query_row([], |r| r.get(0))?;
             Ok(count)
         })
     }

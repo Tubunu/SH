@@ -1061,6 +1061,75 @@ class ShareCore {
   Map<String, dynamic> wesyncDecode(List<int> bytes) =>
       _decodeMap(rust.wesyncDecodeFrameJson(bytes: bytes));
 
+  /// Encodes raw RGBA8 pixel data to JPEG on a Rust background thread.
+  Future<Uint8List> encodeRgbaToJpeg(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+    int quality = 88,
+  }) async {
+    return rust.encodeRgbaToJpeg(
+      rgba: rgba,
+      width: width,
+      height: height,
+      quality: quality.clamp(1, 100),
+    );
+  }
+
+  /// Best-effort off-thread JPEG encoder; returns `null` when Rust FFI is unavailable
+  /// (for example in isolated pure-Dart widget tests).
+  Future<Uint8List?> tryEncodeRgbaToJpeg(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+    int quality = 88,
+  }) async {
+    try {
+      return await encodeRgbaToJpeg(
+        rgba,
+        width: width,
+        height: height,
+        quality: quality,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Decodes and slices an ultra-long image into vertical JPEG strips on a Rust worker thread.
+  Future<List<rust.ImageTileDto>> sliceLongImageTiles(
+    Uint8List imageBytes, {
+    required int targetWidth,
+    int maxTileHeight = 2048,
+    int quality = 88,
+  }) async {
+    return rust.sliceLongImageTiles(
+      imageBytes: imageBytes,
+      targetWidth: targetWidth,
+      maxTileHeight: maxTileHeight,
+      quality: quality.clamp(70, 95),
+    );
+  }
+
+  /// Best-effort off-thread long-image slicer; returns `null` if Rust FFI is unavailable.
+  Future<List<rust.ImageTileDto>?> trySliceLongImageTiles(
+    Uint8List imageBytes, {
+    required int targetWidth,
+    int maxTileHeight = 2048,
+    int quality = 88,
+  }) async {
+    try {
+      return await sliceLongImageTiles(
+        imageBytes,
+        targetWidth: targetWidth,
+        maxTileHeight: maxTileHeight,
+        quality: quality,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Map<String, dynamic> _decodeMap(String raw) {
     final val = jsonDecode(raw);
     if (val is Map<String, dynamic>) return val;

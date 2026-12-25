@@ -28,7 +28,7 @@ impl<'a> ShareJsonDao<'a> {
 
     /// Retrieves cached JSON content by model key.
     pub fn get(&self, model: &str) -> Result<Option<String>, StorageError> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT \"JSON\" FROM \"SHARE_JSON\" WHERE \"MODEL\" = ?1 LIMIT 1;",
             )?;

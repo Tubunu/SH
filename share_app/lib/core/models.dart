@@ -31,11 +31,18 @@ class RichSegment {
   });
 }
 
+class _CachedRichParse {
+  final List<RichSegment> segments;
+  final bool hasUnresolvedBracket;
+
+  const _CachedRichParse(this.segments, this.hasUnresolvedBracket);
+}
+
 class RichTextParser {
   static const int _maxParseCache = 2000;
   static int _cachedEmotionVersion = -1;
-  static final LinkedHashMap<String, List<RichSegment>> _parseCache =
-      LinkedHashMap<String, List<RichSegment>>();
+  static final LinkedHashMap<String, _CachedRichParse> _parseCache =
+      LinkedHashMap<String, _CachedRichParse>();
 
   static final _token = RegExp(
     r'<img\b([^>]*)>'
@@ -82,18 +89,29 @@ class RichTextParser {
     final version = EmoticonRegistry.instance.version.value;
     if (_cachedEmotionVersion != version) {
       _cachedEmotionVersion = version;
-      _parseCache.clear();
+      // Only evict entries that contained unresolved `[...]` tokens instead of
+      // wiping thousands of cached plain-text / link / mention posts.
+      _parseCache.removeWhere((_, entry) => entry.hasUnresolvedBracket);
     }
     final cached = _parseCache.remove(html);
     if (cached != null) {
       _parseCache[html] = cached;
-      return cached;
+      return cached.segments;
     }
     final segments = _parseUncached(html);
+    var hasUnresolvedBracket = false;
+    for (final s in segments) {
+      if (s.kind == RichKind.text &&
+          s.text.contains('[') &&
+          s.text.contains(']')) {
+        hasUnresolvedBracket = true;
+        break;
+      }
+    }
     if (_parseCache.length >= _maxParseCache) {
       _parseCache.remove(_parseCache.keys.first);
     }
-    _parseCache[html] = segments;
+    _parseCache[html] = _CachedRichParse(segments, hasUnresolvedBracket);
     return segments;
   }
 
@@ -1615,12 +1633,28 @@ class Status {
     }
   }
 
+  static final Expando<Status> _resolvedRetweetMemo =
+      Expando<Status>('status_resolved_retweeted');
+
   /// Prefer full original post when outer `retweeted_status` is present, and
   /// preserve merged video metadata if the feed hoisted `page_info` onto the wrapper.
+  /// Memoized per non-const [Status] instance so 120Hz `StatusCard.build` never reallocates.
   Status? get resolvedRetweeted {
-    var rt = retweeted;
-    if (rt == null) return null;
-    if (isVideo) {
+    final baseRt = retweeted;
+    if (baseRt == null) return null;
+    final needsVideoMerge = isVideo;
+    final needsVoteMerge = voteInfo != null &&
+        (baseRt.voteInfo == null ||
+            (baseRt.voteInfo!.options.isEmpty && voteInfo!.options.isNotEmpty));
+    if (!needsVideoMerge && !needsVoteMerge) return baseRt;
+
+    try {
+      final cached = _resolvedRetweetMemo[this];
+      if (cached != null) return cached;
+    } catch (_) {}
+
+    var rt = baseRt;
+    if (needsVideoMerge) {
       rt = _mergeRetweetVideo(
         rt,
         outerDuration: videoDuration,
@@ -1630,11 +1664,12 @@ class Status {
         outerMixIndex: videoMixIndex,
       );
     }
-    if (voteInfo != null &&
-        (rt.voteInfo == null ||
-            (rt.voteInfo!.options.isEmpty && voteInfo!.options.isNotEmpty))) {
+    if (needsVoteMerge) {
       rt = rt.copyWith(voteInfo: voteInfo);
     }
+    try {
+      _resolvedRetweetMemo[this] = rt;
+    } catch (_) {}
     return rt;
   }
 

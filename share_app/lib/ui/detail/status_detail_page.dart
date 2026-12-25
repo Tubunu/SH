@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
 import '../../core/feedback.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/settings.dart';
 import '../../core/models.dart';
@@ -98,7 +99,14 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
 
   Future<void> _bootstrap() async {
     final detailKey = _status.mblogid.isNotEmpty ? _status.mblogid : _status.id;
-    final commentsFuture = _loadComments(reset: true);
+    final silentInitialComments = _status.comments == 0;
+    if (silentInitialComments && mounted) {
+      setState(() => _loadingComments = false);
+    }
+    final commentsFuture = _loadComments(
+      reset: true,
+      silentLoading: silentInitialComments,
+    );
     var gotFresh = false;
     try {
       final fresh = await WeiboApi.instance.status(detailKey);
@@ -152,10 +160,13 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     await commentsFuture;
   }
 
-  Future<void> _loadComments({bool reset = false}) async {
+  Future<void> _loadComments({
+    bool reset = false,
+    bool silentLoading = false,
+  }) async {
     if (reset) {
       setState(() {
-        _loadingComments = true;
+        _loadingComments = !silentLoading;
         _commentError = null;
         _hasMore = true;
         _nextMaxId = null;
@@ -300,7 +311,26 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final swipeTabs = ref.watch(settingsProvider).statusDetailTabScroll;
+    final swipeTabs = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          statusDetailTabScroll: s.statusDetailTabScroll,
+          hideCommentAvatar: s.hideCommentAvatar,
+          commentFloor: s.commentFloor,
+          commentPhotoOption: s.commentPhotoOption,
+          samePhotoName: s.samePhotoName,
+          imageQuality: s.imageQuality,
+          loadImageOnMobile: s.loadImageOnMobile,
+          themeKey: s.themeKey,
+          followSystemDark: s.followSystemDark,
+          autoNight: s.autoNight,
+          nightFollowSystem: s.nightFollowSystem,
+          nightThemeKey: s.nightThemeKey,
+          customTheme: s.customTheme,
+          nightManualLight: s.prefs['night_manual_light_trigger'],
+        ),
+      ),
+    ).statusDetailTabScroll;
     final headSlivers = (_visited.contains(0) || _visited.contains(2))
         ? _headSlivers()
         : const <Widget>[];
@@ -711,6 +741,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         ),
       ];
     }
+    final commentSettings = ref.read(settingsProvider);
     return [
       SliverList(
         delegate: SliverChildBuilderDelegate(
@@ -723,7 +754,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                 color: ShareColors.divider,
               );
             }
-            return _commentTile(_comments[index ~/ 2]);
+            return _commentTile(_comments[index ~/ 2], commentSettings);
           },
           childCount: _comments.length * 2 - 1,
         ),
@@ -758,8 +789,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     );
   }
 
-  Widget _commentTile(Comment comment) {
-    final settings = ref.watch(settingsProvider);
+  Widget _commentTile(Comment comment, AppSettings settings) {
     final hideAvatar = settings.hideCommentAvatar;
     final allowCommentPics = settings.shouldShowCommentPhotos();
     final inlineReplies = settings.commentFloor ? comment.replies : const <Comment>[];
@@ -783,7 +813,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                 width: 34,
                 height: 34,
                 child: comment.user?.avatar.isNotEmpty == true
-                    ? Image.network(comment.user!.avatar, cacheWidth: 102, fit: BoxFit.cover,
+                    ? shareNetworkImage(comment.user!.avatar, cacheWidth: 102, fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => ColoredBox(
                               color: ShareColors.placeholder,
                               child: Icon(Icons.person, size: 18, color: ShareColors.textHint),
@@ -834,7 +864,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                   onTapSegment: (segment) => openRichSegment(
                     context,
                     segment,
-                    settings: settings,
+                    settings: ref.read(settingsProvider),
                     resolveLinkPics: (href, text) =>
                         comment.resolveLinkPics(href, linkText: text),
                   ),
@@ -857,11 +887,11 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                             comment.pics,
                             i,
                             deduplicateName: settings.samePhotoName,
-                            settings: settings,
+                            settings: ref.read(settingsProvider),
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(4),
-                            child: Image.network(
+                            child: shareNetworkImage(
                               comment.pics[i].url,
                               width: 78,
                               height: 78,
@@ -1070,7 +1100,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(4),
-                  child: Image.network(
+                  child: shareNetworkImage(
                     reply.pics[i].url,
                     width: 56,
                     height: 56,

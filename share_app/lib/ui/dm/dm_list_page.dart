@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/dm.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
@@ -221,7 +222,7 @@ class _DmListPageState extends ConsumerState<DmListPage> {
                     width: 44,
                     height: 44,
                     child: item.avatar.isNotEmpty
-                        ? Image.network(
+                        ? shareNetworkImage(
                             item.avatar,
                             fit: BoxFit.cover,
                             cacheWidth: 140,

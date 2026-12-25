@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../app_theme.dart';
 import 'user_page.dart';
@@ -238,7 +239,7 @@ class _NewFollowersPageState extends State<NewFollowersPage> {
                       height: 36,
                       child: user.avatar.isEmpty
                           ? ColoredBox(color: ShareColors.placeholder)
-                          : Image.network(
+                          : shareNetworkImage(
                               user.avatar,
                               fit: BoxFit.cover,
                               cacheWidth: 108,

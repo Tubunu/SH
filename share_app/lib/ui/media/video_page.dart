@@ -1,13 +1,14 @@
 import 'dart:async';
 
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
+import '../../core/network_status.dart';
 import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
@@ -38,6 +39,7 @@ class VideoPage extends ConsumerStatefulWidget {
   final List<Status> playlist;
   final int playlistIndex;
   final bool bypassFloating;
+  final VideoPlayerController? transferredController;
 
   const VideoPage({
     super.key,
@@ -49,6 +51,7 @@ class VideoPage extends ConsumerStatefulWidget {
     this.playlist = const [],
     this.playlistIndex = 0,
     this.bypassFloating = false,
+    this.transferredController,
   });
 
   static bool isPlayableMediaUrl(String url) =>
@@ -239,6 +242,8 @@ class _VideoPageState extends ConsumerState<VideoPage> {
   };
 
   VideoPlayerController? _controller;
+  bool _handedOffToOverlay = false;
+  bool _consumedTransferredController = false;
   bool _ready = false;
   bool _showChrome = true;
   bool _autoClosing = false;
@@ -483,16 +488,6 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     return null;
   }
 
-  Future<bool> _isWifiOrEthernet() async {
-    try {
-      final results = await Connectivity().checkConnectivity();
-      return results.contains(ConnectivityResult.wifi) ||
-          results.contains(ConnectivityResult.ethernet);
-    } catch (_) {
-      return false;
-    }
-  }
-
   Future<void> _init() async {
     setState(() {
       _error = null;
@@ -502,7 +497,90 @@ class _VideoPageState extends ConsumerState<VideoPage> {
 
     final settings = ref.read(settingsProvider);
     final qualityChoice = settings.choiceOf('video_play_quality');
-    final isWifi = qualityChoice == 5 ? await _isWifiOrEthernet() : false;
+    final isWifi = qualityChoice == 5 ? NetworkStatus.instance.isWifi : false;
+
+    // 1. Adopt an already-playing controller handed off from FloatingVideoOverlay (0ms transition).
+    // Consume widget.transferredController at most once so playlist auto-advance or Retry never
+    // re-adopts the previous (or already disposed) controller.
+    VideoPlayerController? leased;
+    if (!_consumedTransferredController && widget.transferredController != null) {
+      _consumedTransferredController = true;
+      leased = widget.transferredController;
+    } else {
+      leased = FloatingVideoOverlay.claimControllerForFullscreen(_activeUrl);
+    }
+    if (leased != null && leased.value.isInitialized) {
+      _controller = leased;
+      _playingUrl = _activeUrl;
+      _resetTickTracking();
+      leased.addListener(_onTick);
+      if (mounted) {
+        setState(() {
+          _ready = true;
+          _error = null;
+        });
+        _scheduleChromeHide();
+      }
+      // Populate quality options in background without interrupting playback.
+      unawaited(_resolveQualitiesInBackground(settings, isWifi));
+      return;
+    }
+
+    // 2. Fast-start path: if we already have a non-expired direct MP4 stream URL,
+    // start buffering/playing immediately while fetching multi-quality metadata in parallel.
+    final directUrl = _activeUrl.trim();
+    final tried = <String>{};
+    if (VideoPage.isPlayableMediaUrl(directUrl) &&
+        !VideoPage.isExpiredSignedUrl(directUrl)) {
+      final fastCandidates = <String>[];
+      _addProtocolVariants(
+        fastCandidates,
+        directUrl,
+        preferHttps: settings.videoDns || settings.httpDns,
+      );
+      final bgResolve = VideoPage.resolvePlaybackCandidates(
+        url: _activeUrl,
+        objectId: _activeObjectId,
+        statusId: _activeStatusId,
+        settings: settings,
+        isWifi: isWifi,
+      );
+      final fastErr = await _tryPlayCandidates(fastCandidates, tried);
+      if (!mounted) return;
+      if (_ready) {
+        unawaited(
+          bgResolve.then((resolved) {
+            if (mounted) setState(() => _applyResolvedMeta(resolved));
+          }).catchError((_) {}),
+        );
+        return;
+      }
+      // Direct URL failed (e.g. CDN error): fall through to the already-started resolver.
+      final resolved = await bgResolve;
+      if (!mounted) return;
+      _applyResolvedMeta(resolved);
+      Object? lastError = await _tryPlayCandidates(resolved.candidates, tried) ?? fastErr;
+      if (!mounted || _ready) return;
+      if (!resolved.refreshedStatus && (_activeStatusId?.trim().isNotEmpty ?? false)) {
+        final refreshed = await VideoPage.resolvePlaybackCandidates(
+          url: _activeUrl,
+          objectId: _activeObjectId,
+          statusId: _activeStatusId,
+          settings: settings,
+          isWifi: isWifi,
+          forceStatusRefresh: true,
+        );
+        if (!mounted) return;
+        _applyResolvedMeta(refreshed);
+        final retryErr = await _tryPlayCandidates(refreshed.candidates, tried);
+        lastError = retryErr ?? lastError;
+        if (!mounted || _ready) return;
+      }
+      setState(() {
+        _error = lastError != null ? '视频加载失败：$lastError' : '该视频暂无可播放流';
+      });
+      return;
+    }
 
     final resolved = await VideoPage.resolvePlaybackCandidates(
       url: _activeUrl,
@@ -514,7 +592,6 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     if (!mounted) return;
     _applyResolvedMeta(resolved);
 
-    final tried = <String>{};
     Object? lastError = await _tryPlayCandidates(resolved.candidates, tried);
     if (!mounted) return;
     if (_ready) return;
@@ -540,6 +617,24 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     setState(() {
       _error = lastError != null ? '视频加载失败：$lastError' : '该视频暂无可播放流';
     });
+  }
+
+  Future<void> _resolveQualitiesInBackground(
+    AppSettings settings,
+    bool isWifi,
+  ) async {
+    try {
+      final resolved = await VideoPage.resolvePlaybackCandidates(
+        url: _activeUrl,
+        objectId: _activeObjectId,
+        statusId: _activeStatusId,
+        settings: settings,
+        isWifi: isWifi,
+      );
+      if (mounted) {
+        setState(() => _applyResolvedMeta(resolved));
+      }
+    } catch (_) {}
   }
 
   void _applyResolvedMeta(VideoResolveResult resolved) {
@@ -678,7 +773,9 @@ class _VideoPageState extends ConsumerState<VideoPage> {
     _chromeTimer?.cancel();
     _hudTimer?.cancel();
     _controller?.removeListener(_onTick);
-    _controller?.dispose();
+    if (!_handedOffToOverlay) {
+      _controller?.dispose();
+    }
     super.dispose();
   }
 
@@ -1037,14 +1134,14 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                   ),
                 ),
               )
-            else if (!_ready)
+            else if (!_ready || controller == null)
               Positioned.fill(
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     if (_activeCover != null && _activeCover!.isNotEmpty)
                       Positioned.fill(
-                        child: Image.network(
+                        child: shareNetworkImage(
                           _activeCover!,
                           fit: BoxFit.contain,
                           headers: _httpHeaders,
@@ -1067,14 +1164,14 @@ class _VideoPageState extends ConsumerState<VideoPage> {
             else
               Center(
                 child: AspectRatio(
-                  aspectRatio: controller!.value.aspectRatio == 0
+                  aspectRatio: controller.value.aspectRatio == 0
                       ? 16 / 9
                       : controller.value.aspectRatio,
                   child: VideoPlayer(controller),
                 ),
               ),
 
-            if (_ready && controller!.value.isBuffering)
+            if (_ready && controller != null && controller.value.isBuffering)
               const Center(
                 child: SizedBox(
                   width: 28,
@@ -1087,7 +1184,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
               ),
 
             // 暂停时的大播放按钮
-            if (_ready && !controller!.value.isPlaying && _hud == null)
+            if (_ready && controller != null && !controller.value.isPlaying && _hud == null)
               Center(
                 child: GestureDetector(
                   onTap: _togglePlay,
@@ -1164,15 +1261,23 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                           color: Colors.white, size: 20),
                       onPressed: () {
                         final nav = Navigator.of(context);
+                        final ctrl = _controller;
+                        if (ctrl != null && ctrl.value.isInitialized) {
+                          _handedOffToOverlay = true;
+                          ctrl.removeListener(_onTick);
+                          _controller = null;
+                          _ready = false;
+                        }
                         FloatingVideoOverlay.show(
                           context,
-                          url: _activeUrl,
+                          url: _playingUrl ?? _activeUrl,
                           objectId: _activeObjectId,
                           statusId: _activeStatusId,
                           cover: _activeCover,
                           title: _activeTitle,
                           playlist: widget.playlist,
                           playlistIndex: _playlistIndex,
+                          existingController: _handedOffToOverlay ? ctrl : null,
                         );
                         nav.maybePop();
                       },
@@ -1180,7 +1285,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                   ],
                 ),
               ),
-              if (_ready)
+              if (_ready && controller != null)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -1199,7 +1304,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                       children: [
                         IconButton(
                           icon: Icon(
-                            _controller!.value.isPlaying
+                            controller.value.isPlaying
                                 ? Icons.pause
                                 : Icons.play_arrow,
                             color: Colors.white,
@@ -1208,7 +1313,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                         ),
                         Expanded(
                           child: ValueListenableBuilder<VideoPlayerValue>(
-                            valueListenable: _controller!,
+                            valueListenable: controller,
                             builder: (context, value, _) {
                               final durMs = value.duration.inMilliseconds;
                               final posMs = _seekPreview?.round() ??

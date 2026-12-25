@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/following_directory.dart';
 import '../../core/keyword_filter.dart';
 import '../../core/models.dart';
@@ -539,7 +540,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 width: 44,
                 height: 44,
                 child: u.avatar.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         u.avatar,
                         cacheWidth: 132,
                         fit: BoxFit.cover,
@@ -1160,7 +1161,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                             width: 44,
                             height: 44,
                             child: u.avatar.isNotEmpty
-                                ? Image.network(
+                                ? shareNetworkImage(
                                     u.avatar,
                                     cacheWidth: 132,
                                     fit: BoxFit.cover,
@@ -1260,7 +1261,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 width: 46,
                 height: 46,
                 child: u.avatar.isNotEmpty
-                    ? Image.network(
+                    ? shareNetworkImage(
                         u.avatar,
                         cacheWidth: 132,
                         fit: BoxFit.cover,

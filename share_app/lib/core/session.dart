@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../src/rust/api/share_api.dart' show CoreInitResult;
 import 'api.dart';
@@ -35,6 +36,8 @@ class SessionState {
 SessionAccount? initialSessionAccount;
 
 class SessionNotifier extends StateNotifier<SessionState> {
+  static const _lastActiveAccountKey = 'share_last_active_account_v1';
+
   SessionNotifier({SessionAccount? initialAccount})
       : super(
           SessionState(
@@ -42,6 +45,47 @@ class SessionNotifier extends StateNotifier<SessionState> {
             loading: initialAccount == null,
           ),
         );
+
+  /// Fast SharedPreferences hint so mobile-only SQLite accounts also get Frame-1
+  /// cached feed preloading in `main()` before Rust SQLite initialization completes.
+  static Future<SessionAccount?> loadLastActiveAccountHint() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_lastActiveAccountKey);
+      if (raw == null || raw.isEmpty) return null;
+      final map = jsonDecode(raw);
+      if (map is! Map) return null;
+      final uid = '${map['uid'] ?? ''}'.trim();
+      if (uid.isEmpty) return null;
+      return SessionAccount(
+        uid: uid,
+        screenName: '${map['screenName'] ?? uid}',
+        avatar: '${map['avatar'] ?? ''}',
+        isGuest: false,
+        active: true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _persistLastActiveAccountHint(SessionAccount? account) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (account == null || account.isGuest || account.uid.isEmpty) {
+        await prefs.remove(_lastActiveAccountKey);
+      } else {
+        await prefs.setString(
+          _lastActiveAccountKey,
+          jsonEncode({
+            'uid': account.uid,
+            'screenName': account.screenName,
+            'avatar': account.avatar,
+          }),
+        );
+      }
+    } catch (_) {}
+  }
 
   Future<void> bootstrap({bool silent = false}) async {
     if (!silent) {
@@ -114,7 +158,10 @@ class SessionNotifier extends StateNotifier<SessionState> {
         state = SessionState(account: account, loading: false);
       }
       if (account != null && !account.isGuest && account.uid.isNotEmpty) {
+        unawaited(_persistLastActiveAccountHint(account));
         unawaited(FollowingDirectory.instance.ensureSynced(account.uid));
+      } else if (account == null) {
+        unawaited(_persistLastActiveAccountHint(null));
       }
     } catch (e) {
       if (!silent || state.loading) {
@@ -239,6 +286,7 @@ class SessionNotifier extends StateNotifier<SessionState> {
       loading: false,
     );
     if (!syncedAccount.isGuest && syncedAccount.uid.isNotEmpty) {
+      unawaited(_persistLastActiveAccountHint(syncedAccount));
       unawaited(
         FollowingDirectory.instance.ensureSynced(syncedAccount.uid, force: true),
       );
@@ -288,6 +336,7 @@ class SessionNotifier extends StateNotifier<SessionState> {
       } catch (_) {}
       state = SessionState(account: resolvedAccount, loading: false);
       if (!resolvedAccount.isGuest && resolvedAccount.uid.isNotEmpty) {
+        unawaited(_persistLastActiveAccountHint(resolvedAccount));
         unawaited(
           FollowingDirectory.instance
               .ensureSynced(resolvedAccount.uid, force: true),
@@ -319,6 +368,7 @@ class SessionNotifier extends StateNotifier<SessionState> {
             );
         state = SessionState(account: synced, loading: false);
         if (!synced.isGuest && synced.uid.isNotEmpty) {
+          unawaited(_persistLastActiveAccountHint(synced));
           unawaited(
             FollowingDirectory.instance.ensureSynced(synced.uid, force: true),
           );
@@ -343,6 +393,7 @@ class SessionNotifier extends StateNotifier<SessionState> {
         isGuest: true,
         active: true,
       );
+      unawaited(_persistLastActiveAccountHint(null));
       state = SessionState(account: account, loading: false);
     } catch (e) {
       state = state.copyWith(loading: false, error: _humanize(e));
@@ -373,6 +424,7 @@ class SessionNotifier extends StateNotifier<SessionState> {
     await ShareCore.instance.logoutCurrent().catchError((_) => null);
     await ShareCore.instance.clearNativeWebCookies().catchError((_) => false);
     await WeiboApi.instance.logout().catchError((_) {});
+    unawaited(_persistLastActiveAccountHint(null));
     state = const SessionState();
   }
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/share_core.dart';
 import '../../core/stopic.dart';
@@ -289,7 +290,7 @@ class _StopicDetailPageState extends ConsumerState<StopicDetailPage> {
                   width: 62,
                   height: 62,
                   child: stopic.image.isNotEmpty
-                      ? Image.network(
+                      ? shareNetworkImage(
                           stopic.image,
                           fit: BoxFit.cover,
                           cacheWidth: 200,

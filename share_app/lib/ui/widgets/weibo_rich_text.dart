@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/emotions.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/offline_emoticons.dart';
 import '../app_theme.dart';
@@ -155,7 +156,7 @@ class _WeiboRichTextState extends State<WeiboRichText> {
             alignment: PlaceholderAlignment.middle,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 1),
-              child: Image.network(
+              child: shareNetworkImage(
                 onlineUrl,
                 cacheWidth: onlineCacheWidth,
                 width: emojiSize,

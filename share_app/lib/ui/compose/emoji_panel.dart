@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api.dart';
 import '../../core/emotions.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/offline_emoticons.dart';
 import '../app_theme.dart';
 
@@ -315,7 +316,7 @@ class _EmojiPanelState extends State<EmojiPanel> {
                     padding: const EdgeInsets.all(4),
                     child: asset != null
                         ? Image.asset(asset, cacheWidth: 96, fit: BoxFit.contain)
-                        : Image.network(em.url, cacheWidth: 96, fit: BoxFit.contain),
+                        : shareNetworkImage(em.url, cacheWidth: 96, fit: BoxFit.contain),
                   ),
                 ),
               );

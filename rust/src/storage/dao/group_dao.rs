@@ -100,7 +100,7 @@ impl<'a> GroupDao<'a> {
         uid: &str,
         only_visible: bool,
     ) -> Result<Vec<GroupListEntity>, StorageError> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let sql = if only_visible {
                 "SELECT \"_id\", \"INSERT_NUMBER\", \"UID\", \"GID\", \"TITLE\", \"NAME\",
                         \"DESCRIPTION\", \"COUNT\", \"TYPE\", \"VISIBLE\", \"REMIND\"
@@ -190,7 +190,7 @@ impl<'a> GroupDao<'a> {
         uid: &str,
         gid: &str,
     ) -> Result<Vec<GroupMemberEntity>, StorageError> {
-        self.db.with_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT \"_id\", \"UID\", \"TID\", \"GID\", \"NAME\", \"GENDER\",
                         \"DESCRIPTION\", \"AVATAR\", \"VERIFIED\", \"VERIFIED_TYPE\",

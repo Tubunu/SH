@@ -111,16 +111,16 @@ class WeiboApi {
         count: count,
         page: effectivePage,
       );
-      return _parseTimeline(raw, sortChronologically: true);
+      return _parseTimelineAsync(raw, sortChronologically: true);
     }
     final raw = await rust.homeTimeline(maxId: maxId, count: count);
-    return _parseTimeline(raw, sortChronologically: true);
+    return _parseTimelineAsync(raw, sortChronologically: true);
   }
 
   Future<Paged<Status>> cachedHome() async {
     final raw = await rust.cachedHomeTimeline();
     if (raw == null || raw.isEmpty) return const Paged(items: [], hasMore: false);
-    return _parseTimeline(raw, hasMore: false, sortChronologically: true);
+    return _parseTimelineAsync(raw, hasMore: false, sortChronologically: true);
   }
 
   Future<Paged<Status>> hotTimeline({String? maxId, int count = 20}) async {
@@ -129,10 +129,10 @@ class WeiboApi {
         maxId: maxId,
         count: count,
       );
-      return _parseTimeline(raw);
+      return _parseTimelineAsync(raw);
     }
     final raw = await rust.hotTimeline(maxId: maxId, count: count);
-    return _parseTimeline(raw);
+    return _parseTimelineAsync(raw);
   }
 
   /// 分组时间线 —— 全部关注 / 好友圈 / 自定义分组。
@@ -156,24 +156,22 @@ class WeiboApi {
         count: count,
         page: effectivePage,
       );
-      return _parseTimeline(raw, sortChronologically: true);
+      return _parseTimelineAsync(raw, sortChronologically: true);
     }
     final raw = await rust.feedTimeline(gid: gid, maxId: maxId, count: count);
-    return _parseTimeline(raw, sortChronologically: !isHot);
+    return _parseTimelineAsync(raw, sortChronologically: !isHot);
   }
 
-  /// 我赞过的微博。
-  Future<Paged<Status>> likedStatuses(String uid, {int page = 1}) async {
-    final raw = _useDual
-        ? await ShareCore.instance.likedStatusesDual(uid, page: page)
-        : await rust.likedStatuses(uid: uid, page: page);
+  static const int _isolateParseThreshold = 4096;
+
+  static Paged<Status> _parseLikedStatusesRaw(String raw, int page) {
     final json = decodeObject(raw);
     final data = json['data'];
     final list = (data is Map ? data['list'] : null) as List? ??
         (json['statuses'] as List?) ??
         (json['cards'] as List?) ??
         const [];
-    final items = _extractStatusesFromList(list);
+    final items = _extractStatusesFromListStatic(list);
     final total = (data is Map ? jsonNullableInt(data['total']) : null) ??
         jsonNullableInt(json['total_number']) ??
         0;
@@ -182,6 +180,16 @@ class WeiboApi {
       maxId: '${page + 1}',
       hasMore: items.length >= 10 && (total == 0 || page * 10 < total),
     );
+  }
+
+  /// 我赞过的微博。
+  Future<Paged<Status>> likedStatuses(String uid, {int page = 1}) async {
+    final raw = _useDual
+        ? await ShareCore.instance.likedStatusesDual(uid, page: page)
+        : await rust.likedStatuses(uid: uid, page: page);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseLikedStatusesRaw(raw, page))
+        : _parseLikedStatusesRaw(raw, page);
   }
 
   /// 删除自己的微博。
@@ -193,7 +201,9 @@ class WeiboApi {
     final raw = _useDual
         ? await ShareCore.instance.likersDual(id, page: page, count: count)
         : await rust.statusLikers(id: id, page: page, count: count);
-    return extractLikersFromPayload(decodeObject(raw));
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => extractLikersFromPayload(decodeObject(raw)))
+        : extractLikersFromPayload(decodeObject(raw));
   }
 
   static List<User> extractLikersFromPayload(Map<String, dynamic> json) {
@@ -227,11 +237,16 @@ class WeiboApi {
   /// 主页内搜索某人的微博 —— 优先原版 Share `/2/searchall`，回退 `/ajax/profile/searchblog`。
   Future<Paged<Status>> searchProfile(String uid, String q, {int page = 1}) async {
     final raw = await rust.searchProfile(uid: uid, q: q, page: page);
-    return parseSearchProfilePayload(raw, page: page);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseSearchProfilePayloadStatic(raw, page: page))
+        : _parseSearchProfilePayloadStatic(raw, page: page);
   }
 
   /// 解析主页内搜索响应（兼容 `/2/searchall` 与 Web `ajax/profile/searchblog`）。
-  Paged<Status> parseSearchProfilePayload(String raw, {int page = 1}) {
+  Paged<Status> parseSearchProfilePayload(String raw, {int page = 1}) =>
+      _parseSearchProfilePayloadStatic(raw, page: page);
+
+  static Paged<Status> _parseSearchProfilePayloadStatic(String raw, {int page = 1}) {
     final json = decodeObject(raw);
     final data = json['data'];
     final list = (json['statuses'] as List?) ??
@@ -239,7 +254,7 @@ class WeiboApi {
         (data is Map ? (data['list'] ?? data['statuses'] ?? data['cards']) as List? : null) ??
         (data is List ? data : null) ??
         const [];
-    final items = _extractStatusesFromList(list);
+    final items = _extractStatusesFromListStatic(list);
     final cardInfo = json['cardlistInfo'];
     final sinceId = (cardInfo is Map ? cardInfo['since_id'] : null)?.toString() ??
         json['since_id']?.toString() ??
@@ -521,6 +536,13 @@ class WeiboApi {
     List<dynamic> list, {
     bool dropAds = false,
     Set<String> adIds = const {},
+  }) =>
+      _extractStatusesFromListStatic(list, dropAds: dropAds, adIds: adIds);
+
+  static List<Status> _extractStatusesFromListStatic(
+    List<dynamic> list, {
+    bool dropAds = false,
+    Set<String> adIds = const {},
   }) {
     final nonAds = <Status>[];
     final all = <Status>[];
@@ -528,7 +550,7 @@ class WeiboApi {
       if (e is! Map<String, dynamic>) continue;
       final cardGroup = e['card_group'];
       if (cardGroup is List) {
-        final nestedItems = _extractStatusesFromList(
+        final nestedItems = _extractStatusesFromListStatic(
           cardGroup,
           dropAds: dropAds,
           adIds: adIds,
@@ -595,13 +617,36 @@ class WeiboApi {
     bool hasMore = true,
     bool sortChronologically = false,
   }) =>
-      _parseTimeline(
+      _parseTimelineStatic(
         raw,
         hasMore: hasMore,
         sortChronologically: sortChronologically,
       );
 
-  Paged<Status> _parseTimeline(
+  Future<Paged<Status>> _parseTimelineAsync(
+    String raw, {
+    bool hasMore = true,
+    bool sortChronologically = false,
+  }) {
+    if (raw.length < _isolateParseThreshold) {
+      return Future<Paged<Status>>.value(
+        _parseTimelineStatic(
+          raw,
+          hasMore: hasMore,
+          sortChronologically: sortChronologically,
+        ),
+      );
+    }
+    return Isolate.run(
+      () => _parseTimelineStatic(
+        raw,
+        hasMore: hasMore,
+        sortChronologically: sortChronologically,
+      ),
+    );
+  }
+
+  static Paged<Status> _parseTimelineStatic(
     String raw, {
     bool hasMore = true,
     bool sortChronologically = false,
@@ -613,7 +658,7 @@ class WeiboApi {
         (json['cards'] as List?) ??
         const [];
     final adIds = _collectAdIds(json);
-    final items = _extractStatusesFromList(
+    final items = _extractStatusesFromListStatic(
       list,
       dropAds: sortChronologically,
       adIds: adIds,
@@ -716,6 +761,19 @@ class WeiboApi {
   Future<String> longText(String id) =>
       _useDual ? ShareCore.instance.statusLongtextDual(id) : rust.statusLongText(id: id);
 
+  static Paged<Comment> _parseCommentsRaw(String raw, int flow) {
+    final json = decodeObject(raw);
+    final items = extractCommentsFromPayload(json, flow: flow);
+    final rawNext = json['max_id_str'] ?? json['max_id'] ?? json['next_cursor'];
+    final next = rawNext?.toString();
+    final hasValidCursor = next != null && next.isNotEmpty && next != '0';
+    return Paged(
+      items: items,
+      maxId: hasValidCursor ? next : null,
+      hasMore: hasValidCursor && items.isNotEmpty,
+    );
+  }
+
   Future<Paged<Comment>> comments({
     required String statusId,
     required String authorUid,
@@ -740,16 +798,9 @@ class WeiboApi {
             maxId: maxId,
             count: count,
           );
-    final json = decodeObject(raw);
-    final items = extractCommentsFromPayload(json, flow: flow);
-    final rawNext = json['max_id_str'] ?? json['max_id'] ?? json['next_cursor'];
-    final next = rawNext?.toString();
-    final hasValidCursor = next != null && next.isNotEmpty && next != '0';
-    return Paged(
-      items: items,
-      maxId: hasValidCursor ? next : null,
-      hasMore: hasValidCursor && items.isNotEmpty,
-    );
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseCommentsRaw(raw, flow))
+        : _parseCommentsRaw(raw, flow);
   }
 
   /// Parses comments from any mobile (`/2/comments/build_comments` `root_comments`
@@ -803,11 +854,17 @@ class WeiboApi {
     final raw = _useDual
         ? await ShareCore.instance.repostListDual(statusId, page: page)
         : await rust.reposts(statusId: statusId, page: page);
-    final json = decodeObject(raw);
-    return extractRepostsFromPayload(json);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _extractRepostsFromPayloadStatic(decodeObject(raw)))
+        : _extractRepostsFromPayloadStatic(decodeObject(raw));
   }
 
   ({List<Status> items, String tip}) extractRepostsFromPayload(
+    Map<String, dynamic> json,
+  ) =>
+      _extractRepostsFromPayloadStatic(json);
+
+  static ({List<Status> items, String tip}) _extractRepostsFromPayloadStatic(
     Map<String, dynamic> json,
   ) {
     final data = json['data'];
@@ -827,9 +884,29 @@ class WeiboApi {
         break;
       }
     }
-    final items = _extractStatusesFromList(picked);
+    final items = _extractStatusesFromListStatic(picked);
     final tip = '${json['empty_tip'] ?? json['hot_desc'] ?? ''}';
     return (items: items, tip: tip == 'null' ? '' : tip);
+  }
+
+  static Paged<Comment> _parseRepliesRaw(String raw, int flow) {
+    final json = decodeObject(raw);
+    var items = extractCommentsFromPayload(json, flow: flow);
+    if (items.isEmpty) {
+      final rootObj = json['rootComment'] ?? json['root_comment'];
+      if (rootObj is Map) {
+        final rootParsed = Comment.fromJson(Map<String, dynamic>.from(rootObj));
+        items = rootParsed.replies;
+      }
+    }
+    final rawNext = json['max_id_str'] ?? json['max_id'] ?? json['next_cursor'];
+    final next = rawNext?.toString();
+    final hasValidCursor = next != null && next.isNotEmpty && next != '0';
+    return Paged(
+      items: items,
+      maxId: hasValidCursor ? next : null,
+      hasMore: hasValidCursor && items.isNotEmpty,
+    );
   }
 
   Future<List<Comment>> replies(
@@ -863,23 +940,9 @@ class WeiboApi {
             count: count,
           )
         : await rust.commentReplies(commentId: commentId, maxId: maxId);
-    final json = decodeObject(raw);
-    var items = extractCommentsFromPayload(json, flow: flow);
-    if (items.isEmpty) {
-      final rootObj = json['rootComment'] ?? json['root_comment'];
-      if (rootObj is Map) {
-        final rootParsed = Comment.fromJson(Map<String, dynamic>.from(rootObj));
-        items = rootParsed.replies;
-      }
-    }
-    final rawNext = json['max_id_str'] ?? json['max_id'] ?? json['next_cursor'];
-    final next = rawNext?.toString();
-    final hasValidCursor = next != null && next.isNotEmpty && next != '0';
-    return Paged(
-      items: items,
-      maxId: hasValidCursor ? next : null,
-      hasMore: hasValidCursor && items.isNotEmpty,
-    );
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseRepliesRaw(raw, flow))
+        : _parseRepliesRaw(raw, flow);
   }
 
   // -------------------------------------------------------------------------
@@ -978,12 +1041,21 @@ class WeiboApi {
   Future<List<HotSearchCategory>> hotSearchCategories() async {
     if (!_useDual) {
       final raw = await rust.hotSearch();
+      if (raw.length >= _isolateParseThreshold) {
+        return Isolate.run(() {
+          final json = decodeObject(raw);
+          final items = _parseWebHotList(json['data']?['realtime'] as List?);
+          return [HotSearchCategory(id: 'realtimehot', title: '实时热搜', items: items)];
+        });
+      }
       final json = decodeObject(raw);
       final items = _parseWebHotList(json['data']?['realtime'] as List?);
       return [HotSearchCategory(id: 'realtimehot', title: '实时热搜', items: items)];
     }
     final raw = await ShareCore.instance.hotSearchBandsDual();
-    return parseHotSearchCategoriesPayload(decodeObject(raw));
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => parseHotSearchCategoriesPayload(decodeObject(raw)))
+        : parseHotSearchCategoriesPayload(decodeObject(raw));
   }
 
   Future<List<HotSearchItem>> hotSearchCategoryItems(HotSearchCategory cat) async {
@@ -1152,14 +1224,42 @@ class WeiboApi {
     return items;
   }
 
+  static Paged<Status> _parseSearchStatusesRaw(String raw, int page) {
+    final json = decodeObject(raw);
+    final list = (json['statuses'] as List?) ?? (json['cards'] as List?) ?? const [];
+    final items = _extractStatusesFromListStatic(list);
+    return Paged(items: items, maxId: '$page', hasMore: items.isNotEmpty);
+  }
+
   Future<Paged<Status>> search(String keyword, {int page = 1}) async {
     final raw = _useDual
         ? await ShareCore.instance.searchStatusesDual(keyword, page: page)
         : await rust.search(keyword: keyword, page: page);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseSearchStatusesRaw(raw, page))
+        : _parseSearchStatusesRaw(raw, page);
+  }
+
+  static ({List<Status> statuses, List<User> users, bool hasMore})
+      _parseSearchTypedStatusesRaw(String raw, String type) {
     final json = decodeObject(raw);
     final list = (json['statuses'] as List?) ?? (json['cards'] as List?) ?? const [];
-    final items = _extractStatusesFromList(list);
-    return Paged(items: items, maxId: '$page', hasMore: items.isNotEmpty);
+    var items = _extractStatusesFromListStatic(list);
+    if (type == 'pic') {
+      items = items
+          .where((s) => s.pics.isNotEmpty || (s.retweeted?.pics.isNotEmpty ?? false))
+          .toList();
+    } else if (type == 'video') {
+      final onlyVideo = items
+          .where((s) => s.isVideo || (s.retweeted?.isVideo ?? false))
+          .toList();
+      if (onlyVideo.isNotEmpty) items = onlyVideo;
+    }
+    return (
+      statuses: items,
+      users: const <User>[],
+      hasMore: list.isNotEmpty,
+    );
   }
 
   /// Categorized search matching `SearchActivity`: `all`, `realtime`, `user`, `pic`, `video`.
@@ -1175,15 +1275,29 @@ class WeiboApi {
           searchType: 'user',
           page: page,
         );
-        final json = decodeObject(raw);
-        final rawUsers = (json['users'] as List?) ??
-            (json['data'] is Map ? (json['data']['users'] as List?) : null) ??
-            const [];
-        final users = rawUsers
-            .whereType<Map>()
-            .map((e) => User.fromJson(Map<String, dynamic>.from(e)))
-            .where((u) => u.id.isNotEmpty || u.name.isNotEmpty)
-            .toList();
+        final users = raw.length >= _isolateParseThreshold
+            ? await Isolate.run(() {
+                final json = decodeObject(raw);
+                final rawUsers = (json['users'] as List?) ??
+                    (json['data'] is Map ? (json['data']['users'] as List?) : null) ??
+                    const [];
+                return rawUsers
+                    .whereType<Map>()
+                    .map((e) => User.fromJson(Map<String, dynamic>.from(e)))
+                    .where((u) => u.id.isNotEmpty || u.name.isNotEmpty)
+                    .toList();
+              })
+            : (() {
+                final json = decodeObject(raw);
+                final rawUsers = (json['users'] as List?) ??
+                    (json['data'] is Map ? (json['data']['users'] as List?) : null) ??
+                    const [];
+                return rawUsers
+                    .whereType<Map>()
+                    .map((e) => User.fromJson(Map<String, dynamic>.from(e)))
+                    .where((u) => u.id.isNotEmpty || u.name.isNotEmpty)
+                    .toList();
+              })();
         if (users.isNotEmpty) {
           return (statuses: const <Status>[], users: users, hasMore: users.length >= 10);
         }
@@ -1204,24 +1318,9 @@ class WeiboApi {
             page: page,
           )
         : await rust.search(keyword: keyword, page: page);
-    final json = decodeObject(raw);
-    final list = (json['statuses'] as List?) ?? (json['cards'] as List?) ?? const [];
-    var items = _extractStatusesFromList(list);
-    if (type == 'pic') {
-      items = items
-          .where((s) => s.pics.isNotEmpty || (s.retweeted?.pics.isNotEmpty ?? false))
-          .toList();
-    } else if (type == 'video') {
-      final onlyVideo = items
-          .where((s) => s.isVideo || (s.retweeted?.isVideo ?? false))
-          .toList();
-      if (onlyVideo.isNotEmpty) items = onlyVideo;
-    }
-    return (
-      statuses: items,
-      users: const <User>[],
-      hasMore: list.isNotEmpty,
-    );
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseSearchTypedStatusesRaw(raw, type))
+        : _parseSearchTypedStatusesRaw(raw, type);
   }
 
   /// Nickname -> uid, for tapping an `@名字` inside rich text.
@@ -1253,6 +1352,28 @@ class WeiboApi {
     return User.fromProfilePayload(decodeObject(raw));
   }
 
+  static Paged<Status> _parseUserStatusesRaw(String raw, int page) {
+    final json = decodeObject(raw);
+    final data = json['data'];
+    final list = (data is Map ? data['list'] : null) as List? ??
+        (json['statuses'] as List?) ??
+        (json['cards'] as List?) ??
+        const [];
+    final items = _extractStatusesFromListStatic(list);
+    final nextCursor = (json['max_id_str'] ?? json['max_id'] ?? json['next_cursor'])?.toString() ??
+        (data is Map ? data['since_id']?.toString() : null);
+    final hasNext = items.isNotEmpty &&
+        ((nextCursor != null && nextCursor.isNotEmpty && nextCursor != '0') ||
+            items.length >= 15);
+    return Paged(
+      items: items,
+      maxId: (nextCursor != null && nextCursor.isNotEmpty && nextCursor != '0')
+          ? nextCursor
+          : (items.isNotEmpty ? items.last.id : '$page'),
+      hasMore: hasNext,
+    );
+  }
+
   Future<Paged<Status>> userStatuses(
     String uid, {
     int page = 1,
@@ -1267,25 +1388,9 @@ class WeiboApi {
             feature: feature,
           )
         : await rust.userStatuses(uid: uid, page: page, feature: feature);
-    final json = decodeObject(raw);
-    final data = json['data'];
-    final list = (data is Map ? data['list'] : null) as List? ??
-        (json['statuses'] as List?) ??
-        (json['cards'] as List?) ??
-        const [];
-    final items = _extractStatusesFromList(list);
-    final nextCursor = (json['max_id_str'] ?? json['max_id'] ?? json['next_cursor'])?.toString() ??
-        (data is Map ? data['since_id']?.toString() : null);
-    final hasNext = items.isNotEmpty &&
-        ((nextCursor != null && nextCursor.isNotEmpty && nextCursor != '0') ||
-            items.length >= 15);
-    return Paged(
-      items: items,
-      maxId: (nextCursor != null && nextCursor.isNotEmpty && nextCursor != '0')
-          ? nextCursor
-          : (items.isNotEmpty ? items.last.id : '$page'),
-      hasMore: hasNext,
-    );
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseUserStatusesRaw(raw, page))
+        : _parseUserStatusesRaw(raw, page);
   }
 
   Future<void> follow(String uid, bool undo) async {
@@ -1306,13 +1411,10 @@ class WeiboApi {
   // 收藏 / 图片上传
   // -------------------------------------------------------------------------
 
-  Future<Paged<Status>> favorites({int page = 1}) async {
-    final raw = _useDual
-        ? await ShareCore.instance.favoritesDual(page: page)
-        : await rust.favorites(page: page);
+  static Paged<Status> _parseFavoritesRaw(String raw, int page) {
     final json = decodeObject(raw);
     final list = (json['data'] as List?) ?? (json['favorites'] as List?) ?? const [];
-    final items = _extractStatusesFromList(list);
+    final items = _extractStatusesFromListStatic(list);
     final count = jsonNullableInt(json['count']) ??
         jsonNullableInt(json['total_number']) ??
         items.length;
@@ -1321,6 +1423,15 @@ class WeiboApi {
       maxId: '$page',
       hasMore: items.isNotEmpty && count > 0,
     );
+  }
+
+  Future<Paged<Status>> favorites({int page = 1}) async {
+    final raw = _useDual
+        ? await ShareCore.instance.favoritesDual(page: page)
+        : await rust.favorites(page: page);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => _parseFavoritesRaw(raw, page))
+        : _parseFavoritesRaw(raw, page);
   }
 
   /// Uploads one picture and returns the `pid` for `publish(picIds:)`.
@@ -1365,7 +1476,12 @@ class WeiboApi {
       if (_useDual) {
         final cached = await ShareCore.instance.kvGet(_emoticonFlatKvKey);
         if (cached != null && cached.isNotEmpty) {
-          EmoticonRegistry.instance.loadFlatJson(cached);
+          final pairs = cached.length >= _isolateParseThreshold
+              ? await Isolate.run(() => EmoticonRegistry.decodeFlatJsonMap(cached))
+              : EmoticonRegistry.decodeFlatJsonMap(cached);
+          if (pairs.isNotEmpty) {
+            EmoticonRegistry.instance.registerPairs(pairs);
+          }
         }
       }
       if (EmoticonRegistry.instance.isEmpty) {
@@ -1560,7 +1676,9 @@ class WeiboApi {
             NoticeKind.like => await rust.receivedLikes(page: page),
             NoticeKind.atComment => await rust.atComments(page: page),
           };
-    return NoticeFeed.parse(raw, kind);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => NoticeFeed.parse(raw, kind))
+        : NoticeFeed.parse(raw, kind);
   }
 
   Future<UnreadHint> unreadHint() async {
@@ -1576,7 +1694,9 @@ class WeiboApi {
     final raw = _useDual
         ? await ShareCore.instance.dmConversationsDual(count: count)
         : await rust.dmConversations(count: count);
-    return DmConversation.parseList(raw);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => DmConversation.parseList(raw))
+        : DmConversation.parseList(raw);
   }
 
   Future<DmHistory> dmHistory(
@@ -1594,7 +1714,9 @@ class WeiboApi {
             isGroup: isGroup,
           )
         : await rust.dmHistory(uid: uid, maxId: maxId, count: count);
-    return DmHistory.parse(raw, myUid: myUid, count: count);
+    return raw.length >= _isolateParseThreshold
+        ? Isolate.run(() => DmHistory.parse(raw, myUid: myUid, count: count))
+        : DmHistory.parse(raw, myUid: myUid, count: count);
   }
 
   /// Sends a message and returns the server's own copy of it.

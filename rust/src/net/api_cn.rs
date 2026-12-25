@@ -384,7 +384,8 @@ impl ApiCnClient {
 
     /// Ensures we have at least guest credentials (`aid` + guest `gsid`/`uid`/`cookie`)
     /// by invoking `POST /2/guest/login` if `aid` or `gsid` is missing.
-    /// Uses double-checked locking so concurrent requests never trigger a thundering herd.
+    /// Uses double-checked locking so concurrent requests never trigger a thundering herd,
+    /// and never overwrites non-empty authenticated credentials that arrived concurrently.
     pub async fn ensure_guest_or_user(&self) -> Result<MobileSession, ApiCnError> {
         let snap = self.session();
         if !snap.gsid.is_empty() && !snap.aid.is_empty() {
@@ -395,11 +396,71 @@ impl ApiCnClient {
         if !snap2.gsid.is_empty() && !snap2.aid.is_empty() {
             return Ok(snap2);
         }
-        self.guest_login().await
+        let (_, merged) = self.guest_login_inner(false).await?;
+        Ok(merged)
+    }
+
+    /// Pre-warms guest credentials in the background without clobbering any active user session.
+    /// Returns `Ok(Some(guest_only_snapshot))` when a guest login was performed so the caller can
+    /// persist strictly guest credentials to `MOBILE_GUEST_SESSION_KEY`.
+    pub async fn warm_guest_session(&self) -> Result<Option<MobileSession>, ApiCnError> {
+        let snap = self.session();
+        if !snap.gsid.is_empty() && !snap.aid.is_empty() {
+            return Ok(None);
+        }
+        let _guard = self.guest_login_lock.lock().await;
+        let snap2 = self.session();
+        if !snap2.gsid.is_empty() && !snap2.aid.is_empty() {
+            return Ok(None);
+        }
+        let (guest_only, _) = self.guest_login_inner(false).await?;
+        Ok(Some(guest_only))
     }
 
     /// Registers an anonymous guest session via `POST /2/guest/login` (`OP.java`).
+    /// Overwrites active session credentials (intended for explicit guest mode switches).
     pub async fn guest_login(&self) -> Result<MobileSession, ApiCnError> {
+        let (_, merged) = self.guest_login_inner(true).await?;
+        Ok(merged)
+    }
+
+    fn merge_guest_into_session(
+        guard: &mut MobileSession,
+        aid: &str,
+        gsid: &str,
+        uid: &str,
+        sub_cookie: &str,
+        overwrite_existing: bool,
+    ) {
+        if overwrite_existing {
+            guard.aid = aid.to_string();
+            guard.gsid = gsid.to_string();
+            if !uid.is_empty() {
+                guard.uid = uid.to_string();
+            }
+            if !sub_cookie.is_empty() {
+                guard.cookie = sub_cookie.to_string();
+            }
+        } else {
+            if guard.aid.is_empty() {
+                guard.aid = aid.to_string();
+            }
+            if guard.gsid.is_empty() {
+                guard.gsid = gsid.to_string();
+            }
+            if guard.uid.is_empty() && !uid.is_empty() {
+                guard.uid = uid.to_string();
+            }
+            if guard.cookie.is_empty() && !sub_cookie.is_empty() {
+                guard.cookie = sub_cookie.to_string();
+            }
+        }
+    }
+
+    async fn guest_login_inner(
+        &self,
+        overwrite_existing: bool,
+    ) -> Result<(MobileSession, MobileSession), ApiCnError> {
         let snap = self.session();
         let mfp = build_guest_mfp(&snap.manufacturer, &snap.model, &snap.os_release)
             .map_err(ApiCnError::Crypto)?;
@@ -452,19 +513,27 @@ impl ApiCnClient {
             )));
         }
 
-        if let Ok(mut guard) = self.session.write() {
-            guard.aid = aid;
-            guard.gsid = gsid;
-            if !uid.is_empty() {
-                guard.uid = uid;
-            }
-            if !sub_cookie.is_empty() {
-                guard.cookie = sub_cookie;
-            }
-            Ok(guard.clone())
+        let mut guest_only = snap;
+        guest_only.aid = aid.clone();
+        guest_only.gsid = gsid.clone();
+        guest_only.uid = uid.clone();
+        guest_only.cookie = sub_cookie.clone();
+        guest_only.oauth_token.clear();
+
+        let merged = if let Ok(mut guard) = self.session.write() {
+            Self::merge_guest_into_session(
+                &mut guard,
+                &aid,
+                &gsid,
+                &uid,
+                &sub_cookie,
+                overwrite_existing,
+            );
+            guard.clone()
         } else {
-            Ok(self.session())
-        }
+            self.session()
+        };
+        Ok((guest_only, merged))
     }
 
     /// Account + RSA-1024 PKCS1 password login (`POST /2/account/login`).
@@ -2041,5 +2110,62 @@ mod tests {
         let mid = crate::crypto::base62::id_to_mid(numeric);
         assert!(!mid.chars().all(|c| c.is_ascii_digit()));
         assert_eq!(resolve_numeric_status_id(&mid), numeric);
+    }
+
+    #[test]
+    fn test_merge_guest_into_session_preserves_existing_user_creds() {
+        let mut logged_in = MobileSession {
+            uid: "123456".to_string(),
+            gsid: "user_gsid".to_string(),
+            aid: "".to_string(),
+            cookie: "SUB=real_user_cookie".to_string(),
+            ..Default::default()
+        };
+        ApiCnClient::merge_guest_into_session(
+            &mut logged_in,
+            "guest_aid",
+            "guest_gsid",
+            "999999",
+            "SUB=guest_cookie",
+            false,
+        );
+        assert_eq!(logged_in.aid, "guest_aid");
+        assert_eq!(logged_in.gsid, "user_gsid");
+        assert_eq!(logged_in.uid, "123456");
+        assert_eq!(logged_in.cookie, "SUB=real_user_cookie");
+
+        let mut web_cookie_only = MobileSession {
+            uid: "123456".to_string(),
+            gsid: "".to_string(),
+            aid: "".to_string(),
+            cookie: "SUB=real_user_cookie".to_string(),
+            ..Default::default()
+        };
+        ApiCnClient::merge_guest_into_session(
+            &mut web_cookie_only,
+            "guest_aid",
+            "guest_gsid",
+            "999999",
+            "SUB=guest_cookie",
+            false,
+        );
+        assert_eq!(web_cookie_only.aid, "guest_aid");
+        assert_eq!(web_cookie_only.gsid, "guest_gsid");
+        assert_eq!(web_cookie_only.uid, "123456");
+        assert_eq!(web_cookie_only.cookie, "SUB=real_user_cookie");
+
+        // Explicit guest switch (overwrite_existing = true) replaces all credentials.
+        ApiCnClient::merge_guest_into_session(
+            &mut web_cookie_only,
+            "guest_aid_2",
+            "guest_gsid_2",
+            "888888",
+            "SUB=guest_cookie_2",
+            true,
+        );
+        assert_eq!(web_cookie_only.aid, "guest_aid_2");
+        assert_eq!(web_cookie_only.gsid, "guest_gsid_2");
+        assert_eq!(web_cookie_only.uid, "888888");
+        assert_eq!(web_cookie_only.cookie, "SUB=guest_cookie_2");
     }
 }

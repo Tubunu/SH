@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
+import '../../core/image_disk_cache.dart';
 import '../../core/session.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
@@ -328,8 +329,9 @@ class _ComposeOptionsSheetState extends ConsumerState<_ComposeOptionsSheet> {
                   leading: CircleAvatar(
                     radius: 16,
                     backgroundColor: ShareColors.placeholder,
-                    backgroundImage:
-                        account.avatar.isEmpty ? null : NetworkImage(account.avatar),
+                    backgroundImage: account.avatar.isEmpty
+                        ? null
+                        : shareNetworkImageProvider(account.avatar, cacheWidth: 96),
                     child: account.avatar.isEmpty
                         ? Icon(Icons.person, size: 16, color: ShareColors.textHint)
                         : null,

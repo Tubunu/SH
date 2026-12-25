@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/network_status.dart';
 import '../../core/scroll_idle_controller.dart';
@@ -121,18 +122,24 @@ class PicGrid extends ConsumerStatefulWidget {
 
 class _PicGridState extends ConsumerState<PicGrid> {
   bool _revealed = false;
-  final Map<int, GlobalKey> _picKeys = {};
+  final Map<int, BuildContext> _picContexts = {};
 
-  GlobalKey _keyForPic(int index) =>
-      _picKeys.putIfAbsent(index, GlobalKey.new);
+  void _registerPicContext(int index, BuildContext ctx) {
+    _picContexts[index] = ctx;
+  }
+
+  void _unregisterPicContext(int index, BuildContext ctx) {
+    if (identical(_picContexts[index], ctx)) {
+      _picContexts.remove(index);
+    }
+  }
 
   Rect? _rectForPic(int index) {
-    GlobalKey? key = _picKeys[index];
-    if (key?.currentContext == null && !widget.expandAll && index >= 8) {
-      key = _picKeys[8];
+    BuildContext? ctx = _picContexts[index];
+    if ((ctx == null || !ctx.mounted) && !widget.expandAll && index >= 8) {
+      ctx = _picContexts[8];
     }
-    final ctx = key?.currentContext;
-    if (ctx == null) return null;
+    if (ctx == null || !ctx.mounted) return null;
     final ro = ctx.findRenderObject();
     if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
     return ro.localToGlobal(Offset.zero) & ro.size;
@@ -243,9 +250,12 @@ class _PicGridState extends ConsumerState<PicGrid> {
         alignment: Alignment.centerLeft,
         child: SizedBox(
           width: singleWidth,
-          child: GestureDetector(
-            key: _keyForPic(0),
-            onTap: () => _handlePicTap(0),
+          child: _PicCellContextAnchor(
+            index: 0,
+            onMount: _registerPicContext,
+            onUnmount: _unregisterPicContext,
+            child: GestureDetector(
+              onTap: () => _handlePicTap(0),
             onLongPress: widget.onLongPress == null
                 ? null
                 : () {
@@ -272,6 +282,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
                 ),
               ),
             ),
+          ),
           ),
         ),
       );
@@ -355,9 +366,12 @@ class _PicGridState extends ConsumerState<PicGrid> {
   }) {
     final badge = _badgeLabel(pic);
     final showOverflow = overflowCount > 0;
-    return GestureDetector(
-      key: _keyForPic(picIndex),
-      onTap: () => _handlePicTap(picIndex),
+    return _PicCellContextAnchor(
+      index: picIndex,
+      onMount: _registerPicContext,
+      onUnmount: _unregisterPicContext,
+      child: GestureDetector(
+        onTap: () => _handlePicTap(picIndex),
       onLongPress: widget.onLongPress == null
           ? null
           : () {
@@ -382,6 +396,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -542,7 +557,7 @@ class _PicGridState extends ConsumerState<PicGrid> {
           ],
         );
       }
-      return Image.network(
+      return shareNetworkImage(
         resolvedUrl,
         cacheWidth: decodeWidth,
         color: dimForNight ? const Color(0x55000000) : null,
@@ -561,7 +576,8 @@ class _PicGridState extends ConsumerState<PicGrid> {
       );
     }
 
-    if (!settings.scrollIdleLoadPhoto) {
+    if (!settings.scrollIdleLoadPhoto ||
+        ShareDiskImageCache.instance.peekCachedFileSync(resolvedUrl) != null) {
       return buildNetImage();
     }
     return ScrollIdleDeferredImage(identity: resolvedUrl, builder: buildNetImage);
@@ -690,10 +706,10 @@ class _StaticGifFrameImageState extends State<_StaticGifFrameImage> {
   }
 
   void _resolve() {
-    final ImageProvider provider = ResizeImage.resizeIfNeeded(
-      widget.decodeWidth,
-      null,
-      NetworkImage(widget.url, headers: PicGrid.imageHttpHeaders),
+    final ImageProvider provider = shareNetworkImageProvider(
+      widget.url,
+      headers: PicGrid.imageHttpHeaders,
+      cacheWidth: widget.decodeWidth,
     );
     final stream = provider.resolve(const ImageConfiguration());
     _stream = stream;
@@ -748,4 +764,47 @@ class _StaticGifFrameImageState extends State<_StaticGifFrameImage> {
     }
     return ColoredBox(color: ShareColors.placeholder);
   }
+}
+
+class _PicCellContextAnchor extends StatefulWidget {
+  final int index;
+  final void Function(int index, BuildContext context) onMount;
+  final void Function(int index, BuildContext context) onUnmount;
+  final Widget child;
+
+  const _PicCellContextAnchor({
+    required this.index,
+    required this.onMount,
+    required this.onUnmount,
+    required this.child,
+  });
+
+  @override
+  State<_PicCellContextAnchor> createState() => _PicCellContextAnchorState();
+}
+
+class _PicCellContextAnchorState extends State<_PicCellContextAnchor> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMount(widget.index, context);
+  }
+
+  @override
+  void didUpdateWidget(covariant _PicCellContextAnchor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      oldWidget.onUnmount(oldWidget.index, context);
+      widget.onMount(widget.index, context);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onUnmount(widget.index, context);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
