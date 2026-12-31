@@ -10,6 +10,7 @@ import 'package:share_app/core/settings.dart';
 import 'package:share_app/ui/detail/status_detail_page.dart';
 import 'package:share_app/ui/settings/settings_page.dart';
 import 'package:share_app/ui/shell/main_shell.dart';
+import 'package:share_app/ui/widgets/liquid_glass.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -122,7 +123,7 @@ void main() {
     expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
   });
 
-  testWidgets('MainShell centers compact 50px bottom bar without FAB and FeedPage opens Liquid Glass group dropdown',
+  testWidgets('MainShell centers plump 62px bottom bar without FAB, wide top pill, single progressive blur edge, and Liquid Glass group dropdown',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     final container = ProviderContainer();
@@ -136,15 +137,23 @@ void main() {
     );
     await tester.pump();
 
-    // Default ON on iOS 26/27: centered compact bottom bar, NO bottom FAB, progressive top blur.
+    // Default ON on iOS 26/27: centered plump 62px bottom bar, NO bottom FAB,
+    // ONE seamless progressive top blur edge (never two overlapping layers),
+    // and roomy WeChat-proportioned top-right action pill.
     final bottomBarFinder = find.byKey(const ValueKey('liquid_glass_bottom_bar'));
     expect(bottomBarFinder, findsOneWidget);
-    expect(tester.getSize(bottomBarFinder).height, 50.0);
+    expect(tester.getSize(bottomBarFinder).height, 62.0);
     expect(find.byKey(const ValueKey('liquid_glass_fab')), findsNothing);
     expect(find.byType(FloatingActionButton), findsNothing);
     expect(find.byKey(const ValueKey('liquid_glass_feed_toolbar')), findsOneWidget);
-    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsWidgets);
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
     expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
+
+    final actionPillFinder = find.byType(ShareGlassActionPill);
+    expect(actionPillFinder, findsOneWidget);
+    final pillSize = tester.getSize(actionPillFinder);
+    expect(pillSize.height, 44.0);
+    expect(pillSize.width, greaterThanOrEqualTo(100.0));
 
     // Tapping 全部关注 in Liquid Glass mode opens Liquid Glass top dropdown popover
     // (wait past kDoubleTapTimeout=300ms since _groupSelector supports double-tap refresh).
@@ -171,6 +180,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('liquid_glass_group_dropdown')), findsNothing);
     expect(find.text('切换分组'), findsOneWidget);
+  });
+
+  testWidgets('ShareLiquidGlass hibernates on BOTH routes during push and pop transitions',
+      (tester) async {
+    LiquidGlassCapability.instance.debugSupportedOverride = true;
+    const status = Status(
+      id: '5001234567890124',
+      mblogid: 'RouteTest',
+      createdAt: 'Sun Nov 01 00:17:50 +0800 2026',
+      textHtml: '转场休眠测试微博',
+      textRaw: '转场休眠测试微博',
+      source: 'iPhone 17 Pro',
+    );
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          navigatorKey: navKey,
+          home: const MainShell(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // At rest on MainShell -> native glass surfaces active.
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
+
+    // Mid-push of StatusDetailPage -> BOTH MainShell and StatusDetailPage hibernate.
+    navKey.currentState!.push(
+      MaterialPageRoute<void>(builder: (_) => const StatusDetailPage(status: status)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
+
+    // Once push lands -> StatusDetailPage promotes its glass surfaces back.
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+
+    // Mid-pop back to MainShell -> BOTH routes hibernate again for smooth swipe/slide-out.
+    navKey.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
+
+    // After pop finishes -> MainShell promotes cleanly back to native glass.
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
   });
 
   testWidgets('StatusDetailPage renders WeChat-style progressive top blur in Liquid Glass mode',

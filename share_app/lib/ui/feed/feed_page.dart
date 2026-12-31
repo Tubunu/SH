@@ -1188,19 +1188,13 @@ class FeedPageState extends ConsumerState<FeedPage>
               top: 0,
               left: 0,
               right: 0,
-              child: ShareGlassProgressiveTopEdge(
-                height: topPad + 16,
-              ),
-            ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: FadeTransition(
-                opacity: _toolbarCurve,
-                child: ShareGlassProgressiveTopEdge(
-                  height: topPad + 64,
-                ),
+              child: AnimatedBuilder(
+                animation: _toolbarCurve,
+                builder: (context, _) {
+                  return ShareGlassProgressiveTopEdge(
+                    height: topPad + 24.0 + 52.0 * _toolbarCurve.value,
+                  );
+                },
               ),
             ),
             Positioned(
@@ -1212,7 +1206,7 @@ class FeedPageState extends ConsumerState<FeedPage>
                 slide: _glassToolbarSlide,
                 keepAliveWhenDismissed: true,
                 child: Padding(
-                  padding: EdgeInsets.only(top: topPad + 2),
+                  padding: EdgeInsets.only(top: topPad),
                   child: toolbar,
                 ),
               ),
@@ -1239,13 +1233,13 @@ class FeedPageState extends ConsumerState<FeedPage>
   Widget _buildLiquidGlassToolbar() {
     return SizedBox(
       key: const ValueKey('liquid_glass_feed_toolbar'),
-      height: 44,
+      height: 48,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
         child: Row(
           children: [
             SizedBox(
-              width: 88,
+              width: 108,
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: _avatarButton(compact: true),
@@ -1260,50 +1254,26 @@ class FeedPageState extends ConsumerState<FeedPage>
               ),
             ),
             SizedBox(
-              width: 88,
+              width: 108,
               child: Align(
                 alignment: Alignment.centerRight,
-                child: ShareLiquidGlass(
-                  capsule: true,
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        style: IconButton.styleFrom(
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        icon: Icon(
-                          Icons.edit_outlined,
-                          size: 19,
-                          color: ShareColors.textPrimary,
-                        ),
-                        tooltip: '发微博',
-                        onPressed: () => openComposer(context),
+                child: ShareGlassActionPill(
+                  children: [
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.edit_outlined,
+                      iconSize: 21,
+                      tooltip: '发微博',
+                      onPressed: () => openComposer(context),
+                    ),
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.search,
+                      iconSize: 22,
+                      tooltip: '搜索',
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const SearchPage()),
                       ),
-                      IconButton(
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        style: IconButton.styleFrom(
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        icon: Icon(
-                          Icons.search,
-                          size: 20,
-                          color: ShareColors.textPrimary,
-                        ),
-                        tooltip: '搜索',
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => const SearchPage()),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1324,8 +1294,8 @@ class FeedPageState extends ConsumerState<FeedPage>
             : (account?.avatar ?? '');
         final avatarPic = ClipOval(
           child: SizedBox(
-            width: compact ? 32 : 30,
-            height: compact ? 32 : 30,
+            width: compact ? 36 : 30,
+            height: compact ? 36 : 30,
             child: avatar.isEmpty
                 ? ColoredBox(
                     color: ShareColors.placeholder,
@@ -1619,7 +1589,7 @@ class FeedPageState extends ConsumerState<FeedPage>
         return Align(
           alignment: Alignment.topCenter,
           child: Padding(
-            padding: EdgeInsets.only(top: topPad + 50, left: 16, right: 16),
+            padding: EdgeInsets.only(top: topPad + 54, left: 16, right: 16),
             child: ShareLiquidGlass(
               key: const ValueKey('liquid_glass_group_dropdown'),
               capsule: false,
@@ -1692,7 +1662,7 @@ class FeedPageState extends ConsumerState<FeedPage>
     required bool useLiquidGlass,
     required double topPad,
   }) {
-    final topInset = useLiquidGlass ? topPad + 58.0 : 52.0;
+    final topInset = useLiquidGlass ? topPad + 62.0 : 52.0;
     if (_loading && _items.isEmpty) {
       return Padding(
         padding: EdgeInsets.only(top: topInset),
@@ -1767,7 +1737,7 @@ class FeedPageState extends ConsumerState<FeedPage>
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.only(
           top: topInset,
-          bottom: navPad + (useLiquidGlass ? 30 : (cardStyle ? 28 : 20)),
+          bottom: navPad + (useLiquidGlass ? 44 : (cardStyle ? 28 : 20)),
         ),
         itemCount: _items.length + 1,
         separatorBuilder: (_, index) {

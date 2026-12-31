@@ -104,7 +104,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final bodyContent = RefreshIndicator(
-      edgeOffset: useGlass ? topPad + 52 : 0,
+      edgeOffset: useGlass ? topPad + 56 : 0,
       color: ShareColors.accent,
       onRefresh: _load,
       child: _buildBody(useGlass: useGlass, topPad: topPad, bottomPad: bottomPad),
@@ -129,13 +129,13 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                   ),
                 ),
                 trailing: ShareLiquidGlassButton(
-                  width: 38,
-                  height: 38,
+                  width: 44,
+                  height: 44,
                   tooltip: '搜索',
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(builder: (_) => const SearchPage()),
                   ),
-                  child: Icon(Icons.search, size: 20, color: ShareColors.textPrimary),
+                  child: Icon(Icons.search, size: 22, color: ShareColors.textPrimary),
                 ),
               ),
             ),
@@ -160,7 +160,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     }
     if (_error != null) {
       return ListView(
-        padding: useGlass ? EdgeInsets.only(top: topPad + 52) : null,
+        padding: useGlass ? EdgeInsets.only(top: topPad + 56) : null,
         children: [
           SizedBox(height: 120),
           Center(
@@ -184,8 +184,8 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     return ListView.separated(
       padding: useGlass
           ? EdgeInsets.only(
-              top: topPad + 52,
-              bottom: 76 + bottomPad,
+              top: topPad + 56,
+              bottom: 88 + bottomPad,
             )
           : null,
       itemCount: activeItems.isEmpty ? 3 : activeItems.length + 2,

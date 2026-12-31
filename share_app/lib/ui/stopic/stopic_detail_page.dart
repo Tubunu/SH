@@ -153,12 +153,12 @@ class _StopicDetailPageState extends ConsumerState<StopicDetailPage> {
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final topPad = MediaQuery.paddingOf(context).top;
     final bodyContent = RefreshIndicator(
-      edgeOffset: useGlass ? topPad + 52 : 0,
+      edgeOffset: useGlass ? topPad + 56 : 0,
       color: ShareColors.accent,
       onRefresh: _load,
       child: ListView.builder(
         controller: _scroll,
-        padding: useGlass ? EdgeInsets.only(top: topPad + 50, bottom: 24) : null,
+        padding: useGlass ? EdgeInsets.only(top: topPad + 54, bottom: 24) : null,
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: 1 + _rows.length,
         itemBuilder: (context, index) {
@@ -190,8 +190,8 @@ class _StopicDetailPageState extends ConsumerState<StopicDetailPage> {
                   ),
                 ),
                 trailing: ShareLiquidGlassButton(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                   onTap: _checkingIn ? null : _doCheckin,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,

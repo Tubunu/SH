@@ -583,13 +583,13 @@ class _MainShellState extends ConsumerState<MainShell>
                 child: FadeTransition(
                   opacity: _navCurve,
                   child: ShareGlassBottomFade(
-                    height: math.max(bottomInset, 12.0) + 54.0,
+                    height: math.max(bottomInset, 12.0) + 66.0,
                   ),
                 ),
               ),
               Positioned(
-                left: 24.0 + mediaPadding.left,
-                right: 24.0 + mediaPadding.right,
+                left: 20.0 + mediaPadding.left,
+                right: 20.0 + mediaPadding.right,
                 bottom: math.max(bottomInset - 14.0, 10.0),
                 child: _AnimatedBottomNavHost(
                   controller: _navController,
@@ -687,8 +687,8 @@ class _MainShellState extends ConsumerState<MainShell>
     final tabCapsule = ShareLiquidGlass(
       key: const ValueKey('liquid_glass_bottom_bar'),
       capsule: true,
-      height: 50,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      height: 62,
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
       child: Row(
         key: const ValueKey('main_bottom_bar'),
         children: [
@@ -698,6 +698,7 @@ class _MainShellState extends ConsumerState<MainShell>
             iconBuilder: (selected, color) => _TimelinePulseIcon(
               color: color,
               selected: selected,
+              size: const Size(25, 21),
             ),
           ),
           _glassTab(
@@ -706,7 +707,7 @@ class _MainShellState extends ConsumerState<MainShell>
             badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
             iconBuilder: (selected, color) => Icon(
               selected ? Icons.mail : Icons.mail_outline,
-              size: 20,
+              size: 24,
               color: color,
             ),
           ),
@@ -718,7 +719,7 @@ class _MainShellState extends ConsumerState<MainShell>
                 selected
                     ? Icons.local_fire_department
                     : Icons.local_fire_department_outlined,
-                size: 20,
+                size: 24,
                 color: color,
               ),
             ),
@@ -728,7 +729,7 @@ class _MainShellState extends ConsumerState<MainShell>
 
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 340),
+        constraints: const BoxConstraints(maxWidth: 360),
         child: tabCapsule,
       ),
     );
@@ -772,15 +773,15 @@ class _MainShellState extends ConsumerState<MainShell>
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   iconWidget,
-                  const SizedBox(height: 1),
+                  const SizedBox(height: 2.5),
                   Text(
                     label,
                     maxLines: 1,
                     style: TextStyle(
-                      fontSize: 9.5,
+                      fontSize: 10.5,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: color,
-                      height: 1.05,
+                      height: 1.1,
                     ),
                   ),
                 ],
@@ -907,13 +908,18 @@ class _KeepAliveTabPageState extends State<_KeepAliveTabPage>
 class _TimelinePulseIcon extends StatelessWidget {
   final Color color;
   final bool selected;
+  final Size size;
 
-  const _TimelinePulseIcon({required this.color, required this.selected});
+  const _TimelinePulseIcon({
+    required this.color,
+    required this.selected,
+    this.size = const Size(22, 18),
+  });
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      size: const Size(22, 18),
+      size: size,
       painter: _TimelinePulsePainter(color: color, selected: selected),
     );
   }

@@ -51,6 +51,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   final TextEditingController _input = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
   bool _didScheduleFocus = false;
+  Future<void>? _pushTransitionFuture;
   final ScrollController _scroll = ScrollController();
 
   List<Status> _results = [];
@@ -101,6 +102,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _pushTransitionFuture ??= waitForRouteTransition(context);
     if (!_didScheduleFocus) {
       _didScheduleFocus = true;
       final useGlass = ref.read(settingsProvider).useLiquidGlass;
@@ -112,6 +114,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         );
       }
     }
+  }
+
+  Future<void> _awaitPushSettled() async {
+    final future = _pushTransitionFuture;
+    if (future != null) await future;
   }
 
   @override
@@ -165,6 +172,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final list = prefs.getStringList(_viewedPrefKey) ?? const [];
+      await _awaitPushSettled();
       if (mounted && list.isNotEmpty) {
         setState(() => _viewedWords = list.toSet());
       }
@@ -188,6 +196,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final list = prefs.getStringList(_historyPrefKey) ?? const [];
+      await _awaitPushSettled();
       if (mounted && list.isNotEmpty) {
         setState(() => _searchHistory = List<String>.from(list));
       }
@@ -230,6 +239,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     setState(() => _loadingHot = true);
     try {
       final cats = await WeiboApi.instance.hotSearchCategories();
+      await _awaitPushSettled();
       if (!mounted) return;
       setState(() {
         _categories = cats;
@@ -237,6 +247,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         _loadingHot = false;
       });
     } catch (_) {
+      await _awaitPushSettled();
       if (mounted) setState(() => _loadingHot = false);
     }
   }
@@ -473,7 +484,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           children: [
             Positioned.fill(
               child: Padding(
-                padding: EdgeInsets.only(top: topPad + 50),
+                padding: EdgeInsets.only(top: topPad + 54),
                 child: body,
               ),
             ),
@@ -483,21 +494,21 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               right: 0,
               child: Stack(
                 children: [
-                  ShareGlassProgressiveTopEdge(height: topPad + 60),
+                  ShareGlassProgressiveTopEdge(height: topPad + 74),
                   Padding(
-                    padding: EdgeInsets.fromLTRB(12, topPad + 4, 6, 4),
+                    padding: EdgeInsets.fromLTRB(14, topPad + 2, 6, 2),
                     child: SizedBox(
-                      height: 42,
+                      height: 46,
                       child: Row(
                         children: [
                           const ShareGlassBackButton(),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: ShareLiquidGlass(
                               key: const ValueKey('liquid_glass_search_field'),
                               capsule: true,
-                              height: 38,
-                              padding: const EdgeInsets.symmetric(horizontal: 2),
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
                               child: Center(child: searchField),
                             ),
                           ),

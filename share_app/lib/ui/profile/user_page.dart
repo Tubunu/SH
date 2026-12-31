@@ -212,7 +212,8 @@ class _UserPageState extends ConsumerState<UserPage> {
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final topPad = MediaQuery.paddingOf(context).top;
     final moreMenu = PopupMenuButton<String>(
-      icon: useGlass ? Icon(Icons.more_vert, size: 20, color: ShareColors.textPrimary) : null,
+      padding: useGlass ? EdgeInsets.zero : const EdgeInsets.all(8.0),
+      icon: useGlass ? Icon(Icons.more_vert, size: 21, color: ShareColors.textPrimary) : null,
       onSelected: (v) async {
         if (v == 'friends') {
           Navigator.of(context).push(
@@ -253,14 +254,14 @@ class _UserPageState extends ConsumerState<UserPage> {
     );
 
     final bodyContent = RefreshIndicator(
-      edgeOffset: useGlass ? topPad + 52 : 0,
+      edgeOffset: useGlass ? topPad + 56 : 0,
       color: ShareColors.accent,
       onRefresh: () async {
         await Future.wait([_loadProfile(), _loadStatuses()]);
       },
       child: ListView.builder(
         controller: _scroll,
-        padding: useGlass ? EdgeInsets.only(top: topPad + 50, bottom: 24) : null,
+        padding: useGlass ? EdgeInsets.only(top: topPad + 54, bottom: 24) : null,
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: _listItemCount,
         itemBuilder: _buildListItem,
@@ -288,28 +289,21 @@ class _UserPageState extends ConsumerState<UserPage> {
                     color: ShareColors.textPrimary,
                   ),
                 ),
-                trailing: ShareLiquidGlass(
-                  capsule: true,
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        tooltip: '搜索 TA 的微博',
-                        icon: Icon(Icons.search, size: 20, color: ShareColors.textPrimary),
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                ProfileSearchPage(uid: widget.uid, ownerName: name),
-                          ),
+                trailing: ShareGlassActionPill(
+                  children: [
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.search,
+                      iconSize: 22,
+                      tooltip: '搜索 TA 的微博',
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              ProfileSearchPage(uid: widget.uid, ownerName: name),
                         ),
                       ),
-                      moreMenu,
-                    ],
-                  ),
+                    ),
+                    SizedBox(width: 44, height: 44, child: moreMenu),
+                  ],
                 ),
               ),
             ),

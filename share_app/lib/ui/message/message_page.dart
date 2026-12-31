@@ -330,7 +330,7 @@ class _MessagePageState extends ConsumerState<MessagePage>
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
     final bodyContent = RefreshIndicator(
-      edgeOffset: useGlass ? topPad + 52 : 0,
+      edgeOffset: useGlass ? topPad + 56 : 0,
       color: ShareColors.accent,
       onRefresh: _refreshAll,
       child: CustomScrollView(
@@ -338,7 +338,7 @@ class _MessagePageState extends ConsumerState<MessagePage>
         slivers: [
           if (useGlass)
             SliverToBoxAdapter(
-              child: SizedBox(height: topPad + 50),
+              child: SizedBox(height: topPad + 54),
             ),
             SliverToBoxAdapter(
               child: Column(
@@ -426,7 +426,7 @@ class _MessagePageState extends ConsumerState<MessagePage>
                         ),
                       ),
                     ),
-                  SizedBox(height: useGlass ? 76 + bottomPad : 24),
+                  SizedBox(height: useGlass ? 88 + bottomPad : 24),
                 ],
               ),
             ),
@@ -475,39 +475,23 @@ class _MessagePageState extends ConsumerState<MessagePage>
                     ],
                   ],
                 ),
-                trailing: ShareLiquidGlass(
-                  capsule: true,
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        icon: Icon(
-                          Icons.cleaning_services_outlined,
-                          size: 18,
-                          color: ShareColors.textPrimary,
-                        ),
-                        tooltip: '清除未读',
-                        onPressed: _confirmClearUnread,
+                trailing: ShareGlassActionPill(
+                  children: [
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.cleaning_services_outlined,
+                      iconSize: 20,
+                      tooltip: '清除未读',
+                      onPressed: _confirmClearUnread,
+                    ),
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.search,
+                      iconSize: 22,
+                      tooltip: '搜索',
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const SearchPage()),
                       ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        icon: Icon(
-                          Icons.search,
-                          size: 20,
-                          color: ShareColors.textPrimary,
-                        ),
-                        tooltip: '搜索',
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => const SearchPage()),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),

@@ -20,6 +20,7 @@ import 'src/rust/frb_generated.dart';
 import 'ui/app_theme.dart';
 import 'ui/bootstrap_gate.dart';
 import 'ui/deep_link_listener.dart';
+import 'ui/widgets/liquid_glass.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,6 +32,7 @@ Future<void> main() async {
     getApplicationSupportDirectory(),
     AppSettings.load(),
     LiquidGlassCapability.instance.init(),
+    ShareGlassProgressiveTopEdge.precache().then((_) => true),
   ]);
   final supportDir = boot[1] as Directory;
   initialSettings = boot[2] as AppSettings;

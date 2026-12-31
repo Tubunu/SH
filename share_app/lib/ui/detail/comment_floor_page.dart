@@ -353,7 +353,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
     final titleText = total > 0 ? '${formatCount(total)} 条回复' : '评论详情';
 
     final scrollBody = RefreshIndicator(
-      edgeOffset: useGlass ? topPad + 52 : 0,
+      edgeOffset: useGlass ? topPad + 56 : 0,
       color: ShareColors.accent,
       onRefresh: _loadInitial,
       child: CustomScrollView(
@@ -361,7 +361,7 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (useGlass)
-            SliverToBoxAdapter(child: SizedBox(height: topPad + 50)),
+            SliverToBoxAdapter(child: SizedBox(height: topPad + 54)),
           SliverToBoxAdapter(
             child: _buildRootCard(settings, allowPics: allowPics),
           ),
@@ -484,8 +484,8 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
                         ),
                       ),
                       trailing: ShareLiquidGlassButton(
-                        height: 36,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                         onTap: _toggleSort,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,

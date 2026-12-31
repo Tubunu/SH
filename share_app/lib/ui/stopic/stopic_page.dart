@@ -93,7 +93,7 @@ class _StopicPageState extends ConsumerState<StopicPage>
 
     if (useGlass) {
       final topPad = MediaQuery.paddingOf(context).top;
-      final headerH = topPad + 46.0 + (tabBar != null ? 40.0 : 0.0);
+      final headerH = topPad + 48.0 + (tabBar != null ? 40.0 : 0.0);
       return Scaffold(
         body: Stack(
           children: [

@@ -56,6 +56,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   Comment? _replyTarget;
   PageController? _pageController;
   final FocusNode _inputFocus = FocusNode();
+  Future<void>? _pushTransitionFuture;
 
   @override
   void initState() {
@@ -65,6 +66,17 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     _pageController = PageController(initialPage: _tab);
     _commentScroll.addListener(_onScroll);
     _bootstrap();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pushTransitionFuture ??= waitForRouteTransition(context);
+  }
+
+  Future<void> _awaitPushSettled() async {
+    final future = _pushTransitionFuture;
+    if (future != null) await future;
   }
 
   @override
@@ -111,6 +123,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     var gotFresh = false;
     try {
       final fresh = await WeiboApi.instance.status(detailKey);
+      await _awaitPushSettled();
       if (mounted && fresh.id.isNotEmpty) {
         gotFresh = true;
         var merged = fresh;
@@ -155,6 +168,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     if (!gotFresh) {
       try {
         final expanded = await WeiboApi.instance.expandStatusLongText(_status);
+        await _awaitPushSettled();
         if (mounted) setState(() => _status = expanded);
       } catch (_) {}
     }
@@ -184,6 +198,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         maxId: reset ? null : _nextMaxId,
         page: targetPage,
       );
+      if (reset) await _awaitPushSettled();
       if (!mounted) return;
       setState(() {
         final existing = _comments.map((c) => c.id).toSet();
@@ -343,7 +358,8 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     final repostSlivers = _visited.contains(0) ? headSlivers : const <Widget>[];
     final likersSlivers = _visited.contains(2) ? headSlivers : const <Widget>[];
     final moreMenu = PopupMenuButton<String>(
-      icon: useGlass ? Icon(Icons.more_vert, size: 20, color: ShareColors.textPrimary) : null,
+      padding: useGlass ? EdgeInsets.zero : const EdgeInsets.all(8.0),
+      icon: useGlass ? Icon(Icons.more_vert, size: 21, color: ShareColors.textPrimary) : null,
       onSelected: (action) {
         switch (action) {
           case 'edit_history':
@@ -418,27 +434,16 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                     color: ShareColors.textPrimary,
                   ),
                 ),
-                trailing: ShareLiquidGlass(
-                  capsule: true,
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                        tooltip: '生成长图',
-                        icon: Icon(
-                          Icons.image_outlined,
-                          size: 19,
-                          color: ShareColors.textPrimary,
-                        ),
-                        onPressed: _openLongImage,
-                      ),
-                      moreMenu,
-                    ],
-                  ),
+                trailing: ShareGlassActionPill(
+                  children: [
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.image_outlined,
+                      iconSize: 21,
+                      tooltip: '生成长图',
+                      onPressed: _openLongImage,
+                    ),
+                    SizedBox(width: 44, height: 44, child: moreMenu),
+                  ],
                 ),
               ),
             ),
@@ -504,7 +509,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       if (useGlass)
         SliverPersistentHeader(
           pinned: true,
-          delegate: _PinnedTransparentHeaderDelegate(topPad + 50.0),
+          delegate: _PinnedTransparentHeaderDelegate(topPad + 54.0),
         ),
       SliverToBoxAdapter(
         child: Column(

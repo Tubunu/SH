@@ -97,7 +97,7 @@ class SettingsPage extends ConsumerWidget {
     final list = ListView(
       key: const PageStorageKey<String>('settings_page_list'),
       padding: EdgeInsets.only(
-        top: useGlass ? topPad + 52 : 0,
+        top: useGlass ? topPad + 56 : 0,
         bottom: 28,
       ),
       children: [
