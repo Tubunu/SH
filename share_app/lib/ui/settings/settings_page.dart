@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../core/session.dart';
 import '../../core/image_disk_cache.dart';
+import '../../core/liquid_glass.dart';
 import '../../core/settings.dart';
 import '../../core/settings_spec.dart';
 import '../app_theme.dart';
@@ -53,6 +54,26 @@ class SettingsPage extends ConsumerWidget {
                 MaterialPageRoute(builder: (_) => const ThemePage()),
               ),
             ));
+            if (LiquidGlassCapability.instance.isSupported) {
+              rows.add(
+                SwitchListTile.adaptive(
+                  key: const ValueKey('settings_ios_liquid_glass_switch'),
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  title: const Text('液态玻璃 UI', style: TextStyle(fontSize: 15)),
+                  subtitle: Text(
+                    'iOS 26 / 27 原生液态玻璃外观，关闭可切回经典界面',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: ShareColors.textSecondary,
+                    ),
+                  ),
+                  value: settings.iosLiquidGlassEnabled,
+                  onChanged: (v) =>
+                      ref.read(settingsProvider.notifier).setIosLiquidGlass(v),
+                ),
+              );
+            }
           case '其他':
             rows.add(_navRow('草稿箱', trailing: '', onTap: () {
               Navigator.of(context).push(

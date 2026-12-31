@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -15,6 +16,7 @@ import '../compose/compose_page.dart';
 import '../discover/discover_page.dart';
 import '../feed/feed_page.dart';
 import '../message/message_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'share_drawer.dart';
 
 class MainShell extends ConsumerStatefulWidget {
@@ -275,6 +277,7 @@ class _MainShellState extends ConsumerState<MainShell>
           nightThemeKey: s.nightThemeKey,
           customTheme: s.customTheme,
           nightManualLight: s.prefs['night_manual_light_trigger'],
+          useLiquidGlass: s.useLiquidGlass,
         ),
       ),
     );
@@ -298,6 +301,7 @@ class _MainShellState extends ConsumerState<MainShell>
       _syncUnreadPolling();
     });
 
+    final useLiquidGlass = settings.useLiquidGlass;
     final hideBottomNav = settings.navigationPosition == 3;
     if (!settings.navHideOnScroll && (!_navVisible || _navController.value < 1.0)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -560,29 +564,55 @@ class _MainShellState extends ConsumerState<MainShell>
               ),
             ),
           ),
-          if (fab != null)
-            Positioned(
-              bottom: (hideBottomNav ? bottomInset : 48.0 + bottomInset) + 16.0,
-              left: fabLeft ? 16.0 : null,
-              right: fabLeft ? null : 16.0,
-              child: hideBottomNav
-                  ? RepaintBoundary(child: fab)
-                  : SlideTransition(
-                      position: _fabSlide,
-                      child: RepaintBoundary(child: fab),
-                    ),
-            ),
-          if (!hideBottomNav && bar != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: _AnimatedBottomNavHost(
-                controller: _navController,
-                slide: _navSlide,
-                child: bar,
+          if (useLiquidGlass) ...[
+            if (!hideBottomNav)
+              Positioned(
+                left: 16.0 + mediaPadding.left,
+                right: 16.0 + mediaPadding.right,
+                bottom: math.max(bottomInset, 10.0) + 6.0,
+                child: _AnimatedBottomNavHost(
+                  controller: _navController,
+                  slide: _navSlide,
+                  child: _buildLiquidGlassBottomDock(
+                    settings,
+                    fabLeft: fabLeft,
+                    hideHotTab: hideHotTab,
+                    unread: unread,
+                  ),
+                ),
+              )
+            else if (settings.fabOption != 1)
+              Positioned(
+                bottom: math.max(bottomInset, 10.0) + 12.0,
+                left: fabLeft ? 16.0 + mediaPadding.left : null,
+                right: fabLeft ? null : 16.0 + mediaPadding.right,
+                child: _buildLiquidGlassFab(settings),
               ),
-            ),
+          ] else ...[
+            if (fab != null)
+              Positioned(
+                bottom: (hideBottomNav ? bottomInset : 48.0 + bottomInset) + 16.0,
+                left: fabLeft ? 16.0 : null,
+                right: fabLeft ? null : 16.0,
+                child: hideBottomNav
+                    ? RepaintBoundary(child: fab)
+                    : SlideTransition(
+                        position: _fabSlide,
+                        child: RepaintBoundary(child: fab),
+                      ),
+              ),
+            if (!hideBottomNav && bar != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _AnimatedBottomNavHost(
+                  controller: _navController,
+                  slide: _navSlide,
+                  child: bar,
+                ),
+              ),
+          ],
         ],
       ),
     ),
@@ -636,6 +666,187 @@ class _MainShellState extends ConsumerState<MainShell>
     feed.openGroupMenu();
   }
 
+  Widget _buildLiquidGlassFab(AppSettings settings) {
+    final option = settings.fabOption;
+    return ShareLiquidGlassButton(
+      key: const ValueKey('liquid_glass_fab'),
+      capsule: true,
+      width: 56,
+      height: 56,
+      tooltip: switch (option) {
+        2 => '切换分组',
+        3 => '刷新',
+        _ => '发微博',
+      },
+      onTap: () => switch (option) {
+        2 => _pickGroup(),
+        3 => _refresh(),
+        _ => _compose(),
+      },
+      child: Icon(
+        switch (option) {
+          2 => Icons.swap_horiz,
+          3 => Icons.refresh,
+          _ => Icons.edit,
+        },
+        size: 22,
+        color: ShareColors.accent,
+      ),
+    );
+  }
+
+  Widget _buildLiquidGlassBottomDock(
+    AppSettings settings, {
+    required bool fabLeft,
+    required bool hideHotTab,
+    required int unread,
+  }) {
+    final tabCapsule = ShareLiquidGlass(
+      key: const ValueKey('liquid_glass_bottom_bar'),
+      capsule: true,
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      child: Row(
+        key: const ValueKey('main_bottom_bar'),
+        children: [
+          _glassTab(
+            0,
+            label: '首页',
+            iconBuilder: (selected, color) => _TimelinePulseIcon(
+              color: color,
+              selected: selected,
+            ),
+          ),
+          _glassTab(
+            1,
+            label: '消息',
+            badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
+            iconBuilder: (selected, color) => Icon(
+              selected ? Icons.mail : Icons.mail_outline,
+              size: 21,
+              color: color,
+            ),
+          ),
+          if (!hideHotTab)
+            _glassTab(
+              2,
+              label: '热门',
+              iconBuilder: (selected, color) => Icon(
+                selected
+                    ? Icons.local_fire_department
+                    : Icons.local_fire_department_outlined,
+                size: 21,
+                color: color,
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (settings.fabOption == 1) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 320),
+          child: tabCapsule,
+        ),
+      );
+    }
+
+    final glassFab = _buildLiquidGlassFab(settings);
+    return Row(
+      children: fabLeft
+          ? [
+              glassFab,
+              const SizedBox(width: 12),
+              Expanded(child: tabCapsule),
+            ]
+          : [
+              Expanded(child: tabCapsule),
+              const SizedBox(width: 12),
+              glassFab,
+            ],
+    );
+  }
+
+  Widget _glassTab(
+    int index, {
+    required String label,
+    required Widget Function(bool selected, Color color) iconBuilder,
+    String? badge,
+  }) {
+    final selected = _index == index;
+    final color = selected ? ShareColors.accent : ShareColors.textPrimary.withValues(alpha: 0.78);
+    final iconWidget = _badgedWidget(iconBuilder(selected, color), badge);
+    final pillColor = selected
+        ? (ShareColors.isDark
+            ? Colors.white.withValues(alpha: 0.14)
+            : Colors.black.withValues(alpha: 0.075))
+        : Colors.transparent;
+
+    return Expanded(
+      child: Tooltip(
+        message: label,
+        child: Semantics(
+          label: label,
+          selected: selected,
+          button: true,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => _handleTabTap(index),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                color: pillColor,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  iconWidget,
+                  const SizedBox(height: 1),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      color: color,
+                      height: 1.1,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _handleTabTap(int index) {
+    if (_index == index) {
+      if (index == 0) {
+        final now = DateTime.now();
+        final last = _lastHomeTapAt;
+        if (ref.read(settingsProvider).reselectRefresh) {
+          _lastHomeTapAt = null;
+          _feedKey.currentState?.scrollToTopAndRefresh();
+        } else if (last != null &&
+            now.difference(last) <= const Duration(milliseconds: 300)) {
+          _lastHomeTapAt = null;
+          _feedKey.currentState?.scrollToTopAndRefresh();
+        } else {
+          _lastHomeTapAt = now;
+          _feedKey.currentState?.toggleTopOrLastPosition();
+        }
+      }
+      return;
+    }
+    _lastHomeTapAt = null;
+    _select(index);
+  }
+
   Widget _tab(
     int index, {
     required String label,
@@ -656,28 +867,7 @@ class _MainShellState extends ConsumerState<MainShell>
           selected: selected,
           button: true,
           child: InkWell(
-            onTap: () {
-              if (_index == index) {
-                if (index == 0) {
-                  final now = DateTime.now();
-                  final last = _lastHomeTapAt;
-                  if (ref.read(settingsProvider).reselectRefresh) {
-                    _lastHomeTapAt = null;
-                    _feedKey.currentState?.scrollToTopAndRefresh();
-                  } else if (last != null &&
-                      now.difference(last) <= const Duration(milliseconds: 300)) {
-                    _lastHomeTapAt = null;
-                    _feedKey.currentState?.scrollToTopAndRefresh();
-                  } else {
-                    _lastHomeTapAt = now;
-                    _feedKey.currentState?.toggleTopOrLastPosition();
-                  }
-                }
-                return;
-              }
-              _lastHomeTapAt = null;
-              _select(index);
-            },
+            onTap: () => _handleTabTap(index),
             child: Center(child: iconWidget),
           ),
         ),

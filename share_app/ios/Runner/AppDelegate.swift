@@ -75,12 +75,24 @@ import WebKit
       }
     }
 
+    let appRegistrar = engineBridge.applicationRegistrar
+    appRegistrar.register(
+      ShareLiquidGlassViewFactory(messenger: messenger),
+      withId: "com.hengye.share/liquid_glass"
+    )
+
     let platformChannel = FlutterMethodChannel(
       name: "com.hengye.share/platform",
       binaryMessenger: messenger
     )
     platformChannel.setMethodCallHandler { call, result in
       switch call.method {
+      case "supportsLiquidGlass":
+        if #available(iOS 26.0, *) {
+          result(true)
+        } else {
+          result(false)
+        }
       case "setLauncherIcon":
         guard #available(iOS 10.3, *), UIApplication.shared.supportsAlternateIcons else {
           result(false)
@@ -96,5 +108,125 @@ import WebKit
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+/// Platform view factory backing Flutter's `ShareLiquidGlass` widget on iOS 26+ (iOS 26 / iOS 27).
+/// Uses Apple's native `UIGlassEffect` + `UICornerConfiguration` with zero third-party dependencies.
+private final class ShareLiquidGlassViewFactory: NSObject, FlutterPlatformViewFactory {
+  private let messenger: FlutterBinaryMessenger
+
+  init(messenger: FlutterBinaryMessenger) {
+    self.messenger = messenger
+    super.init()
+  }
+
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(
+    withFrame frame: CGRect,
+    viewIdentifier viewId: Int64,
+    arguments args: Any?
+  ) -> FlutterPlatformView {
+    ShareLiquidGlassPlatformView(
+      frame: frame,
+      viewId: viewId,
+      args: args,
+      messenger: messenger
+    )
+  }
+}
+
+private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView {
+  private let containerView: UIView
+  private var effectView: UIVisualEffectView?
+  private var channel: FlutterMethodChannel?
+
+  init(
+    frame: CGRect,
+    viewId: Int64,
+    args: Any?,
+    messenger: FlutterBinaryMessenger
+  ) {
+    let root = UIView(frame: frame)
+    root.backgroundColor = .clear
+    root.isOpaque = false
+    root.isUserInteractionEnabled = false
+    self.containerView = root
+    super.init()
+
+    if #available(iOS 26.0, *) {
+      let glassView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+      glassView.translatesAutoresizingMaskIntoConstraints = false
+      glassView.backgroundColor = .clear
+      glassView.isUserInteractionEnabled = false
+      root.addSubview(glassView)
+      NSLayoutConstraint.activate([
+        glassView.topAnchor.constraint(equalTo: root.topAnchor),
+        glassView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+        glassView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        glassView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+      ])
+      self.effectView = glassView
+      self.applyParams(args as? [String: Any])
+    }
+
+    let ch = FlutterMethodChannel(
+      name: "com.hengye.share/liquid_glass_\(viewId)",
+      binaryMessenger: messenger
+    )
+    ch.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "update":
+        self?.applyParams(call.arguments as? [String: Any])
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.channel = ch
+  }
+
+  deinit {
+    channel?.setMethodCallHandler(nil)
+  }
+
+  func view() -> UIView {
+    containerView
+  }
+
+  private func applyParams(_ params: [String: Any]?) {
+    guard #available(iOS 26.0, *), let glassView = effectView else { return }
+    let styleName = (params?["style"] as? String) ?? "regular"
+    let isInteractive = (params?["isInteractive"] as? Bool) ?? true
+    let isDark = (params?["isDark"] as? Bool) ?? false
+    let capsule = (params?["capsule"] as? Bool) ?? false
+    let cornerRadius = (params?["cornerRadius"] as? NSNumber)?.doubleValue ?? 20.0
+    let tintArgb = (params?["tintColor"] as? NSNumber)?.int64Value
+
+    let effect = UIGlassEffect(style: styleName == "clear" ? .clear : .regular)
+    effect.isInteractive = isInteractive
+    if let tintArgb = tintArgb, tintArgb != 0 {
+      effect.tintColor = Self.colorFromArgb(tintArgb)
+    } else {
+      effect.tintColor = nil
+    }
+    glassView.effect = effect
+    glassView.overrideUserInterfaceStyle = isDark ? .dark : .light
+    if capsule {
+      glassView.cornerConfiguration = .capsule()
+    } else {
+      glassView.cornerConfiguration = .corners(radius: .fixed(cornerRadius))
+    }
+  }
+
+  private static func colorFromArgb(_ argb: Int64) -> UIColor {
+    let a = CGFloat((argb >> 24) & 0xFF) / 255.0
+    let r = CGFloat((argb >> 16) & 0xFF) / 255.0
+    let g = CGFloat((argb >> 8) & 0xFF) / 255.0
+    let b = CGFloat(argb & 0xFF) / 255.0
+    return UIColor(red: r, green: g, blue: b, alpha: a)
   }
 }

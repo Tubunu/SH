@@ -20,6 +20,7 @@ import 'comment_floor_page.dart';
 import 'edit_history_page.dart';
 import 'likers_list.dart';
 import 'repost_list_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/weibo_rich_text.dart';
 
 class StatusDetailPage extends ConsumerStatefulWidget {
@@ -311,7 +312,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final swipeTabs = ref.watch(
+    final detailSlice = ref.watch(
       settingsProvider.select(
         (s) => (
           statusDetailTabScroll: s.statusDetailTabScroll,
@@ -328,61 +329,136 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
           nightThemeKey: s.nightThemeKey,
           customTheme: s.customTheme,
           nightManualLight: s.prefs['night_manual_light_trigger'],
+          useLiquidGlass: s.useLiquidGlass,
         ),
       ),
-    ).statusDetailTabScroll;
+    );
+    final swipeTabs = detailSlice.statusDetailTabScroll;
+    final useGlass = detailSlice.useLiquidGlass;
     final headSlivers = (_visited.contains(0) || _visited.contains(2))
         ? _headSlivers()
         : const <Widget>[];
     final repostSlivers = _visited.contains(0) ? headSlivers : const <Widget>[];
     final likersSlivers = _visited.contains(2) ? headSlivers : const <Widget>[];
+    final moreMenu = PopupMenuButton<String>(
+      icon: useGlass ? Icon(Icons.more_vert, size: 20, color: ShareColors.textPrimary) : null,
+      onSelected: (action) {
+        switch (action) {
+          case 'edit_history':
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => EditHistoryPage(status: _status),
+              ),
+            );
+          case 'long_image':
+            _openLongImage();
+          case 'copy':
+            ShareActions.copyText(context, _status.textRaw, toast: '微博内容已复制');
+          case 'link':
+            ShareActions.copyText(
+              context,
+              ShareActions.statusLink(_status),
+              toast: '链接已复制',
+            );
+          case 'share':
+            ShareActions.shareStatus(
+              context,
+              _status,
+              settings: ref.read(settingsProvider),
+            );
+        }
+      },
+      itemBuilder: (_) => [
+        if (_status.isEdited)
+          const PopupMenuItem(value: 'edit_history', child: Text('查看编辑历史')),
+        const PopupMenuItem(value: 'long_image', child: Text('生成长图')),
+        const PopupMenuItem(value: 'copy', child: Text('复制全文')),
+        const PopupMenuItem(value: 'link', child: Text('复制链接')),
+        const PopupMenuItem(value: 'share', child: Text('分享微博')),
+      ],
+    );
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('微博正文'),
-        actions: [
-          IconButton(
-            tooltip: '生成长图',
-            icon: const Icon(Icons.image_outlined, size: 21),
-            onPressed: _openLongImage,
-          ),
-          PopupMenuButton<String>(
-            onSelected: (action) {
-              switch (action) {
-                case 'edit_history':
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => EditHistoryPage(status: _status),
+      appBar: useGlass
+          ? AppBar(
+              backgroundColor: ShareColors.pageBg,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              automaticallyImplyLeading: false,
+              leadingWidth: 58,
+              leading: Padding(
+                padding: const EdgeInsets.only(left: 12),
+                child: Center(
+                  child: ShareLiquidGlassButton(
+                    width: 40,
+                    height: 40,
+                    tooltip: '返回',
+                    onTap: () => Navigator.of(context).maybePop(),
+                    child: Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 18,
+                      color: ShareColors.textPrimary,
                     ),
-                  );
-                case 'long_image':
-                  _openLongImage();
-                case 'copy':
-                  ShareActions.copyText(context, _status.textRaw, toast: '微博内容已复制');
-                case 'link':
-                  ShareActions.copyText(
-                    context,
-                    ShareActions.statusLink(_status),
-                    toast: '链接已复制',
-                  );
-                case 'share':
-                  ShareActions.shareStatus(
-                    context,
-                    _status,
-                    settings: ref.read(settingsProvider),
-                  );
-              }
-            },
-            itemBuilder: (_) => [
-              if (_status.isEdited)
-                const PopupMenuItem(value: 'edit_history', child: Text('查看编辑历史')),
-              const PopupMenuItem(value: 'long_image', child: Text('生成长图')),
-              const PopupMenuItem(value: 'copy', child: Text('复制全文')),
-              const PopupMenuItem(value: 'link', child: Text('复制链接')),
-              const PopupMenuItem(value: 'share', child: Text('分享微博')),
-            ],
-          ),
-        ],
-      ),
+                  ),
+                ),
+              ),
+              title: ShareLiquidGlass(
+                capsule: true,
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Center(
+                  widthFactor: 1,
+                  child: Text(
+                    '微博正文',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                      color: ShareColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Center(
+                    child: ShareLiquidGlass(
+                      capsule: true,
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                            tooltip: '生成长图',
+                            icon: Icon(
+                              Icons.image_outlined,
+                              size: 20,
+                              color: ShareColors.textPrimary,
+                            ),
+                            onPressed: _openLongImage,
+                          ),
+                          moreMenu,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : AppBar(
+              title: const Text('微博正文'),
+              actions: [
+                IconButton(
+                  tooltip: '生成长图',
+                  icon: const Icon(Icons.image_outlined, size: 21),
+                  onPressed: _openLongImage,
+                ),
+                moreMenu,
+              ],
+            ),
       body: Column(
         children: [
           Expanded(
@@ -406,7 +482,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                   ),
           ),
           // 输入框只属于「评论」，转发 / 赞 两个 Tab 底部没有东西。
-          if (_tab == 1) _inputBar(),
+          if (_tab == 1) _inputBar(useGlass: useGlass),
         ],
       ),
     );
@@ -1158,8 +1234,112 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     return SizedBox(height: 20);
   }
 
-  Widget _inputBar() {
+  Widget _inputBar({bool useGlass = false}) {
     final reply = _replyTarget;
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (reply != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Row(
+              children: [
+                Text(
+                  '正在回复 @${reply.user?.displayName ?? ''}',
+                  style: TextStyle(fontSize: 12, color: ShareColors.accent),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () => setState(() => _replyTarget = null),
+                  child: Icon(Icons.close, size: 16, color: ShareColors.textHint),
+                ),
+              ],
+            ),
+          ),
+        Row(
+          children: [
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+              icon: Icon(
+                Icons.sentiment_satisfied_alt_outlined,
+                size: 21,
+                color: ShareColors.textSecondary,
+              ),
+              tooltip: '插入表情',
+              onPressed: () => showEmojiPanel(context, (token) {
+                final sel = _input.selection;
+                final current = _input.text;
+                final start = sel.start < 0 ? current.length : sel.start;
+                final end = sel.end < 0 ? current.length : sel.end;
+                final updated = current.replaceRange(start, end, token);
+                _input.value = TextEditingValue(
+                  text: updated,
+                  selection: TextSelection.collapsed(
+                    offset: start + token.length,
+                  ),
+                );
+              }),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Container(
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: useGlass
+                    ? null
+                    : BoxDecoration(
+                        color: ShareColors.inputBg,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                alignment: Alignment.centerLeft,
+                child: TextField(
+                  controller: _input,
+                  focusNode: _inputFocus,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _sendComment(),
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: reply != null
+                        ? '回复 @${reply.user?.displayName ?? ''}…'
+                        : '写评论…',
+                    hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: _sending ? null : _sendComment,
+              child: _sending
+                  ? const SizedBox(
+                      width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('发送'),
+            ),
+          ],
+        ),
+      ],
+    );
+
+    if (useGlass) {
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+          child: ShareLiquidGlass(
+            key: const ValueKey('liquid_glass_detail_input'),
+            capsule: reply == null,
+            borderRadius: 22,
+            padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+            child: content,
+          ),
+        ),
+      );
+    }
+
     return SafeArea(
       top: false,
       child: Container(
@@ -1168,91 +1348,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
           border: Border(top: BorderSide(color: ShareColors.line, width: 0.5)),
         ),
         padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (reply != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  children: [
-                    Text(
-                      '正在回复 @${reply.user?.displayName ?? ''}',
-                      style: TextStyle(fontSize: 12, color: ShareColors.accent),
-                    ),
-                    const Spacer(),
-                    GestureDetector(
-                      onTap: () => setState(() => _replyTarget = null),
-                      child: Icon(Icons.close, size: 16, color: ShareColors.textHint),
-                    ),
-                  ],
-                ),
-              ),
-            Row(
-              children: [
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
-                  icon: Icon(
-                    Icons.sentiment_satisfied_alt_outlined,
-                    size: 21,
-                    color: ShareColors.textSecondary,
-                  ),
-                  tooltip: '插入表情',
-                  onPressed: () => showEmojiPanel(context, (token) {
-                    final sel = _input.selection;
-                    final current = _input.text;
-                    final start = sel.start < 0 ? current.length : sel.start;
-                    final end = sel.end < 0 ? current.length : sel.end;
-                    final updated = current.replaceRange(start, end, token);
-                    _input.value = TextEditingValue(
-                      text: updated,
-                      selection: TextSelection.collapsed(
-                        offset: start + token.length,
-                      ),
-                    );
-                  }),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Container(
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: ShareColors.inputBg,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    alignment: Alignment.centerLeft,
-                    child: TextField(
-                      controller: _input,
-                      focusNode: _inputFocus,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendComment(),
-                      style: const TextStyle(fontSize: 14),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        border: InputBorder.none,
-                        hintText: reply != null
-                            ? '回复 @${reply.user?.displayName ?? ''}…'
-                            : '写评论…',
-                        hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: _sending ? null : _sendComment,
-                  child: _sending
-                      ? const SizedBox(
-                          width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('发送'),
-                ),
-              ],
-            ),
-          ],
-        ),
+        child: content,
       ),
     );
   }

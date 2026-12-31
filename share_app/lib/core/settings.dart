@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'liquid_glass.dart';
 import 'models.dart';
 import 'network_status.dart';
 import 'notice.dart';
@@ -414,6 +415,7 @@ class AppSettings {
       'tool_bar_color_theme',
       'is_developer_unlocked',
       'theme_transparent_font_color',
+      'ios_liquid_glass',
     ]) {
       final val = p.getBool('$_prefix$extraBoolKey');
       if (val != null) prefs[extraBoolKey] = val;
@@ -481,6 +483,14 @@ class AppSettings {
   bool get developerUnlocked => flag('is_developer_unlocked');
   bool get transparentWhiteFont =>
       prefs['theme_transparent_font_color'] as bool? ?? customTheme.lightFont;
+
+  /// User toggle for native iOS 26 / iOS 27 Liquid Glass UI (defaults ON).
+  bool get iosLiquidGlassEnabled => prefs['ios_liquid_glass'] as bool? ?? true;
+
+  /// Effective runtime flag: `true` ONLY on iOS 26+ (iOS 26 / 27) when enabled.
+  /// Strictly `false` on iOS < 26, Android, and desktop platforms.
+  bool get useLiquidGlass =>
+      LiquidGlassCapability.instance.isSupported && iosLiquidGlassEnabled;
 
   bool get autoNight => flag('auto_night_mode');
   bool get nightFollowSystem => flag('auto_night_mode_follow_system');
@@ -942,6 +952,8 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     state = state.copyWith(vibrateOnLike: value);
     _persist('vibrate_like', value);
   }
+
+  void setIosLiquidGlass(bool value) => setPref('ios_liquid_glass', value);
 
   void setPref(String key, Object value) {
     final next = Map<String, Object?>.from(state.prefs);

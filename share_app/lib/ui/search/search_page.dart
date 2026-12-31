@@ -18,6 +18,7 @@ import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 搜索 —— `SearchActivity` + `HotSearchActivity`:
 /// displays search history chips + categorized Hot Search tabs (`实时热搜`, 文娱, 要闻,
@@ -399,43 +400,53 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   @override
   Widget build(BuildContext context) {
     final hasInitialKeyword = (widget.initialKeyword?.trim() ?? '').isNotEmpty;
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final searchField = TextField(
+      controller: _input,
+      autofocus: !hasInitialKeyword,
+      textInputAction: TextInputAction.search,
+      onChanged: _onInputChanged,
+      onSubmitted: _submit,
+      style: const TextStyle(fontSize: 14),
+      decoration: InputDecoration(
+        isDense: true,
+        border: InputBorder.none,
+        prefixIcon: Icon(Icons.search, size: 18, color: ShareColors.textHint),
+        suffixIcon: (_draftQuery.isEmpty && _query.isEmpty)
+            ? null
+            : IconButton(
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: Icon(Icons.cancel, size: 17, color: ShareColors.textHint),
+                onPressed: () {
+                  _input.clear();
+                  _onInputChanged('');
+                },
+              ),
+        hintText: '搜索微博',
+        hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+      ),
+    );
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
-        title: Container(
-          height: 34,
-          decoration: BoxDecoration(
-            color: ShareColors.inputBg,
-            borderRadius: BorderRadius.circular(17),
-          ),
-          child: TextField(
-            controller: _input,
-            autofocus: !hasInitialKeyword,
-            textInputAction: TextInputAction.search,
-            onChanged: _onInputChanged,
-            onSubmitted: _submit,
-            style: const TextStyle(fontSize: 14),
-            decoration: InputDecoration(
-              isDense: true,
-              border: InputBorder.none,
-              prefixIcon: Icon(Icons.search, size: 18, color: ShareColors.textHint),
-              suffixIcon: (_draftQuery.isEmpty && _query.isEmpty)
-                  ? null
-                  : IconButton(
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                      icon: Icon(Icons.cancel, size: 17, color: ShareColors.textHint),
-                      onPressed: () {
-                        _input.clear();
-                        _onInputChanged('');
-                      },
-                    ),
-              hintText: '搜索微博',
-              hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
-              contentPadding: const EdgeInsets.symmetric(vertical: 8),
-            ),
-          ),
-        ),
+        title: useGlass
+            ? ShareLiquidGlass(
+                key: const ValueKey('liquid_glass_search_field'),
+                capsule: true,
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Center(child: searchField),
+              )
+            : Container(
+                height: 34,
+                decoration: BoxDecoration(
+                  color: ShareColors.inputBg,
+                  borderRadius: BorderRadius.circular(17),
+                ),
+                child: searchField,
+              ),
         actions: [
           TextButton(
             onPressed: () {

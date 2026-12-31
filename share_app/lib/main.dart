@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'core/api.dart';
 import 'core/feed_cache.dart';
 import 'core/image_disk_cache.dart';
+import 'core/liquid_glass.dart';
 import 'core/network_status.dart';
 import 'core/session.dart';
 import 'core/settings.dart';
@@ -29,6 +30,7 @@ Future<void> main() async {
     RustLib.init().then((_) => true),
     getApplicationSupportDirectory(),
     AppSettings.load(),
+    LiquidGlassCapability.instance.init(),
   ]);
   final supportDir = boot[1] as Directory;
   initialSettings = boot[2] as AppSettings;

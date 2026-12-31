@@ -14,6 +14,7 @@ import '../profile/user_page.dart';
 import '../profile/user_search_page.dart';
 import '../search/search_page.dart';
 import '../stopic/stopic_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'article_qa_page.dart';
 
 class DiscoverPage extends ConsumerStatefulWidget {
@@ -99,22 +100,55 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
 
   @override
   Widget build(BuildContext context) {
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final topPad = MediaQuery.paddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
-      appBar: AppBar(title: Text('发现')),
+      extendBodyBehindAppBar: useGlass,
+      appBar: useGlass
+          ? AppBar(
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              title: ShareLiquidGlass(
+                capsule: true,
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Center(
+                  widthFactor: 1,
+                  child: Text(
+                    '发现',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: ShareColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : AppBar(title: Text('发现')),
       body: RefreshIndicator(
+        edgeOffset: useGlass ? topPad + kToolbarHeight : 0,
         color: ShareColors.accent,
         onRefresh: _load,
-        child: _buildBody(),
+        child: _buildBody(useGlass: useGlass, topPad: topPad, bottomPad: bottomPad),
       ),
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody({
+    required bool useGlass,
+    required double topPad,
+    required double bottomPad,
+  }) {
     if (_loading) {
       return Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     if (_error != null) {
       return ListView(
+        padding: useGlass ? EdgeInsets.only(top: topPad + kToolbarHeight) : null,
         children: [
           SizedBox(height: 120),
           Center(
@@ -136,6 +170,12 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
         : _categories[_catIndex.clamp(0, _categories.length - 1)].items;
 
     return ListView.separated(
+      padding: useGlass
+          ? EdgeInsets.only(
+              top: topPad + kToolbarHeight + 4,
+              bottom: 88 + bottomPad,
+            )
+          : null,
       itemCount: activeItems.isEmpty ? 3 : activeItems.length + 2,
       separatorBuilder: (_, _) =>
           Divider(height: 0.5, thickness: 0.5, color: ShareColors.divider),

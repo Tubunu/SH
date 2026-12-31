@@ -26,6 +26,7 @@ import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
 import '../search/search_page.dart';
 import '../shell/share_drawer.dart';
+import '../widgets/liquid_glass.dart';
 import 'card_shot.dart';
 import 'status_card.dart';
 
@@ -1099,6 +1100,7 @@ class FeedPageState extends ConsumerState<FeedPage>
           nightThemeKey: s.nightThemeKey,
           customTheme: s.customTheme,
           nightManualLight: s.prefs['night_manual_light_trigger'],
+          useLiquidGlass: s.useLiquidGlass,
         ),
       ),
     );
@@ -1115,36 +1117,39 @@ class FeedPageState extends ConsumerState<FeedPage>
         ? ShareDrawer(onSelectTab: widget.onSelectTab ?? (_) {})
         : null;
     final topPad = MediaQuery.paddingOf(context).top;
-    final toolbar = AppBar(
-      primary: false,
-      toolbarHeight: 52,
-      automaticallyImplyLeading: false,
-      leadingWidth: 50,
-      leading: _avatarButton(),
-      titleSpacing: 0,
-      title: _groupSelector(),
-      shape: Border(
-        bottom: BorderSide(
-          color: ShareColors.divider.withValues(alpha: 0.7),
-          width: 0.5,
-        ),
-      ),
-      actions: [
-        IconButton(
-          icon: const Icon(Icons.edit_outlined, size: 22),
-          tooltip: '发微博',
-          onPressed: () => openComposer(context),
-        ),
-        IconButton(
-          icon: const Icon(Icons.search, size: 22),
-          tooltip: '搜索',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const SearchPage()),
-          ),
-        ),
-        const SizedBox(width: 4),
-      ],
-    );
+    final useGlass = feedSlice.useLiquidGlass;
+    final toolbar = useGlass
+        ? _buildLiquidGlassToolbar()
+        : AppBar(
+            primary: false,
+            toolbarHeight: 52,
+            automaticallyImplyLeading: false,
+            leadingWidth: 50,
+            leading: _avatarButton(),
+            titleSpacing: 0,
+            title: _groupSelector(),
+            shape: Border(
+              bottom: BorderSide(
+                color: ShareColors.divider.withValues(alpha: 0.7),
+                width: 0.5,
+              ),
+            ),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 22),
+                tooltip: '发微博',
+                onPressed: () => openComposer(context),
+              ),
+              IconButton(
+                icon: const Icon(Icons.search, size: 22),
+                tooltip: '搜索',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SearchPage()),
+                ),
+              ),
+              const SizedBox(width: 4),
+            ],
+          );
 
     return Scaffold(
       key: _scaffoldKey,
@@ -1153,17 +1158,19 @@ class FeedPageState extends ConsumerState<FeedPage>
       body: Stack(
         children: [
           Positioned.fill(
-            top: topPad,
+            top: useGlass ? 0 : topPad,
             child: MediaQuery.removePadding(
               context: context,
               removeTop: true,
               child: _buildBody(
                 cardStyle: feedSlice.cardStyle,
                 fastScroll: feedSlice.fastScroll,
+                useLiquidGlass: useGlass,
+                topPad: topPad,
               ),
             ),
           ),
-          if (!ShareColors.isTransparent && topPad > 0)
+          if (!useGlass && !ShareColors.isTransparent && topPad > 0)
             Positioned(
               top: 0,
               left: 0,
@@ -1171,17 +1178,93 @@ class FeedPageState extends ConsumerState<FeedPage>
               height: topPad,
               child: ColoredBox(color: ShareColors.toolbarBg),
             ),
-          Positioned(
-            top: topPad,
-            left: 0,
-            right: 0,
-            height: 52,
-            child: ClipRect(
+          if (useGlass)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
               child: _AnimatedToolbarHost(
                 controller: _toolbarController,
                 slide: _toolbarSlide,
-                child: toolbar,
+                child: Padding(
+                  padding: EdgeInsets.only(top: topPad + 4),
+                  child: toolbar,
+                ),
               ),
+            )
+          else
+            Positioned(
+              top: topPad,
+              left: 0,
+              right: 0,
+              height: 52,
+              child: ClipRect(
+                child: _AnimatedToolbarHost(
+                  controller: _toolbarController,
+                  slide: _toolbarSlide,
+                  child: toolbar,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiquidGlassToolbar() {
+    return Padding(
+      key: const ValueKey('liquid_glass_feed_toolbar'),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          ShareLiquidGlass(
+            capsule: true,
+            width: 42,
+            height: 42,
+            child: _avatarButton(compact: true),
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            child: ShareLiquidGlass(
+              capsule: true,
+              height: 42,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: _groupSelector(compact: true),
+            ),
+          ),
+          const Spacer(),
+          ShareLiquidGlass(
+            capsule: true,
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: 20,
+                    color: ShareColors.textPrimary,
+                  ),
+                  tooltip: '发微博',
+                  onPressed: () => openComposer(context),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                  icon: Icon(
+                    Icons.search,
+                    size: 20,
+                    color: ShareColors.textPrimary,
+                  ),
+                  tooltip: '搜索',
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SearchPage()),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -1190,7 +1273,7 @@ class FeedPageState extends ConsumerState<FeedPage>
   }
 
   /// 顶栏左侧头像 —— 单击滑出抽屉，长按快速切账号（独立 Consumer 避免触发整页重建）。
-  Widget _avatarButton() {
+  Widget _avatarButton({bool compact = false}) {
     return Consumer(
       builder: (context, ref, _) {
         final account = ref.watch(sessionProvider).account;
@@ -1199,10 +1282,13 @@ class FeedPageState extends ConsumerState<FeedPage>
             ? profile!.avatar
             : (account?.avatar ?? '');
         return InkWell(
+          borderRadius: compact ? BorderRadius.circular(999) : null,
           onTap: openDrawer,
           onLongPress: openDrawer,
           child: Padding(
-            padding: const EdgeInsets.only(left: 14, right: 6),
+            padding: compact
+                ? EdgeInsets.zero
+                : const EdgeInsets.only(left: 14, right: 6),
             child: Center(
               child: ClipOval(
                 child: SizedBox(
@@ -1234,35 +1320,42 @@ class FeedPageState extends ConsumerState<FeedPage>
   }
 
   /// 顶栏中间的「分组 ▾」，点开就是原版的分组浮层。
-  Widget _groupSelector() {
+  Widget _groupSelector({bool compact = false}) {
     final title = _group?.label ?? (switch (_forcedGroup) {
       FeedGroup.hot => '热门',
       _ => '全部关注',
     });
 
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: InkWell(
-        onTap: _showGroupMenu,
-        onDoubleTap: refresh,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w500),
+    final inner = InkWell(
+      borderRadius: compact ? BorderRadius.circular(999) : null,
+      onTap: _showGroupMenu,
+      onDoubleTap: refresh,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: compact ? 15.5 : 16.5,
+                  fontWeight: FontWeight.w500,
+                  color: compact ? ShareColors.textPrimary : null,
                 ),
               ),
-              Icon(Icons.arrow_drop_down, size: 20, color: ShareColors.textSecondary),
-            ],
-          ),
+            ),
+            Icon(Icons.arrow_drop_down, size: 20, color: ShareColors.textSecondary),
+          ],
         ),
       ),
+    );
+    if (compact) return inner;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: inner,
     );
   }
 
@@ -1345,16 +1438,19 @@ class FeedPageState extends ConsumerState<FeedPage>
   Widget _buildBody({
     required bool cardStyle,
     required bool fastScroll,
+    required bool useLiquidGlass,
+    required double topPad,
   }) {
+    final topInset = useLiquidGlass ? topPad + 58.0 : 52.0;
     if (_loading && _items.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.only(top: 52),
-        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      return Padding(
+        padding: EdgeInsets.only(top: topInset),
+        child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
       );
     }
     if (_error != null && _items.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.only(top: 52),
+        padding: EdgeInsets.only(top: topInset),
         child: _ErrorView(
           message: _error!,
           onRetry: _loadFirst,
@@ -1368,7 +1464,7 @@ class FeedPageState extends ConsumerState<FeedPage>
     }
     if (_items.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.only(top: 52),
+        padding: EdgeInsets.only(top: topInset),
         child: Center(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -1417,7 +1513,10 @@ class FeedPageState extends ConsumerState<FeedPage>
       scrollCacheExtent: const ScrollCacheExtent.pixels(500),
       addRepaintBoundaries: false,
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.only(top: 52, bottom: navPad + (cardStyle ? 28 : 20)),
+      padding: EdgeInsets.only(
+        top: topInset,
+        bottom: navPad + (useLiquidGlass ? 36 : (cardStyle ? 28 : 20)),
+      ),
       itemCount: _items.length + 1,
       separatorBuilder: (_, index) {
         if (index == _items.length - 1) return const SizedBox.shrink();
@@ -1505,7 +1604,7 @@ class FeedPageState extends ConsumerState<FeedPage>
     );
 
     return RefreshIndicator(
-      edgeOffset: 52,
+      edgeOffset: topInset,
       color: ShareColors.accent,
       onRefresh: () => _loadFirst(scrollToTopAfter: true),
       child: scrollableChild,
