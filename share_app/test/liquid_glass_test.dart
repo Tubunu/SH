@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:share_app/core/api.dart';
 import 'package:share_app/core/liquid_glass.dart';
 import 'package:share_app/core/models.dart';
 import 'package:share_app/core/session.dart';
@@ -10,6 +11,7 @@ import 'package:share_app/core/settings.dart';
 import 'package:share_app/ui/common/long_image_page.dart';
 import 'package:share_app/ui/compose/compose_page.dart';
 import 'package:share_app/ui/detail/status_detail_page.dart';
+import 'package:share_app/ui/message/notice_page.dart';
 import 'package:share_app/ui/search/search_page.dart';
 import 'package:share_app/ui/settings/settings_page.dart';
 import 'package:share_app/ui/shell/main_shell.dart';
@@ -334,5 +336,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('liquid_glass_bottom_sheet')), findsOneWidget);
     expect(find.text('玻璃选项'), findsOneWidget);
+  });
+
+  testWidgets('NoticePage uses floating auto-hiding bottom Liquid Glass dock instead of top tab plank',
+      (tester) async {
+    LiquidGlassCapability.instance.debugSupportedOverride = true;
+    initialSessionAccount = const SessionAccount(
+      uid: '12345',
+      screenName: '测试用户',
+      avatar: '',
+      isGuest: false,
+    );
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: NoticePage()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_notice_bottom_dock')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_tab_bar')), findsNothing);
+    expect(find.text('@微博'), findsOneWidget);
+    expect(find.text('@评论'), findsOneWidget);
+    expect(find.text('评论'), findsOneWidget);
+    expect(find.text('赞'), findsOneWidget);
   });
 }

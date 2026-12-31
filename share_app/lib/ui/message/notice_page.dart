@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
@@ -46,9 +49,29 @@ class NoticePage extends ConsumerStatefulWidget {
   ConsumerState<NoticePage> createState() => _NoticePageState();
 }
 
-class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProviderStateMixin {
+class _NoticePageState extends ConsumerState<NoticePage> with TickerProviderStateMixin {
   late final TabController _tabs;
   late int _index;
+  bool _dockVisible = true;
+  double _dockScrollAccum = 0.0;
+  late final AnimationController _dockController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+    value: 1.0,
+  );
+  late final Animation<double> _dockCurve = CurvedAnimation(
+    parent: _dockController,
+    curve: Curves.easeOutQuart,
+    reverseCurve: Curves.easeInOutCubic,
+  );
+  late final Animation<Offset> _dockSlide = Tween<Offset>(
+    begin: const Offset(0, 1.85),
+    end: Offset.zero,
+  ).animate(_dockCurve);
+  final List<GlobalKey<_NoticeFeedViewState>> _feedKeys = List.generate(
+    _tabKinds.length,
+    (_) => GlobalKey<_NoticeFeedViewState>(),
+  );
 
   /// 登录页是否还压在本页上面（决定登录成功后要不要替用户关掉它）。
   bool _loginPushed = false;
@@ -66,12 +89,61 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
   void dispose() {
     _tabs.removeListener(_onTabChanged);
     _tabs.dispose();
+    _dockController.dispose();
     super.dispose();
+  }
+
+  void _setDockVisible(bool visible) {
+    if (_dockVisible == visible) return;
+    _dockVisible = visible;
+    _dockScrollAccum = 0.0;
+    if (visible) {
+      _dockController.forward();
+    } else {
+      _dockController.reverse();
+    }
   }
 
   void _onTabChanged() {
     if (_tabs.index == _index) return;
     setState(() => _index = _tabs.index);
+    _setDockVisible(true);
+  }
+
+  void _selectGlassTab(int index) {
+    if (index == _index) {
+      _feedKeys[index].currentState?.scrollToTop();
+      _setDockVisible(true);
+      return;
+    }
+    _tabs.index = index;
+    setState(() => _index = index);
+    _setDockVisible(true);
+  }
+
+  bool _onFeedScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollUpdateNotification) {
+      if (notification.metrics.pixels <= 8) {
+        if (!_dockVisible) _setDockVisible(true);
+        return false;
+      }
+      final delta = notification.scrollDelta ?? 0;
+      if (delta != 0 && (delta > 0) != (_dockScrollAccum > 0)) {
+        _dockScrollAccum = 0;
+      }
+      _dockScrollAccum += delta;
+      if (_dockScrollAccum > 26.0 && _dockVisible) {
+        _setDockVisible(false);
+      } else if (_dockScrollAccum < -26.0 && !_dockVisible) {
+        _setDockVisible(true);
+      }
+    } else if (notification is UserScrollNotification) {
+      if (notification.direction == ScrollDirection.forward && !_dockVisible) {
+        _setDockVisible(true);
+      }
+    }
+    return false;
   }
 
   Future<void> _openLogin() async {
@@ -99,7 +171,9 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
 
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final topPad = MediaQuery.paddingOf(context).top;
-    final glassTopInset = topPad + 48.0 + (loggedIn ? 52.0 : 0.0) + 4.0;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final glassTopInset = topPad + 54.0;
+    final glassBottomInset = loggedIn ? bottomPad + 84.0 : bottomPad + 16.0;
     final content = loggedIn
         // IndexedStack 让四个列表常驻：切 Tab 保留各自的列表、滚动位置与分页游标。
         ? IndexedStack(
@@ -107,25 +181,31 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
             children: [
               for (var i = 0; i < _tabKinds.length; i++)
                 _NoticeFeedView(
-                  key: ValueKey(_tabKinds[i]),
+                  key: _feedKeys[i],
                   kind: _tabKinds[i],
                   active: _index == i,
                   topInset: useGlass ? glassTopInset : 0.0,
+                  bottomInset: useGlass ? glassBottomInset : 0.0,
                 ),
             ],
           )
         : _guestView();
 
     if (useGlass) {
+      final screenW = MediaQuery.sizeOf(context).width;
+      final dockW = math.min(math.max(screenW - 36.0, 240.0), 316.0);
       return Scaffold(
         backgroundColor: ShareColors.pageBg,
         body: Stack(
           children: [
             Positioned.fill(
-              child: MediaQuery.removePadding(
-                context: context,
-                removeTop: true,
-                child: content,
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _onFeedScroll,
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: content,
+                ),
               ),
             ),
             Positioned(
@@ -142,15 +222,46 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
                     color: ShareColors.textPrimary,
                   ),
                 ),
-                bottom: loggedIn
-                    ? ShareGlassTabBar(
-                        controller: _tabs,
-                        tabs: _tabLabels,
-                      )
-                    : null,
-                bottomHeight: 50.0,
               ),
             ),
+            if (loggedIn) ...[
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: FadeTransition(
+                  opacity: _dockCurve,
+                  child: ShareGlassBottomFade(
+                    height: math.max(bottomPad, 12.0) + 60.0,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 18,
+                right: 18,
+                bottom: math.max(bottomPad - 12.0, 10.0),
+                child: AnimatedBuilder(
+                  animation: _dockController,
+                  builder: (context, child) {
+                    final ignoring = _dockController.isDismissed ||
+                        _dockController.status == AnimationStatus.reverse;
+                    return IgnorePointer(
+                      ignoring: ignoring,
+                      child: SlideTransition(
+                        position: _dockSlide,
+                        child: RepaintBoundary(child: child),
+                      ),
+                    );
+                  },
+                  child: Center(
+                    child: SizedBox(
+                      width: dockW,
+                      child: _buildGlassBottomDock(),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       );
@@ -163,6 +274,104 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
         bottom: loggedIn ? _tabBar() : null,
       ),
       body: content,
+    );
+  }
+
+  Widget _buildGlassBottomDock() {
+    const items = <({
+      String shortLabel,
+      String fullLabel,
+      IconData icon,
+      IconData activeIcon,
+    })>[
+      (
+        shortLabel: '@微博',
+        fullLabel: '@我微博',
+        icon: Icons.alternate_email_rounded,
+        activeIcon: Icons.alternate_email_rounded,
+      ),
+      (
+        shortLabel: '@评论',
+        fullLabel: '@我评论',
+        icon: Icons.mark_chat_unread_outlined,
+        activeIcon: Icons.mark_chat_unread_rounded,
+      ),
+      (
+        shortLabel: '评论',
+        fullLabel: '收到的评论',
+        icon: Icons.chat_bubble_outline_rounded,
+        activeIcon: Icons.chat_bubble_rounded,
+      ),
+      (
+        shortLabel: '赞',
+        fullLabel: '收到的赞',
+        icon: Icons.favorite_outline_rounded,
+        activeIcon: Icons.favorite_rounded,
+      ),
+    ];
+
+    return ShareLiquidGlass(
+      key: const ValueKey('liquid_glass_notice_bottom_dock'),
+      capsule: true,
+      height: 58,
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      child: Row(
+        children: [
+          for (var i = 0; i < items.length; i++)
+            Expanded(
+              child: Tooltip(
+                message: items[i].fullLabel,
+                child: Semantics(
+                  label: items[i].fullLabel,
+                  selected: _index == i,
+                  button: true,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => _selectGlassTab(i),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutQuart,
+                      decoration: BoxDecoration(
+                        color: _index == i
+                            ? (ShareColors.isDark
+                                ? Colors.white.withValues(alpha: 0.16)
+                                : Colors.black.withValues(alpha: 0.085))
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            _index == i ? items[i].activeIcon : items[i].icon,
+                            size: 21,
+                            color: _index == i
+                                ? ShareColors.accent
+                                : ShareColors.textPrimary.withValues(alpha: 0.82),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            items[i].shortLabel,
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight:
+                                  _index == i ? FontWeight.w600 : FontWeight.w500,
+                              color: _index == i
+                                  ? ShareColors.accent
+                                  : ShareColors.textPrimary.withValues(alpha: 0.82),
+                              height: 1.1,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -223,14 +432,16 @@ class _NoticeFeedView extends ConsumerStatefulWidget {
   /// 只有被选中的 Tab 才发请求：打开通知页时不一次性打四个接口。
   final bool active;
 
-  /// 液态玻璃模式下的浮动顶栏占位，让卡片从顶部渐进模糊背后顺滑滚出且不重叠。
+  /// 液态玻璃模式下的浮动顶栏与底栏留白。
   final double topInset;
+  final double bottomInset;
 
   const _NoticeFeedView({
     super.key,
     required this.kind,
     required this.active,
     this.topInset = 0.0,
+    this.bottomInset = 0.0,
   });
 
   @override
@@ -268,6 +479,15 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
+  }
+
+  void scrollToTop() {
+    if (!_scroll.hasClients || _scroll.offset <= 0) return;
+    _scroll.animateTo(
+      0,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _start() {
@@ -423,7 +643,9 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
       controller: _scroll,
       padding: EdgeInsets.only(
         top: widget.topInset,
-        bottom: MediaQuery.paddingOf(context).bottom + 16,
+        bottom: widget.bottomInset > 0
+            ? widget.bottomInset
+            : MediaQuery.paddingOf(context).bottom + 16,
       ),
       physics: const AlwaysScrollableScrollPhysics(),
       itemCount: count + 1,

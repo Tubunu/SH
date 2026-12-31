@@ -139,10 +139,36 @@ private final class ShareLiquidGlassViewFactory: NSObject, FlutterPlatformViewFa
   }
 }
 
+private final class ShareGlassHostView: UIView {
+  var onReadyForReveal: (() -> Void)?
+  private var didTriggerReveal = false
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    triggerRevealIfReady()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    triggerRevealIfReady()
+  }
+
+  private func triggerRevealIfReady() {
+    guard !didTriggerReveal, window != nil, bounds.width > 0.5, bounds.height > 0.5 else {
+      return
+    }
+    didTriggerReveal = true
+    DispatchQueue.main.async { [weak self] in
+      self?.onReadyForReveal?()
+    }
+  }
+}
+
 private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView {
-  private let containerView: UIView
+  private let containerView: ShareGlassHostView
   private var effectView: UIVisualEffectView?
   private var channel: FlutterMethodChannel?
+  private var lastSignature: String?
 
   init(
     frame: CGRect,
@@ -150,7 +176,7 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
     args: Any?,
     messenger: FlutterBinaryMessenger
   ) {
-    let root = UIView(frame: frame)
+    let root = ShareGlassHostView(frame: frame)
     root.backgroundColor = .clear
     root.isOpaque = false
     root.isUserInteractionEnabled = false
@@ -158,10 +184,11 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
     super.init()
 
     if #available(iOS 26.0, *) {
-      let glassView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+      let glassView = UIVisualEffectView(effect: nil)
       glassView.translatesAutoresizingMaskIntoConstraints = false
       glassView.backgroundColor = .clear
       glassView.isUserInteractionEnabled = false
+      glassView.alpha = 0.0
       root.addSubview(glassView)
       NSLayoutConstraint.activate([
         glassView.topAnchor.constraint(equalTo: root.topAnchor),
@@ -171,6 +198,17 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
       ])
       self.effectView = glassView
       self.applyParams(args as? [String: Any])
+
+      root.onReadyForReveal = { [weak glassView] in
+        guard let glassView = glassView, glassView.alpha < 1.0 else { return }
+        UIView.animate(
+          withDuration: 0.14,
+          delay: 0.0,
+          options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+        ) {
+          glassView.alpha = 1.0
+        }
+      }
     }
 
     let ch = FlutterMethodChannel(
@@ -204,11 +242,17 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
     let isDark = (params?["isDark"] as? Bool) ?? false
     let capsule = (params?["capsule"] as? Bool) ?? false
     let cornerRadius = (params?["cornerRadius"] as? NSNumber)?.doubleValue ?? 20.0
-    let tintArgb = (params?["tintColor"] as? NSNumber)?.int64Value
+    let tintArgb = (params?["tintColor"] as? NSNumber)?.int64Value ?? 0
+
+    let signature = "\(styleName)|\(isInteractive)|\(isDark)|\(capsule)|\(cornerRadius)|\(tintArgb)"
+    if signature == lastSignature {
+      return
+    }
+    lastSignature = signature
 
     let effect = UIGlassEffect(style: styleName == "clear" ? .clear : .regular)
     effect.isInteractive = isInteractive
-    if let tintArgb = tintArgb, tintArgb != 0 {
+    if tintArgb != 0 {
       effect.tintColor = Self.colorFromArgb(tintArgb)
     } else {
       effect.tintColor = nil

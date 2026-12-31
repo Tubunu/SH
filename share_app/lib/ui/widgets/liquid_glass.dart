@@ -198,6 +198,8 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
 
   MethodChannel? _channel;
   Map<String, Object?>? _lastSentParams;
+  bool _nativeVisualReady = false;
+  Timer? _revealTimer;
 
   @override
   bool get watchPrimaryRoute => widget.deferUntilRouteSettled;
@@ -222,7 +224,15 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
 
   void _onPlatformViewCreated(int viewId) {
     _channel = MethodChannel('com.hengye.share/liquid_glass_$viewId');
-    _syncNativeParams(force: true);
+    // Only push an update if params actually changed after creationParams;
+    // re-applying identical params resets UIVisualEffectView.effect and blinks!
+    _syncNativeParams(force: false);
+    _revealTimer?.cancel();
+    _revealTimer = Timer(const Duration(milliseconds: 90), () {
+      if (mounted && _channel != null && !_nativeVisualReady) {
+        setState(() => _nativeVisualReady = true);
+      }
+    });
   }
 
   void _syncNativeParams({bool force = false}) {
@@ -245,6 +255,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
 
   @override
   void dispose() {
+    _revealTimer?.cancel();
     _channel = null;
     super.dispose();
   }
@@ -259,54 +270,65 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
         scopeActive &&
         settled;
 
+    Map<String, Object?>? creationParams;
     if (canHostNative) {
-      _syncNativeParams();
-    } else if (_channel != null) {
-      // PlatformView was unmounted (e.g. offscreen tab or route slide hibernation).
-      _channel = null;
-      _lastSentParams = null;
+      if (_channel != null) {
+        _syncNativeParams();
+      } else {
+        // Record initial creationParams so _onPlatformViewCreated won't resend them.
+        creationParams = _buildParams();
+        _lastSentParams = creationParams;
+      }
+    } else {
+      if (_channel != null) {
+        _channel = null;
+        _lastSentParams = null;
+      }
+      _revealTimer?.cancel();
+      _nativeVisualReady = false;
     }
 
     final radius = BorderRadius.circular(
       widget.capsule ? 999.0 : widget.borderRadius,
     );
+    final isDark = ShareColors.isDark;
+    final baseColor = widget.tintColor ??
+        (isDark ? const Color(0xFF28282E) : const Color(0xFFFFFFFF));
 
-    final Widget backdrop = canHostNative
-        ? UiKitView(
-            viewType: _viewType,
-            creationParams: _buildParams(),
-            creationParamsCodec: const StandardMessageCodec(),
-            hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-            onPlatformViewCreated: _onPlatformViewCreated,
-          )
-        : DecoratedBox(
-            key: ValueKey(
-              settled
-                  ? 'liquid_glass_native_surface'
-                  : 'liquid_glass_transition_surface',
-            ),
-            decoration: BoxDecoration(
-              color: (widget.tintColor ??
-                      (ShareColors.isDark
-                          ? const Color(0xFF242428)
-                          : const Color(0xFFFFFFFF)))
-                  .withValues(alpha: ShareColors.isDark ? 0.78 : 0.88),
-              borderRadius: radius,
-              border: Border.all(
-                color: (ShareColors.isDark ? Colors.white : Colors.black)
-                    .withValues(alpha: ShareColors.isDark ? 0.16 : 0.07),
-                width: 0.6,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black
-                      .withValues(alpha: ShareColors.isDark ? 0.24 : 0.08),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-          );
+    final Widget fallbackSurface = DecoratedBox(
+      key: ValueKey(
+        settled
+            ? 'liquid_glass_native_surface'
+            : 'liquid_glass_transition_surface',
+      ),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: widget.tintColor != null
+              ? [
+                  baseColor.withValues(alpha: isDark ? 0.84 : 0.90),
+                  baseColor.withValues(alpha: isDark ? 0.76 : 0.84),
+                ]
+              : (isDark
+                  ? const [Color(0xD2303037), Color(0xBE212127)]
+                  : const [Color(0xEAFFFFFF), Color(0xD6F6F7FA)]),
+        ),
+        borderRadius: radius,
+        border: Border.all(
+          color: (isDark ? Colors.white : Colors.black)
+              .withValues(alpha: isDark ? 0.18 : 0.08),
+          width: 0.6,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.26 : 0.075),
+            blurRadius: 18,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+    );
 
     Widget content = Material(
       type: MaterialType.transparency,
@@ -319,12 +341,38 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       child: content,
     );
 
+    // Keep fallbackSurface underneath UiKitView and crossfade it out only AFTER
+    // the native UIGlassEffect has laid out and faded in (zero blank frame!),
+    // while snapping fallbackSurface back to opacity 1.0 immediately on unmount.
+    final hideFallback = canHostNative && _nativeVisualReady;
+
     Widget box = Stack(
       fit: StackFit.passthrough,
       children: [
         Positioned.fill(
-          child: IgnorePointer(child: backdrop),
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: hideFallback ? 0.0 : 1.0,
+              duration: hideFallback
+                  ? const Duration(milliseconds: 150)
+                  : Duration.zero,
+              curve: Curves.easeOut,
+              child: fallbackSurface,
+            ),
+          ),
         ),
+        if (canHostNative)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: UiKitView(
+                viewType: _viewType,
+                creationParams: creationParams ?? _buildParams(),
+                creationParamsCodec: const StandardMessageCodec(),
+                hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+                onPlatformViewCreated: _onPlatformViewCreated,
+              ),
+            ),
+          ),
         content,
       ],
     );
@@ -1135,6 +1183,11 @@ class ShareGlassTopBar extends StatelessWidget {
   final Color? surfaceColor;
   final double blurTail;
 
+  /// When `true`, lays out [title] in the full available width between [leading]
+  /// and [trailing] instead of symmetric centered insets (ideal for compact
+  /// morphing segmented pills inside the top bar).
+  final bool expandTitle;
+
   const ShareGlassTopBar({
     super.key,
     this.leading,
@@ -1145,6 +1198,7 @@ class ShareGlassTopBar extends StatelessWidget {
     this.barHeight = 48.0,
     this.surfaceColor,
     this.blurTail = 24.0,
+    this.expandTitle = false,
   });
 
   /// Total top clearance needed by the scrollable content beneath this bar.
@@ -1177,23 +1231,35 @@ class ShareGlassTopBar extends StatelessWidget {
                 height: barHeight,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      if (title != null)
-                        Padding(
-                          padding: EdgeInsets.symmetric(horizontal: titleInset),
-                          child: Center(child: title),
+                  child: expandTitle
+                      ? Row(
+                          children: [
+                            ?leading,
+                            if (leading != null) const SizedBox(width: 8),
+                            Expanded(
+                              child: Center(child: title ?? const SizedBox.shrink()),
+                            ),
+                            if (trailing != null) const SizedBox(width: 8),
+                            ?trailing,
+                          ],
+                        )
+                      : Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            if (title != null)
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: titleInset),
+                                child: Center(child: title),
+                              ),
+                            Row(
+                              children: [
+                                ?leading,
+                                const Spacer(),
+                                ?trailing,
+                              ],
+                            ),
+                          ],
                         ),
-                      Row(
-                        children: [
-                          ?leading,
-                          const Spacer(),
-                          ?trailing,
-                        ],
-                      ),
-                    ],
-                  ),
                 ),
               ),
               ?bottom,

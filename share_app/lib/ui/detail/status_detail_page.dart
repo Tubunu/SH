@@ -57,6 +57,8 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   PageController? _pageController;
   final FocusNode _inputFocus = FocusNode();
   Future<void>? _pushTransitionFuture;
+  final ValueNotifier<bool> _showTopTabs = ValueNotifier<bool>(false);
+  final List<GlobalKey> _inlineTabKeys = List.generate(3, (_) => GlobalKey());
 
   @override
   void initState() {
@@ -86,6 +88,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     _pageController?.dispose();
     _inputFocus.dispose();
     _input.dispose();
+    _showTopTabs.dispose();
     super.dispose();
   }
 
@@ -107,6 +110,28 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncTopTabsFromInlineAnchor();
+    });
+  }
+
+  void _syncTopTabsFromInlineAnchor({double? fallbackScrollPixels}) {
+    final topPad = MediaQuery.paddingOf(context).top;
+    final ro = _inlineTabKeys[_tab].currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.attached && ro.hasSize) {
+      final dy = ro.localToGlobal(Offset.zero).dy;
+      final threshold = topPad + 50.0;
+      if (!_showTopTabs.value && dy <= threshold) {
+        _showTopTabs.value = true;
+      } else if (_showTopTabs.value && dy > threshold + 10.0) {
+        _showTopTabs.value = false;
+      }
+      return;
+    }
+    if (fallbackScrollPixels != null) {
+      final next = fallbackScrollPixels > 160.0;
+      if (_showTopTabs.value != next) _showTopTabs.value = next;
     }
   }
 
@@ -352,11 +377,12 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     final useGlass = detailSlice.useLiquidGlass;
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final headSlivers = (_visited.contains(0) || _visited.contains(2))
-        ? _headSlivers(useGlass: useGlass, topPad: topPad)
+    final repostSlivers = _visited.contains(0)
+        ? _headSlivers(useGlass: useGlass, topPad: topPad, tabIndex: 0)
         : const <Widget>[];
-    final repostSlivers = _visited.contains(0) ? headSlivers : const <Widget>[];
-    final likersSlivers = _visited.contains(2) ? headSlivers : const <Widget>[];
+    final likersSlivers = _visited.contains(2)
+        ? _headSlivers(useGlass: useGlass, topPad: topPad, tabIndex: 2)
+        : const <Widget>[];
     void onMoreAction(String action) {
       switch (action) {
         case 'edit_history':
@@ -451,20 +477,64 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       return Scaffold(
         body: Stack(
           children: [
-            Positioned.fill(child: tabsBody),
+            Positioned.fill(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.axis == Axis.vertical &&
+                      notification is ScrollUpdateNotification) {
+                    _syncTopTabsFromInlineAnchor(
+                      fallbackScrollPixels: notification.metrics.pixels,
+                    );
+                  }
+                  return false;
+                },
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: tabsBody,
+                ),
+              ),
+            ),
             Positioned(
               top: 0,
               left: 0,
               right: 0,
               child: ShareGlassTopBar(
+                expandTitle: true,
                 leading: const ShareGlassBackButton(),
-                title: Text(
-                  '微博正文',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: ShareColors.textPrimary,
-                  ),
+                title: ValueListenableBuilder<bool>(
+                  valueListenable: _showTopTabs,
+                  builder: (context, showTabs, _) {
+                    return AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 200),
+                      switchInCurve: Curves.easeOutQuart,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.94, end: 1.0)
+                              .animate(anim),
+                          child: child,
+                        ),
+                      ),
+                      child: showTabs
+                          ? _buildTopGlassSegmentedTabs()
+                          : Padding(
+                              key: const ValueKey('detail_title_text'),
+                              padding: const EdgeInsets.only(left: 60),
+                              child: Text(
+                                '微博正文',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                  color: ShareColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                    );
+                  },
                 ),
                 trailing: ShareGlassActionPill(
                   children: [
@@ -534,15 +604,67 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     return child;
   }
 
-  /// 三个 Tab 共用的头部：正文卡片 + 互动条，然后才是吸顶的 Tab 栏。
-  /// 每个 Tab 各持一份（各自滚动），滚动时卡片跟着走，Tab 栏钉在顶栏下沿。
-  List<Widget> _headSlivers({bool useGlass = false, double topPad = 0}) {
-    return [
-      if (useGlass)
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: _PinnedTransparentHeaderDelegate(topPad + 54.0),
+  Widget _buildTopGlassSegmentedTabs() {
+    const labels = ['转发', '评论', '赞'];
+    final isDark = ShareColors.isDark;
+    return ConstrainedBox(
+      key: const ValueKey('liquid_glass_detail_top_tabs'),
+      constraints: const BoxConstraints(maxWidth: 196),
+      child: ShareLiquidGlass(
+        capsule: true,
+        height: 42,
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          children: [
+            for (var i = 0; i < labels.length; i++)
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => _selectTab(i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutQuart,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: _tab == i
+                          ? (isDark
+                              ? Colors.white.withValues(alpha: 0.18)
+                              : Colors.black.withValues(alpha: 0.085))
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      labels[i],
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight:
+                            _tab == i ? FontWeight.w600 : FontWeight.w500,
+                        color: _tab == i
+                            ? ShareColors.accent
+                            : ShareColors.textPrimary.withValues(alpha: 0.78),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
+      ),
+    );
+  }
+
+  /// 三个 Tab 共用的头部：正文卡片 + 互动条，然后是 Tab 栏。
+  /// 经典模式吸顶钉在 AppBar 下沿；液态玻璃模式不悬空白条，而是随列表顺滑
+  /// 滚入顶部渐进模糊，同时顶栏中央平滑切换为紧凑液态玻璃分段胶囊 `[转发|评论|赞]`。
+  List<Widget> _headSlivers({
+    bool useGlass = false,
+    double topPad = 0,
+    int tabIndex = 1,
+  }) {
+    final counts = [_status.reposts, _status.comments, _status.attitudes];
+    return [
+      if (useGlass) SliverToBoxAdapter(child: SizedBox(height: topPad + 54.0)),
       SliverToBoxAdapter(
         child: Column(
           children: [
@@ -565,7 +687,19 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       SliverToBoxAdapter(
         child: SizedBox(height: 8, child: ColoredBox(color: ShareColors.pageBg)),
       ),
-      _stickyTabBar(),
+      if (useGlass)
+        SliverToBoxAdapter(
+          child: KeyedSubtree(
+            key: _inlineTabKeys[tabIndex],
+            child: _DetailTabBarRow(
+              index: _tab,
+              counts: counts,
+              onTap: _selectTab,
+            ),
+          ),
+        )
+      else
+        _stickyTabBar(),
     ];
   }
 
@@ -588,7 +722,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     return CustomScrollView(
       controller: _commentScroll,
       slivers: [
-        ..._headSlivers(useGlass: useGlass, topPad: topPad),
+        ..._headSlivers(useGlass: useGlass, topPad: topPad, tabIndex: 1),
         SliverToBoxAdapter(child: _commentsHeader()),
         ..._commentSlivers(),
         if (useGlass)
@@ -1399,29 +1533,6 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   }
 }
 
-/// Transparent pinned spacer at the top of `CustomScrollView` in Liquid Glass mode
-/// so scrolling content melts behind `ShareGlassProgressiveTopEdge` while `_DetailTabBarDelegate`
-/// pins cleanly right underneath the floating top header instead of colliding with the status bar.
-class _PinnedTransparentHeaderDelegate extends SliverPersistentHeaderDelegate {
-  final double height;
-
-  const _PinnedTransparentHeaderDelegate(this.height);
-
-  @override
-  double get minExtent => height;
-
-  @override
-  double get maxExtent => height;
-
-  @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) =>
-      const SizedBox.expand();
-
-  @override
-  bool shouldRebuild(covariant _PinnedTransparentHeaderDelegate oldDelegate) =>
-      oldDelegate.height != height;
-}
-
 /// 详情页吸顶 Tab 栏：三等分，选中项 accent 文字 + 2dp 短下划线（原版
 /// `StatusDetailActivity` 的 `tab_detail` 就是这个规格）。
 class _DetailTabBarDelegate extends SliverPersistentHeaderDelegate {
@@ -1436,7 +1547,6 @@ class _DetailTabBarDelegate extends SliverPersistentHeaderDelegate {
   });
 
   static const double _height = 44;
-  static const List<String> _labels = ['转发', '评论', '赞'];
 
   @override
   double get minExtent => _height;
@@ -1446,6 +1556,35 @@ class _DetailTabBarDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return _DetailTabBarRow(index: index, counts: counts, onTap: onTap);
+  }
+
+  @override
+  bool shouldRebuild(covariant _DetailTabBarDelegate old) {
+    if (old.index != index) return true;
+    for (var i = 0; i < counts.length; i++) {
+      if (old.counts[i] != counts[i]) return true;
+    }
+    return false;
+  }
+}
+
+class _DetailTabBarRow extends StatelessWidget {
+  final int index;
+  final List<int> counts;
+  final ValueChanged<int> onTap;
+
+  const _DetailTabBarRow({
+    required this.index,
+    required this.counts,
+    required this.onTap,
+  });
+
+  static const double _height = 44;
+  static const List<String> _labels = ['转发', '评论', '赞'];
+
+  @override
+  Widget build(BuildContext context) {
     return Material(
       color: ShareColors.cardBg,
       child: Container(
@@ -1485,14 +1624,5 @@ class _DetailTabBarDelegate extends SliverPersistentHeaderDelegate {
         ),
       ),
     );
-  }
-
-  @override
-  bool shouldRebuild(covariant _DetailTabBarDelegate old) {
-    if (old.index != index) return true;
-    for (var i = 0; i < counts.length; i++) {
-      if (old.counts[i] != counts[i]) return true;
-    }
-    return false;
   }
 }
