@@ -13,6 +13,7 @@ import '../detail/status_detail_page.dart';
 import '../dm/dm_chat_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'profile_search_page.dart';
 import 'social_manage_page.dart';
 
@@ -208,6 +209,115 @@ class _UserPageState extends ConsumerState<UserPage> {
   @override
   Widget build(BuildContext context) {
     final name = _user?.name ?? widget.initialName ?? '主页';
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final topPad = MediaQuery.paddingOf(context).top;
+    final moreMenu = PopupMenuButton<String>(
+      icon: useGlass ? Icon(Icons.more_vert, size: 20, color: ShareColors.textPrimary) : null,
+      onSelected: (v) async {
+        if (v == 'friends') {
+          Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => MyFriendPage(uid: widget.uid)),
+          );
+        } else if (v == 'followers') {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => MyFriendPage(uid: widget.uid, showFollowers: true),
+            ),
+          );
+        } else if (v == 'block' || v == 'unblock') {
+          try {
+            await ShareCore.instance.blockUser(
+              widget.uid,
+              block: v == 'block',
+            );
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(v == 'block' ? '已拉黑该用户' : '已取消拉黑')),
+              );
+            }
+          } catch (e) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('操作失败：$e')),
+              );
+            }
+          }
+        }
+      },
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 'friends', child: Text('查看 TA 的关注')),
+        PopupMenuItem(value: 'followers', child: Text('查看 TA 的粉丝')),
+        PopupMenuItem(value: 'block', child: Text('加入黑名单')),
+        PopupMenuItem(value: 'unblock', child: Text('移出黑名单')),
+      ],
+    );
+
+    final bodyContent = RefreshIndicator(
+      edgeOffset: useGlass ? topPad + 52 : 0,
+      color: ShareColors.accent,
+      onRefresh: () async {
+        await Future.wait([_loadProfile(), _loadStatuses()]);
+      },
+      child: ListView.builder(
+        controller: _scroll,
+        padding: useGlass ? EdgeInsets.only(top: topPad + 50, bottom: 24) : null,
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: _listItemCount,
+        itemBuilder: _buildListItem,
+      ),
+    );
+
+    if (useGlass) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(child: bodyContent),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
+                  ),
+                ),
+                trailing: ShareLiquidGlass(
+                  capsule: true,
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                        tooltip: '搜索 TA 的微博',
+                        icon: Icon(Icons.search, size: 20, color: ShareColors.textPrimary),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                ProfileSearchPage(uid: widget.uid, ownerName: name),
+                          ),
+                        ),
+                      ),
+                      moreMenu,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(name),
@@ -224,59 +334,10 @@ class _UserPageState extends ConsumerState<UserPage> {
               ),
             ),
           ),
-          PopupMenuButton<String>(
-            onSelected: (v) async {
-              if (v == 'friends') {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => MyFriendPage(uid: widget.uid)),
-                );
-              } else if (v == 'followers') {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => MyFriendPage(uid: widget.uid, showFollowers: true),
-                  ),
-                );
-              } else if (v == 'block' || v == 'unblock') {
-                try {
-                  await ShareCore.instance.blockUser(
-                    widget.uid,
-                    block: v == 'block',
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(v == 'block' ? '已拉黑该用户' : '已取消拉黑')),
-                    );
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('操作失败：$e')),
-                    );
-                  }
-                }
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'friends', child: Text('查看 TA 的关注')),
-              PopupMenuItem(value: 'followers', child: Text('查看 TA 的粉丝')),
-              PopupMenuItem(value: 'block', child: Text('加入黑名单')),
-              PopupMenuItem(value: 'unblock', child: Text('移出黑名单')),
-            ],
-          ),
+          moreMenu,
         ],
       ),
-      body: RefreshIndicator(
-        color: ShareColors.accent,
-        onRefresh: () async {
-          await Future.wait([_loadProfile(), _loadStatuses()]);
-        },
-        child: ListView.builder(
-          controller: _scroll,
-          physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: _listItemCount,
-          itemBuilder: _buildListItem,
-        ),
-      ),
+      body: bodyContent,
     );
   }
 

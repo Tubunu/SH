@@ -4,8 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:share_app/core/liquid_glass.dart';
+import 'package:share_app/core/models.dart';
 import 'package:share_app/core/session.dart';
 import 'package:share_app/core/settings.dart';
+import 'package:share_app/ui/detail/status_detail_page.dart';
 import 'package:share_app/ui/settings/settings_page.dart';
 import 'package:share_app/ui/shell/main_shell.dart';
 
@@ -79,10 +81,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('settings_ios_liquid_glass_switch')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsNothing);
     expect(find.text('液态玻璃 UI'), findsNothing);
   });
 
-  testWidgets('SettingsPage shows Liquid Glass toggle on iOS 26/27 and toggles live',
+  testWidgets('SettingsPage shows Liquid Glass toggle & progressive top blur on iOS 26/27',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     final container = ProviderContainer();
@@ -96,6 +99,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
+
     final toggleFinder = find.byKey(const ValueKey('settings_ios_liquid_glass_switch'));
     await tester.scrollUntilVisible(toggleFinder, 200);
     await tester.pumpAndSettle();
@@ -106,14 +111,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).iosLiquidGlassEnabled, isFalse);
     expect(container.read(settingsProvider).useLiquidGlass, isFalse);
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsNothing);
 
+    await tester.scrollUntilVisible(toggleFinder, 200);
+    await tester.pumpAndSettle();
     await tester.tap(toggleFinder);
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).iosLiquidGlassEnabled, isTrue);
     expect(container.read(settingsProvider).useLiquidGlass, isTrue);
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
   });
 
-  testWidgets('MainShell and FeedPage switch live between Liquid Glass UI and Classic UI',
+  testWidgets('MainShell centers compact 50px bottom bar without FAB and FeedPage opens Liquid Glass group dropdown',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     final container = ProviderContainer();
@@ -127,19 +136,62 @@ void main() {
     );
     await tester.pump();
 
-    // Default ON on iOS 26/27 -> Liquid Glass bottom dock & top capsules mounted.
-    expect(find.byKey(const ValueKey('liquid_glass_bottom_bar')), findsOneWidget);
-    expect(find.byKey(const ValueKey('liquid_glass_fab')), findsOneWidget);
+    // Default ON on iOS 26/27: centered compact bottom bar, NO bottom FAB, progressive top blur.
+    final bottomBarFinder = find.byKey(const ValueKey('liquid_glass_bottom_bar'));
+    expect(bottomBarFinder, findsOneWidget);
+    expect(tester.getSize(bottomBarFinder).height, 50.0);
+    expect(find.byKey(const ValueKey('liquid_glass_fab')), findsNothing);
+    expect(find.byType(FloatingActionButton), findsNothing);
     expect(find.byKey(const ValueKey('liquid_glass_feed_toolbar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsWidgets);
     expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
 
-    // Toggle OFF -> switches live to Classic UI with zero Liquid Glass chrome.
+    // Tapping 全部关注 in Liquid Glass mode opens Liquid Glass top dropdown popover
+    // (wait past kDoubleTapTimeout=300ms since _groupSelector supports double-tap refresh).
+    await tester.tap(find.text('全部关注'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_group_dropdown')), findsOneWidget);
+    await tester.tapAt(const Offset(10, 560));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_group_dropdown')), findsNothing);
+
+    // Toggle OFF -> switches live to Classic UI (classic bottom sheet on group tap, classic FAB restored).
     container.read(settingsProvider.notifier).setIosLiquidGlass(false);
     await tester.pump();
 
     expect(find.byKey(const ValueKey('liquid_glass_bottom_bar')), findsNothing);
-    expect(find.byKey(const ValueKey('liquid_glass_fab')), findsNothing);
     expect(find.byKey(const ValueKey('liquid_glass_feed_toolbar')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsNothing);
     expect(find.byKey(const ValueKey('main_bottom_bar')), findsOneWidget);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
+
+    await tester.tap(find.text('全部关注'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_group_dropdown')), findsNothing);
+    expect(find.text('切换分组'), findsOneWidget);
+  });
+
+  testWidgets('StatusDetailPage renders WeChat-style progressive top blur in Liquid Glass mode',
+      (tester) async {
+    LiquidGlassCapability.instance.debugSupportedOverride = true;
+    const status = Status(
+      id: '5001234567890123',
+      mblogid: 'AbCdEfG',
+      createdAt: 'Sun Nov 01 00:17:50 +0800 2026',
+      textHtml: '测试液态玻璃微博正文页',
+      textRaw: '测试液态玻璃微博正文页',
+      source: 'iPhone 17 Pro',
+    );
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: StatusDetailPage(status: status)),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_detail_input')), findsOneWidget);
   });
 }

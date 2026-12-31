@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
+import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../../core/stopic.dart';
 import '../app_theme.dart';
@@ -11,6 +12,7 @@ import '../common/share_actions.dart';
 import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 超话详情.
 ///
@@ -148,6 +150,78 @@ class _StopicDetailPageState extends ConsumerState<StopicDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final topPad = MediaQuery.paddingOf(context).top;
+    final bodyContent = RefreshIndicator(
+      edgeOffset: useGlass ? topPad + 52 : 0,
+      color: ShareColors.accent,
+      onRefresh: _load,
+      child: ListView.builder(
+        controller: _scroll,
+        padding: useGlass ? EdgeInsets.only(top: topPad + 50, bottom: 24) : null,
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: 1 + _rows.length,
+        itemBuilder: (context, index) {
+          if (index == 0) return _header();
+          return _rows[index - 1];
+        },
+      ),
+    );
+
+    if (useGlass) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(child: bodyContent),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  widget.stopic.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
+                  ),
+                ),
+                trailing: ShareLiquidGlassButton(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  onTap: _checkingIn ? null : _doCheckin,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _checkedIn
+                            ? Icons.check_circle
+                            : Icons.event_available_outlined,
+                        size: 16,
+                        color: _checkedIn ? ShareColors.accent : ShareColors.textPrimary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _checkedIn ? '已签到' : (_checkingIn ? '签到中' : '签到'),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: _checkedIn ? ShareColors.accent : ShareColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.stopic.title),
@@ -166,19 +240,7 @@ class _StopicDetailPageState extends ConsumerState<StopicDetailPage> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        color: ShareColors.accent,
-        onRefresh: _load,
-        child: ListView.builder(
-          controller: _scroll,
-          physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: 1 + _rows.length,
-          itemBuilder: (context, index) {
-            if (index == 0) return _header();
-            return _rows[index - 1];
-          },
-        ),
-      ),
+      body: bodyContent,
     );
   }
 

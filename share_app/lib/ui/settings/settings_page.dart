@@ -13,6 +13,7 @@ import '../../core/settings.dart';
 import '../../core/settings_spec.dart';
 import '../app_theme.dart';
 import '../theme/theme_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'about_page.dart';
 import 'accounts_page.dart';
 import '../compose/drafts_page.dart';
@@ -91,22 +92,56 @@ class SettingsPage extends ConsumerWidget {
       }
     }
 
+    final useGlass = settings.useLiquidGlass;
+    final topPad = MediaQuery.paddingOf(context).top;
+    final list = ListView(
+      key: const PageStorageKey<String>('settings_page_list'),
+      padding: EdgeInsets.only(
+        top: useGlass ? topPad + 52 : 0,
+        bottom: 28,
+      ),
+      children: [
+        _accountStrip(context, ref, session),
+        ...rows,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
+          child: Text(
+            'Share 4.0',
+            style: TextStyle(fontSize: 11.5, color: ShareColors.textHint),
+          ),
+        ),
+      ],
+    );
+
+    if (useGlass) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(child: list),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  '设置',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 28),
-        children: [
-          _accountStrip(context, ref, session),
-          ...rows,
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
-            child: Text(
-              'Share 4.0',
-              style: TextStyle(fontSize: 11.5, color: ShareColors.textHint),
-            ),
-          ),
-        ],
-      ),
+      body: list,
     );
   }
 

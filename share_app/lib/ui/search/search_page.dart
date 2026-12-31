@@ -49,6 +49,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   ];
 
   final TextEditingController _input = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  bool _didScheduleFocus = false;
   final ScrollController _scroll = ScrollController();
 
   List<Status> _results = [];
@@ -97,12 +99,29 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didScheduleFocus) {
+      _didScheduleFocus = true;
+      final useGlass = ref.read(settingsProvider).useLiquidGlass;
+      if (useGlass && (widget.initialKeyword?.trim() ?? '').isEmpty) {
+        requestFocusAfterRouteTransition(
+          context,
+          _searchFocus,
+          mountedCheck: () => mounted,
+        );
+      }
+    }
+  }
+
+  @override
   void dispose() {
     FollowingDirectory.instance.version.removeListener(_onFollowingDirectoryChanged);
     _suggestDebounce?.cancel();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _input.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -403,7 +422,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final searchField = TextField(
       controller: _input,
-      autofocus: !hasInitialKeyword,
+      focusNode: _searchFocus,
+      autofocus: !useGlass && !hasInitialKeyword,
       textInputAction: TextInputAction.search,
       onChanged: _onInputChanged,
       onSubmitted: _submit,
@@ -428,45 +448,86 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         contentPadding: const EdgeInsets.symmetric(vertical: 8),
       ),
     );
+    final body = _showSuggestions
+        ? _suggestBody()
+        : (_query.isEmpty ? _hotBody() : _resultBody());
+    final cancelBtn = TextButton(
+      onPressed: () {
+        if (_query.isNotEmpty || _showSuggestions) {
+          _input.clear();
+          _onInputChanged('');
+        } else {
+          Navigator.of(context).maybePop();
+        }
+      },
+      child: Text(
+        (_query.isEmpty && !_showSuggestions) ? '取消' : '清除',
+        style: TextStyle(color: ShareColors.textSecondary, fontSize: 14),
+      ),
+    );
+
+    if (useGlass) {
+      final topPad = MediaQuery.paddingOf(context).top;
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.only(top: topPad + 50),
+                child: body,
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Stack(
+                children: [
+                  ShareGlassProgressiveTopEdge(height: topPad + 60),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(12, topPad + 4, 6, 4),
+                    child: SizedBox(
+                      height: 42,
+                      child: Row(
+                        children: [
+                          const ShareGlassBackButton(),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ShareLiquidGlass(
+                              key: const ValueKey('liquid_glass_search_field'),
+                              capsule: true,
+                              height: 38,
+                              padding: const EdgeInsets.symmetric(horizontal: 2),
+                              child: Center(child: searchField),
+                            ),
+                          ),
+                          cancelBtn,
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
-        title: useGlass
-            ? ShareLiquidGlass(
-                key: const ValueKey('liquid_glass_search_field'),
-                capsule: true,
-                height: 38,
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Center(child: searchField),
-              )
-            : Container(
-                height: 34,
-                decoration: BoxDecoration(
-                  color: ShareColors.inputBg,
-                  borderRadius: BorderRadius.circular(17),
-                ),
-                child: searchField,
-              ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              if (_query.isNotEmpty || _showSuggestions) {
-                _input.clear();
-                _onInputChanged('');
-              } else {
-                Navigator.of(context).maybePop();
-              }
-            },
-            child: Text(
-              (_query.isEmpty && !_showSuggestions) ? '取消' : '清除',
-              style: TextStyle(color: ShareColors.textSecondary, fontSize: 14),
-            ),
+        title: Container(
+          height: 34,
+          decoration: BoxDecoration(
+            color: ShareColors.inputBg,
+            borderRadius: BorderRadius.circular(17),
           ),
-        ],
+          child: searchField,
+        ),
+        actions: [cancelBtn],
       ),
-      body: _showSuggestions
-          ? _suggestBody()
-          : (_query.isEmpty ? _hotBody() : _resultBody()),
+      body: body,
     );
   }
 

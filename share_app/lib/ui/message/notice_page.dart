@@ -15,6 +15,7 @@ import '../media/gallery_page.dart';
 import '../common/segment_actions.dart';
 import '../common/share_actions.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/weibo_rich_text.dart';
 
 /// Tab 顺序即原版 `StatusNotifyActivity` 的顺序：@我微博 / @我评论 / 收到的评论 / 收到的赞。
@@ -96,26 +97,64 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
       if (route != null && !route.isCurrent) Navigator.of(context).pop();
     });
 
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final content = loggedIn
+        // IndexedStack 让四个列表常驻：切 Tab 保留各自的列表、滚动位置与分页游标。
+        ? IndexedStack(
+            index: _index,
+            children: [
+              for (var i = 0; i < _tabKinds.length; i++)
+                _NoticeFeedView(
+                  key: ValueKey(_tabKinds[i]),
+                  kind: _tabKinds[i],
+                  active: _index == i,
+                ),
+            ],
+          )
+        : _guestView();
+
+    if (useGlass) {
+      final topPad = MediaQuery.paddingOf(context).top;
+      final headerH = topPad + 46.0 + (loggedIn ? 40.0 : 0.0);
+      return Scaffold(
+        backgroundColor: ShareColors.pageBg,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.only(top: headerH),
+                child: content,
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  '通知',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
+                  ),
+                ),
+                bottom: loggedIn ? _tabBar() : null,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       backgroundColor: ShareColors.pageBg,
       appBar: AppBar(
         title: const Text('通知'),
         bottom: loggedIn ? _tabBar() : null,
       ),
-      body: loggedIn
-          // IndexedStack 让四个列表常驻：切 Tab 保留各自的列表、滚动位置与分页游标。
-          ? IndexedStack(
-              index: _index,
-              children: [
-                for (var i = 0; i < _tabKinds.length; i++)
-                  _NoticeFeedView(
-                    key: ValueKey(_tabKinds[i]),
-                    kind: _tabKinds[i],
-                    active: _index == i,
-                  ),
-              ],
-            )
-          : _guestView(),
+      body: content,
     );
   }
 

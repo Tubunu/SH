@@ -335,8 +335,10 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     );
     final swipeTabs = detailSlice.statusDetailTabScroll;
     final useGlass = detailSlice.useLiquidGlass;
+    final topPad = MediaQuery.paddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
     final headSlivers = (_visited.contains(0) || _visited.contains(2))
-        ? _headSlivers()
+        ? _headSlivers(useGlass: useGlass, topPad: topPad)
         : const <Widget>[];
     final repostSlivers = _visited.contains(0) ? headSlivers : const <Widget>[];
     final likersSlivers = _visited.contains(2) ? headSlivers : const <Widget>[];
@@ -377,112 +379,105 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         const PopupMenuItem(value: 'share', child: Text('分享微博')),
       ],
     );
-    return Scaffold(
-      appBar: useGlass
-          ? AppBar(
-              backgroundColor: ShareColors.pageBg,
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-              scrolledUnderElevation: 0,
-              automaticallyImplyLeading: false,
-              leadingWidth: 58,
-              leading: Padding(
-                padding: const EdgeInsets.only(left: 12),
-                child: Center(
-                  child: ShareLiquidGlassButton(
-                    width: 40,
-                    height: 40,
-                    tooltip: '返回',
-                    onTap: () => Navigator.of(context).maybePop(),
-                    child: Icon(
-                      Icons.arrow_back_ios_new_rounded,
-                      size: 18,
-                      color: ShareColors.textPrimary,
-                    ),
+
+    final tabsBody = swipeTabs
+        ? PageView(
+            controller: _pageController,
+            onPageChanged: (i) => _selectTab(i, animatePage: false),
+            children: [
+              _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: repostSlivers)),
+              _tabSlot(1, _commentView(useGlass: useGlass, topPad: topPad, bottomPad: bottomPad)),
+              _tabSlot(2, LikersList(statusId: _status.id, headSlivers: likersSlivers)),
+            ],
+          )
+        : IndexedStack(
+            index: _tab,
+            children: [
+              _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: repostSlivers)),
+              _tabSlot(1, _commentView(useGlass: useGlass, topPad: topPad, bottomPad: bottomPad)),
+              _tabSlot(2, LikersList(statusId: _status.id, headSlivers: likersSlivers)),
+            ],
+          );
+
+    if (useGlass) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(child: tabsBody),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  '微博正文',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
                   ),
                 ),
-              ),
-              title: ShareLiquidGlass(
-                capsule: true,
-                height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Center(
-                  widthFactor: 1,
-                  child: Text(
-                    '微博正文',
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w600,
-                      color: ShareColors.textPrimary,
-                    ),
-                  ),
-                ),
-              ),
-              actions: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: Center(
-                    child: ShareLiquidGlass(
-                      capsule: true,
-                      height: 40,
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                            tooltip: '生成长图',
-                            icon: Icon(
-                              Icons.image_outlined,
-                              size: 20,
-                              color: ShareColors.textPrimary,
-                            ),
-                            onPressed: _openLongImage,
-                          ),
-                          moreMenu,
-                        ],
+                trailing: ShareLiquidGlass(
+                  capsule: true,
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                        tooltip: '生成长图',
+                        icon: Icon(
+                          Icons.image_outlined,
+                          size: 19,
+                          color: ShareColors.textPrimary,
+                        ),
+                        onPressed: _openLongImage,
                       ),
-                    ),
+                      moreMenu,
+                    ],
                   ),
                 ),
-              ],
-            )
-          : AppBar(
-              title: const Text('微博正文'),
-              actions: [
-                IconButton(
-                  tooltip: '生成长图',
-                  icon: const Icon(Icons.image_outlined, size: 21),
-                  onPressed: _openLongImage,
-                ),
-                moreMenu,
-              ],
+              ),
             ),
+            if (_tab == 1) ...[
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: ShareGlassBottomFade(height: bottomPad + 64),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _inputBar(useGlass: true),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('微博正文'),
+        actions: [
+          IconButton(
+            tooltip: '生成长图',
+            icon: const Icon(Icons.image_outlined, size: 21),
+            onPressed: _openLongImage,
+          ),
+          moreMenu,
+        ],
+      ),
       body: Column(
         children: [
-          Expanded(
-            child: swipeTabs
-                ? PageView(
-                    controller: _pageController,
-                    onPageChanged: (i) => _selectTab(i, animatePage: false),
-                    children: [
-                      _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: repostSlivers)),
-                      _tabSlot(1, _commentView()),
-                      _tabSlot(2, LikersList(statusId: _status.id, headSlivers: likersSlivers)),
-                    ],
-                  )
-                : IndexedStack(
-                    index: _tab,
-                    children: [
-                      _tabSlot(0, RepostTabList(statusId: _status.id, headSlivers: repostSlivers)),
-                      _tabSlot(1, _commentView()),
-                      _tabSlot(2, LikersList(statusId: _status.id, headSlivers: likersSlivers)),
-                    ],
-                  ),
-          ),
+          Expanded(child: tabsBody),
           // 输入框只属于「评论」，转发 / 赞 两个 Tab 底部没有东西。
-          if (_tab == 1) _inputBar(useGlass: useGlass),
+          if (_tab == 1) _inputBar(useGlass: false),
         ],
       ),
     );
@@ -503,9 +498,14 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   }
 
   /// 三个 Tab 共用的头部：正文卡片 + 互动条，然后才是吸顶的 Tab 栏。
-  /// 每个 Tab 各持一份（各自滚动），滚动时卡片跟着走，Tab 栏钉在 AppBar 下沿。
-  List<Widget> _headSlivers() {
+  /// 每个 Tab 各持一份（各自滚动），滚动时卡片跟着走，Tab 栏钉在顶栏下沿。
+  List<Widget> _headSlivers({bool useGlass = false, double topPad = 0}) {
     return [
+      if (useGlass)
+        SliverPersistentHeader(
+          pinned: true,
+          delegate: _PinnedTransparentHeaderDelegate(topPad + 50.0),
+        ),
       SliverToBoxAdapter(
         child: Column(
           children: [
@@ -543,13 +543,19 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
     );
   }
 
-  Widget _commentView() {
+  Widget _commentView({
+    bool useGlass = false,
+    double topPad = 0,
+    double bottomPad = 0,
+  }) {
     return CustomScrollView(
       controller: _commentScroll,
       slivers: [
-        ..._headSlivers(),
+        ..._headSlivers(useGlass: useGlass, topPad: topPad),
         SliverToBoxAdapter(child: _commentsHeader()),
         ..._commentSlivers(),
+        if (useGlass)
+          SliverToBoxAdapter(child: SizedBox(height: bottomPad + 68)),
       ],
     );
   }
@@ -1328,12 +1334,12 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       return SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
           child: ShareLiquidGlass(
             key: const ValueKey('liquid_glass_detail_input'),
             capsule: reply == null,
             borderRadius: 22,
-            padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+            padding: const EdgeInsets.fromLTRB(10, 3, 6, 3),
             child: content,
           ),
         ),
@@ -1352,6 +1358,29 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
       ),
     );
   }
+}
+
+/// Transparent pinned spacer at the top of `CustomScrollView` in Liquid Glass mode
+/// so scrolling content melts behind `ShareGlassProgressiveTopEdge` while `_DetailTabBarDelegate`
+/// pins cleanly right underneath the floating top header instead of colliding with the status bar.
+class _PinnedTransparentHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final double height;
+
+  const _PinnedTransparentHeaderDelegate(this.height);
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) =>
+      const SizedBox.expand();
+
+  @override
+  bool shouldRebuild(covariant _PinnedTransparentHeaderDelegate oldDelegate) =>
+      oldDelegate.height != height;
 }
 
 /// 详情页吸顶 Tab 栏：三等分，选中项 accent 文字 + 2dp 短下划线（原版

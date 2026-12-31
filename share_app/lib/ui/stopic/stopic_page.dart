@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
 import '../../core/image_disk_cache.dart';
+import '../../core/settings.dart';
 import '../../core/stopic.dart';
 import '../app_theme.dart';
+import '../widgets/liquid_glass.dart';
 import 'stopic_detail_page.dart';
 
 /// 超话广场 — categories from `/ajax/stopic/cates`, topics from
@@ -73,23 +75,60 @@ class _StopicPageState extends ConsumerState<StopicPage>
   @override
   Widget build(BuildContext context) {
     final tabs = _tabs;
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final tabBar = (_loading || tabs == null)
+        ? null
+        : TabBar(
+            controller: tabs,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            labelColor: ShareColors.accent,
+            unselectedLabelColor: ShareColors.textSecondary,
+            indicatorColor: ShareColors.accent,
+            indicatorSize: TabBarIndicatorSize.label,
+            labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+            unselectedLabelStyle: const TextStyle(fontSize: 14),
+            tabs: [for (final cate in _cates) Tab(text: cate.name)],
+          );
+
+    if (useGlass) {
+      final topPad = MediaQuery.paddingOf(context).top;
+      final headerH = topPad + 46.0 + (tabBar != null ? 40.0 : 0.0);
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.only(top: headerH),
+                child: _body(),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  '超话',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
+                  ),
+                ),
+                bottom: tabBar,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('超话'),
-        bottom: (_loading || tabs == null)
-            ? null
-            : TabBar(
-                controller: tabs,
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                labelColor: ShareColors.accent,
-                unselectedLabelColor: ShareColors.textSecondary,
-                indicatorColor: ShareColors.accent,
-                indicatorSize: TabBarIndicatorSize.label,
-                labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                unselectedLabelStyle: const TextStyle(fontSize: 14),
-                tabs: [for (final cate in _cates) Tab(text: cate.name)],
-              ),
+        bottom: tabBar,
       ),
       body: _body(),
     );

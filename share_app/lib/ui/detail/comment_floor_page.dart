@@ -16,6 +16,7 @@ import '../common/text_boom_dialog.dart';
 import '../compose/emoji_panel.dart';
 import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/weibo_rich_text.dart';
 
 /// 评论楼层页 / 跟评详情页（对应原版 Share `StatusCommentFloorActivity`）。
@@ -345,60 +346,25 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
+    final useGlass = settings.useLiquidGlass;
+    final topPad = MediaQuery.paddingOf(context).top;
     final total = math.max(_root.replyCount, _replies.length);
     final allowPics = _allowCommentPhotos(settings);
+    final titleText = total > 0 ? '${formatCount(total)} 条回复' : '评论详情';
 
-    return Scaffold(
-      backgroundColor: ShareColors.pageBg,
-      appBar: AppBar(
-        title: Text(total > 0 ? '${formatCount(total)} 条回复' : '评论详情'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: Center(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: _toggleSort,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: ShareColors.inputBg,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.sort_rounded, size: 14, color: ShareColors.textSecondary),
-                      const SizedBox(width: 4),
-                      Text(
-                        _flow == 0 ? '按热度' : '按时间',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: ShareColors.textSecondary,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+    final scrollBody = RefreshIndicator(
+      edgeOffset: useGlass ? topPad + 52 : 0,
+      color: ShareColors.accent,
+      onRefresh: _loadInitial,
+      child: CustomScrollView(
+        controller: _scroll,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          if (useGlass)
+            SliverToBoxAdapter(child: SizedBox(height: topPad + 50)),
+          SliverToBoxAdapter(
+            child: _buildRootCard(settings, allowPics: allowPics),
           ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: RefreshIndicator(
-              color: ShareColors.accent,
-              onRefresh: _loadInitial,
-              child: CustomScrollView(
-                controller: _scroll,
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: _buildRootCard(settings, allowPics: allowPics),
-                  ),
                   SliverToBoxAdapter(
                     child: Container(height: 8, color: ShareColors.pageBg),
                   ),
@@ -490,8 +456,105 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
                     ),
                 ],
               ),
+            );
+
+    if (useGlass) {
+      return Scaffold(
+        backgroundColor: ShareColors.pageBg,
+        body: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: scrollBody),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: ShareGlassTopBar(
+                      leading: const ShareGlassBackButton(),
+                      title: Text(
+                        titleText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: ShareColors.textPrimary,
+                        ),
+                      ),
+                      trailing: ShareLiquidGlassButton(
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        onTap: _toggleSort,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.sort_rounded, size: 15, color: ShareColors.textPrimary),
+                            const SizedBox(width: 4),
+                            Text(
+                              _flow == 0 ? '按热度' : '按时间',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: ShareColors.textPrimary,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            _buildReplyBar(),
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: ShareColors.pageBg,
+      appBar: AppBar(
+        title: Text(titleText),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: Center(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: _toggleSort,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: ShareColors.inputBg,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sort_rounded, size: 14, color: ShareColors.textSecondary),
+                      const SizedBox(width: 4),
+                      Text(
+                        _flow == 0 ? '按热度' : '按时间',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ShareColors.textSecondary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(child: scrollBody),
           _buildReplyBar(),
         ],
       ),

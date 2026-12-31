@@ -329,144 +329,17 @@ class _MessagePageState extends ConsumerState<MessagePage>
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
-    return Scaffold(
-      backgroundColor: ShareColors.cardBg,
-      extendBodyBehindAppBar: useGlass,
-      appBar: useGlass
-          ? AppBar(
-              backgroundColor: Colors.transparent,
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-              scrolledUnderElevation: 0,
-              automaticallyImplyLeading: false,
-              leadingWidth: widget.onOpenDrawer != null ? 58 : null,
-              leading: widget.onOpenDrawer != null
-                  ? Padding(
-                      padding: const EdgeInsets.only(left: 12),
-                      child: Center(
-                        child: ShareLiquidGlassButton(
-                          width: 40,
-                          height: 40,
-                          tooltip: '打开侧边栏',
-                          onTap: widget.onOpenDrawer,
-                          child: Icon(Icons.menu, size: 20, color: ShareColors.textPrimary),
-                        ),
-                      ),
-                    )
-                  : null,
-              titleSpacing: widget.onOpenDrawer != null ? 4 : 12,
-              title: ShareLiquidGlass(
-                capsule: true,
-                height: 40,
-                padding: const EdgeInsets.only(left: 14, right: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '消息',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: ShareColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    IconButton(
-                      icon: Icon(
-                        Icons.cleaning_services_outlined,
-                        size: 18,
-                        color: ShareColors.textPrimary,
-                      ),
-                      tooltip: '清除未读',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                      onPressed: _confirmClearUnread,
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                if (_loadingHint || _loadingDm)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 8),
-                    child: Center(
-                      child: SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 1.6),
-                      ),
-                    ),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: Center(
-                    child: ShareLiquidGlassButton(
-                      width: 40,
-                      height: 40,
-                      tooltip: '搜索',
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const SearchPage()),
-                      ),
-                      child: Icon(Icons.search, size: 20, color: ShareColors.textPrimary),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : AppBar(
-              leading: widget.onOpenDrawer != null
-                  ? IconButton(
-                      icon: const Icon(Icons.menu),
-                      tooltip: '打开侧边栏',
-                      onPressed: widget.onOpenDrawer,
-                    )
-                  : null,
-              titleSpacing: widget.onOpenDrawer != null ? 0 : null,
-              title: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text('消息'),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    icon: const Icon(Icons.cleaning_services_outlined, size: 19),
-                    tooltip: '清除未读',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: _confirmClearUnread,
-                  ),
-                ],
-              ),
-              actions: [
-                if (_loadingHint || _loadingDm)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 6),
-                    child: Center(
-                      child: SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 1.6),
-                      ),
-                    ),
-                  ),
-                IconButton(
-                  icon: const Icon(Icons.search),
-                  tooltip: '搜索',
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SearchPage()),
-                  ),
-                ),
-              ],
+    final bodyContent = RefreshIndicator(
+      edgeOffset: useGlass ? topPad + 52 : 0,
+      color: ShareColors.accent,
+      onRefresh: _refreshAll,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          if (useGlass)
+            SliverToBoxAdapter(
+              child: SizedBox(height: topPad + 50),
             ),
-      body: RefreshIndicator(
-        edgeOffset: useGlass ? topPad + kToolbarHeight : 0,
-        color: ShareColors.accent,
-        onRefresh: _refreshAll,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            if (useGlass)
-              SliverToBoxAdapter(
-                child: SizedBox(height: topPad + kToolbarHeight + 4),
-              ),
             SliverToBoxAdapter(
               child: Column(
                 children: [
@@ -553,13 +426,142 @@ class _MessagePageState extends ConsumerState<MessagePage>
                         ),
                       ),
                     ),
-                  SizedBox(height: useGlass ? 88 + bottomPad : 24),
+                  SizedBox(height: useGlass ? 76 + bottomPad : 24),
                 ],
               ),
             ),
           ],
         ),
+      );
+
+    if (useGlass) {
+      return Scaffold(
+        backgroundColor: ShareColors.cardBg,
+        body: Stack(
+          children: [
+            Positioned.fill(child: bodyContent),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                surfaceColor: ShareColors.cardBg,
+                leading: widget.onOpenDrawer != null
+                    ? IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.menu, size: 22, color: ShareColors.textPrimary),
+                        tooltip: '打开侧边栏',
+                        onPressed: widget.onOpenDrawer,
+                      )
+                    : null,
+                title: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '消息',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                        color: ShareColors.textPrimary,
+                      ),
+                    ),
+                    if (_loadingHint || _loadingDm) ...[
+                      const SizedBox(width: 6),
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 1.5),
+                      ),
+                    ],
+                  ],
+                ),
+                trailing: ShareLiquidGlass(
+                  capsule: true,
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                        icon: Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 18,
+                          color: ShareColors.textPrimary,
+                        ),
+                        tooltip: '清除未读',
+                        onPressed: _confirmClearUnread,
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                        icon: Icon(
+                          Icons.search,
+                          size: 20,
+                          color: ShareColors.textPrimary,
+                        ),
+                        tooltip: '搜索',
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const SearchPage()),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: ShareColors.cardBg,
+      appBar: AppBar(
+        leading: widget.onOpenDrawer != null
+            ? IconButton(
+                icon: const Icon(Icons.menu),
+                tooltip: '打开侧边栏',
+                onPressed: widget.onOpenDrawer,
+              )
+            : null,
+        titleSpacing: widget.onOpenDrawer != null ? 0 : null,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('消息'),
+            const SizedBox(width: 4),
+            IconButton(
+              icon: const Icon(Icons.cleaning_services_outlined, size: 19),
+              tooltip: '清除未读',
+              visualDensity: VisualDensity.compact,
+              onPressed: _confirmClearUnread,
+            ),
+          ],
+        ),
+        actions: [
+          if (_loadingHint || _loadingDm)
+            const Padding(
+              padding: EdgeInsets.only(right: 6),
+              child: Center(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 1.6),
+                ),
+              ),
+            ),
+          IconButton(
+            icon: const Icon(Icons.search),
+            tooltip: '搜索',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SearchPage()),
+            ),
+          ),
+        ],
       ),
+      body: bodyContent,
     );
   }
 

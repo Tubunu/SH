@@ -103,38 +103,50 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    return Scaffold(
-      extendBodyBehindAppBar: useGlass,
-      appBar: useGlass
-          ? AppBar(
-              backgroundColor: Colors.transparent,
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-              scrolledUnderElevation: 0,
-              title: ShareLiquidGlass(
-                capsule: true,
-                height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Center(
-                  widthFactor: 1,
-                  child: Text(
-                    '发现',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: ShareColors.textPrimary,
-                    ),
+    final bodyContent = RefreshIndicator(
+      edgeOffset: useGlass ? topPad + 52 : 0,
+      color: ShareColors.accent,
+      onRefresh: _load,
+      child: _buildBody(useGlass: useGlass, topPad: topPad, bottomPad: bottomPad),
+    );
+
+    if (useGlass) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(child: bodyContent),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                title: Text(
+                  '发现',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: ShareColors.textPrimary,
                   ),
                 ),
+                trailing: ShareLiquidGlassButton(
+                  width: 38,
+                  height: 38,
+                  tooltip: '搜索',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SearchPage()),
+                  ),
+                  child: Icon(Icons.search, size: 20, color: ShareColors.textPrimary),
+                ),
               ),
-            )
-          : AppBar(title: Text('发现')),
-      body: RefreshIndicator(
-        edgeOffset: useGlass ? topPad + kToolbarHeight : 0,
-        color: ShareColors.accent,
-        onRefresh: _load,
-        child: _buildBody(useGlass: useGlass, topPad: topPad, bottomPad: bottomPad),
-      ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: Text('发现')),
+      body: bodyContent,
     );
   }
 
@@ -148,7 +160,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     }
     if (_error != null) {
       return ListView(
-        padding: useGlass ? EdgeInsets.only(top: topPad + kToolbarHeight) : null,
+        padding: useGlass ? EdgeInsets.only(top: topPad + 52) : null,
         children: [
           SizedBox(height: 120),
           Center(
@@ -172,8 +184,8 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     return ListView.separated(
       padding: useGlass
           ? EdgeInsets.only(
-              top: topPad + kToolbarHeight + 4,
-              bottom: 88 + bottomPad,
+              top: topPad + 52,
+              bottom: 76 + bottomPad,
             )
           : null,
       itemCount: activeItems.isEmpty ? 3 : activeItems.length + 2,

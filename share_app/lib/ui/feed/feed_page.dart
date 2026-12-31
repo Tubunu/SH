@@ -80,17 +80,22 @@ class FeedPageState extends ConsumerState<FeedPage>
   double _toolbarScrollAccum = 0;
   late final AnimationController _toolbarController = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 200),
+    duration: const Duration(milliseconds: 300),
     value: 1.0,
+  );
+  late final Animation<double> _toolbarCurve = CurvedAnimation(
+    parent: _toolbarController,
+    curve: Curves.easeOutQuart,
+    reverseCurve: Curves.easeInOutCubic,
   );
   late final Animation<Offset> _toolbarSlide = Tween<Offset>(
     begin: const Offset(0, -1),
     end: Offset.zero,
-  ).animate(CurvedAnimation(
-    parent: _toolbarController,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
-  ));
+  ).animate(_toolbarCurve);
+  late final Animation<Offset> _glassToolbarSlide = Tween<Offset>(
+    begin: const Offset(0, -1.5),
+    end: Offset.zero,
+  ).animate(_toolbarCurve);
 
   /// 当前分组；`null` = 全部关注。
   WeiboGroup? _group;
@@ -1178,21 +1183,41 @@ class FeedPageState extends ConsumerState<FeedPage>
               height: topPad,
               child: ColoredBox(color: ShareColors.toolbarBg),
             ),
-          if (useGlass)
+          if (useGlass) ...[
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassProgressiveTopEdge(
+                height: topPad + 16,
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: FadeTransition(
+                opacity: _toolbarCurve,
+                child: ShareGlassProgressiveTopEdge(
+                  height: topPad + 64,
+                ),
+              ),
+            ),
             Positioned(
               top: 0,
               left: 0,
               right: 0,
               child: _AnimatedToolbarHost(
                 controller: _toolbarController,
-                slide: _toolbarSlide,
+                slide: _glassToolbarSlide,
+                keepAliveWhenDismissed: true,
                 child: Padding(
-                  padding: EdgeInsets.only(top: topPad + 4),
+                  padding: EdgeInsets.only(top: topPad + 2),
                   child: toolbar,
                 ),
               ),
-            )
-          else
+            ),
+          ] else
             Positioned(
               top: topPad,
               left: 0,
@@ -1212,62 +1237,78 @@ class FeedPageState extends ConsumerState<FeedPage>
   }
 
   Widget _buildLiquidGlassToolbar() {
-    return Padding(
+    return SizedBox(
       key: const ValueKey('liquid_glass_feed_toolbar'),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Row(
-        children: [
-          ShareLiquidGlass(
-            capsule: true,
-            width: 42,
-            height: 42,
-            child: _avatarButton(compact: true),
-          ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: ShareLiquidGlass(
-              capsule: true,
-              height: 42,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: _groupSelector(compact: true),
+      height: 44,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 88,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _avatarButton(compact: true),
+              ),
             ),
-          ),
-          const Spacer(),
-          ShareLiquidGlass(
-            capsule: true,
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-                  icon: Icon(
-                    Icons.edit_outlined,
-                    size: 20,
-                    color: ShareColors.textPrimary,
-                  ),
-                  tooltip: '发微博',
-                  onPressed: () => openComposer(context),
+            Expanded(
+              child: Center(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: _groupSelector(compact: true),
                 ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-                  icon: Icon(
-                    Icons.search,
-                    size: 20,
-                    color: ShareColors.textPrimary,
-                  ),
-                  tooltip: '搜索',
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SearchPage()),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ],
+            SizedBox(
+              width: 88,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: ShareLiquidGlass(
+                  capsule: true,
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                        icon: Icon(
+                          Icons.edit_outlined,
+                          size: 19,
+                          color: ShareColors.textPrimary,
+                        ),
+                        tooltip: '发微博',
+                        onPressed: () => openComposer(context),
+                      ),
+                      IconButton(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                        icon: Icon(
+                          Icons.search,
+                          size: 20,
+                          color: ShareColors.textPrimary,
+                        ),
+                        tooltip: '搜索',
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const SearchPage()),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1281,45 +1322,60 @@ class FeedPageState extends ConsumerState<FeedPage>
         final avatar = profile?.avatar.isNotEmpty == true
             ? profile!.avatar
             : (account?.avatar ?? '');
+        final avatarPic = ClipOval(
+          child: SizedBox(
+            width: compact ? 32 : 30,
+            height: compact ? 32 : 30,
+            child: avatar.isEmpty
+                ? ColoredBox(
+                    color: ShareColors.placeholder,
+                    child: Icon(Icons.person,
+                        size: 18, color: ShareColors.textSecondary),
+                  )
+                : shareNetworkImage(
+                    avatar,
+                    cacheWidth: 96,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => ColoredBox(
+                      color: ShareColors.placeholder,
+                      child: Icon(Icons.person,
+                          size: 18, color: ShareColors.textSecondary),
+                    ),
+                  ),
+          ),
+        );
+        if (compact) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: openDrawer,
+            onLongPress: openDrawer,
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Container(
+                padding: const EdgeInsets.all(1.5),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: (ShareColors.isDark ? Colors.white : Colors.black)
+                      .withValues(alpha: ShareColors.isDark ? 0.16 : 0.08),
+                ),
+                child: avatarPic,
+              ),
+            ),
+          );
+        }
         return InkWell(
-          borderRadius: compact ? BorderRadius.circular(999) : null,
           onTap: openDrawer,
           onLongPress: openDrawer,
           child: Padding(
-            padding: compact
-                ? EdgeInsets.zero
-                : const EdgeInsets.only(left: 14, right: 6),
-            child: Center(
-              child: ClipOval(
-                child: SizedBox(
-                  width: 30,
-                  height: 30,
-                  child: avatar.isEmpty
-                      ? ColoredBox(
-                          color: ShareColors.placeholder,
-                          child: Icon(Icons.person,
-                              size: 18, color: ShareColors.textSecondary),
-                        )
-                      : shareNetworkImage(
-                          avatar,
-                          cacheWidth: 96,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => ColoredBox(
-                            color: ShareColors.placeholder,
-                            child: Icon(Icons.person,
-                                size: 18, color: ShareColors.textSecondary),
-                          ),
-                        ),
-                ),
-              ),
-            ),
+            padding: const EdgeInsets.only(left: 14, right: 6),
+            child: Center(child: avatarPic),
           ),
         );
       },
     );
   }
 
-  /// 顶栏中间的「分组 ▾」，点开就是原版的分组浮层。
+  /// 顶栏中间的「分组 ▾」，点开就是原版的分组浮层（液态玻璃模式为顶部液态玻璃下拉框）。
   Widget _groupSelector({bool compact = false}) {
     final title = _group?.label ?? (switch (_forcedGroup) {
       FeedGroup.hot => '热门',
@@ -1327,11 +1383,11 @@ class FeedPageState extends ConsumerState<FeedPage>
     });
 
     final inner = InkWell(
-      borderRadius: compact ? BorderRadius.circular(999) : null,
+      borderRadius: compact ? BorderRadius.circular(18) : null,
       onTap: _showGroupMenu,
       onDoubleTap: refresh,
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4, vertical: 6),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 4, vertical: 6),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1341,13 +1397,19 @@ class FeedPageState extends ConsumerState<FeedPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: compact ? 15.5 : 16.5,
-                  fontWeight: FontWeight.w500,
+                  fontSize: compact ? 17 : 16.5,
+                  fontWeight: compact ? FontWeight.w600 : FontWeight.w500,
                   color: compact ? ShareColors.textPrimary : null,
                 ),
               ),
             ),
-            Icon(Icons.arrow_drop_down, size: 20, color: ShareColors.textSecondary),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: compact ? 19 : 20,
+              color: compact
+                  ? ShareColors.textPrimary.withValues(alpha: 0.72)
+                  : ShareColors.textSecondary,
+            ),
           ],
         ),
       ),
@@ -1361,6 +1423,9 @@ class FeedPageState extends ConsumerState<FeedPage>
 
   Future<void> _showGroupMenu() async {
     if (!_groupsLoaded) _loadGroups();
+    if (ref.read(settingsProvider).useLiquidGlass) {
+      return _showLiquidGlassGroupDropdown();
+    }
     final picked = await showModalBottomSheet<Object>(
       context: context,
       backgroundColor: ShareColors.cardBg,
@@ -1426,7 +1491,193 @@ class FeedPageState extends ConsumerState<FeedPage>
       ),
     );
     if (!mounted || picked == null) return;
+    return _applyGroupPick(picked);
+  }
 
+  /// iOS 26/27 液态玻璃风格的顶部下拉分组框（仅在液态玻璃模式下使用）。
+  Future<void> _showLiquidGlassGroupDropdown() async {
+    final topPad = MediaQuery.paddingOf(context).top;
+    final screenH = MediaQuery.sizeOf(context).height;
+    final maxH = math.min(430.0, math.max(220.0, screenH - topPad - 130.0));
+    final dividerColor = (ShareColors.isDark ? Colors.white : Colors.black)
+        .withValues(alpha: ShareColors.isDark ? 0.10 : 0.07);
+
+    Widget itemRow({
+      required BuildContext ctx,
+      required Object value,
+      required IconData icon,
+      required String title,
+      String? subtitle,
+      required bool selected,
+    }) {
+      return InkWell(
+        onTap: () => Navigator.of(ctx).pop(value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          color: selected
+              ? ShareColors.accent.withValues(alpha: ShareColors.isDark ? 0.16 : 0.10)
+              : Colors.transparent,
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: selected ? ShareColors.accent : ShareColors.textPrimary.withValues(alpha: 0.72),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                        color: selected ? ShareColors.accent : ShareColors.textPrimary,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle.isNotEmpty)
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: ShareColors.textSecondary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (selected)
+                Icon(Icons.check_rounded, size: 18, color: ShareColors.accent),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final picked = await showGeneralDialog<Object>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '切换分组',
+      barrierColor: Colors.black.withValues(alpha: ShareColors.isDark ? 0.34 : 0.14),
+      transitionDuration: const Duration(milliseconds: 220),
+      transitionBuilder: (ctx, anim, _, child) {
+        final curved = CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOutQuart,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.90, end: 1.0).animate(curved),
+            alignment: Alignment.topCenter,
+            child: child,
+          ),
+        );
+      },
+      pageBuilder: (ctx, _, _) {
+        final rows = <Widget>[
+          itemRow(
+            ctx: ctx,
+            value: 'follow',
+            icon: Icons.dynamic_feed_outlined,
+            title: '全部关注',
+            subtitle: '按关注时间排序',
+            selected: _group == null && _forcedGroup == null,
+          ),
+          Divider(height: 0.5, thickness: 0.5, color: dividerColor),
+          itemRow(
+            ctx: ctx,
+            value: 'hot',
+            icon: Icons.local_fire_department_outlined,
+            title: '热门',
+            subtitle: '公开时间线，未登录也可看',
+            selected: _forcedGroup == FeedGroup.hot,
+          ),
+          for (final g in _groups) ...[
+            Divider(height: 0.5, thickness: 0.5, color: dividerColor),
+            itemRow(
+              ctx: ctx,
+              value: g,
+              icon: g.title.contains('好友')
+                  ? Icons.people_outline
+                  : Icons.folder_outlined,
+              title: g.label,
+              subtitle: g.count > 0 ? '${g.count} 个分组成员' : null,
+              selected: _group?.gid == g.gid,
+            ),
+          ],
+        ];
+
+        return Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: EdgeInsets.only(top: topPad + 50, left: 16, right: 16),
+            child: ShareLiquidGlass(
+              key: const ValueKey('liquid_glass_group_dropdown'),
+              capsule: false,
+              borderRadius: 22,
+              deferUntilRouteSettled: false,
+              width: 256,
+              constraints: BoxConstraints(maxHeight: maxH),
+              tintColor: ShareColors.isDark
+                  ? const Color(0x881E1E22)
+                  : const Color(0x88FFFFFF),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          '切换分组',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: ShareColors.textSecondary,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${_groups.length + 2} 个',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: ShareColors.textHint,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 0.5, thickness: 0.5, color: dividerColor),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: rows,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || picked == null) return;
+    return _applyGroupPick(picked);
+  }
+
+  Future<void> _applyGroupPick(Object picked) async {
     if (picked == 'follow') return selectGroup(null);
     if (picked == 'hot') {
       setState(() => _group = null);
@@ -1508,43 +1759,45 @@ class FeedPageState extends ConsumerState<FeedPage>
     // 底栏实际占 48 + 系统手势条高度，列表尾部留白必须按这个算，
     // 否则最后一条微博的尾部会被底栏盖住。
     final navPad = 48 + MediaQuery.paddingOf(context).bottom;
-    final list = ListView.separated(
-      controller: _controller,
-      scrollCacheExtent: const ScrollCacheExtent.pixels(500),
-      addRepaintBoundaries: false,
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.only(
-        top: topInset,
-        bottom: navPad + (useLiquidGlass ? 36 : (cardStyle ? 28 : 20)),
-      ),
-      itemCount: _items.length + 1,
-      separatorBuilder: (_, index) {
-        if (index == _items.length - 1) return const SizedBox.shrink();
-        if (cardStyle) return const SizedBox.shrink();
-        return Divider(height: 8, thickness: 8, color: ShareColors.pageBg);
-      },
-      itemBuilder: (context, index) {
-        if (index == _items.length) return _footer();
-        final status = _items[index];
-        return StatusCard(
-          key: ValueKey<String>(status.id),
-          status: status,
-          onTap: () => _openDetail(status),
-          onComment: () => _openDetail(status),
-          onLike: () => _toggleLike(status),
-          onRepost: () => _openDetail(status),
-          onAvatarTap: () => _openUser(status),
-          onMore: () => showStatusActionSheet(
-            context,
-            ref,
-            status,
+    final list = RepaintBoundary(
+      child: ListView.separated(
+        controller: _controller,
+        scrollCacheExtent: const ScrollCacheExtent.pixels(500),
+        addRepaintBoundaries: false,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.only(
+          top: topInset,
+          bottom: navPad + (useLiquidGlass ? 30 : (cardStyle ? 28 : 20)),
+        ),
+        itemCount: _items.length + 1,
+        separatorBuilder: (_, index) {
+          if (index == _items.length - 1) return const SizedBox.shrink();
+          if (cardStyle) return const SizedBox.shrink();
+          return Divider(height: 8, thickness: 8, color: ShareColors.pageBg);
+        },
+        itemBuilder: (context, index) {
+          if (index == _items.length) return _footer();
+          final status = _items[index];
+          return StatusCard(
+            key: ValueKey<String>(status.id),
+            status: status,
+            onTap: () => _openDetail(status),
+            onComment: () => _openDetail(status),
+            onLike: () => _toggleLike(status),
+            onRepost: () => _openDetail(status),
+            onAvatarTap: () => _openUser(status),
+            onMore: () => showStatusActionSheet(
+              context,
+              ref,
+              status,
+              onDeleted: () => _removeStatus(status.id),
+            ),
             onDeleted: () => _removeStatus(status.id),
-          ),
-          onDeleted: () => _removeStatus(status.id),
-          onImageTap: (i) => _openGallery(status, i),
-          onVideoTap: () => _openVideo(status),
-        );
-      },
+            onImageTap: (i) => _openGallery(status, i),
+            onVideoTap: () => _openVideo(status),
+          );
+        },
+      ),
     );
 
     final scrollableChild = NotificationListener<ScrollNotification>(
@@ -1579,9 +1832,10 @@ class FeedPageState extends ConsumerState<FeedPage>
                 _toolbarScrollAccum = 0;
               }
               _toolbarScrollAccum += d;
-              if (_toolbarScrollAccum > 18.0 && _toolbarVisible) {
+              final threshold = useLiquidGlass ? 28.0 : 18.0;
+              if (_toolbarScrollAccum > threshold && _toolbarVisible) {
                 _setToolbarVisible(false);
-              } else if (_toolbarScrollAccum < -18.0 && !_toolbarVisible) {
+              } else if (_toolbarScrollAccum < -threshold && !_toolbarVisible) {
                 _setToolbarVisible(true);
               }
             }
@@ -1747,11 +2001,13 @@ class _AnimatedToolbarHost extends StatefulWidget {
   final AnimationController controller;
   final Animation<Offset> slide;
   final Widget child;
+  final bool keepAliveWhenDismissed;
 
   const _AnimatedToolbarHost({
     required this.controller,
     required this.slide,
     required this.child,
+    this.keepAliveWhenDismissed = false,
   });
 
   @override
@@ -1801,7 +2057,9 @@ class _AnimatedToolbarHostState extends State<_AnimatedToolbarHost> {
 
   @override
   Widget build(BuildContext context) {
-    if (_dismissed) return const SizedBox.shrink();
+    if (_dismissed && !widget.keepAliveWhenDismissed) {
+      return const SizedBox.shrink();
+    }
     return IgnorePointer(
       ignoring: _ignoring,
       child: SlideTransition(

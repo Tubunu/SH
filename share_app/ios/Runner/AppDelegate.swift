@@ -200,7 +200,7 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
   private func applyParams(_ params: [String: Any]?) {
     guard #available(iOS 26.0, *), let glassView = effectView else { return }
     let styleName = (params?["style"] as? String) ?? "regular"
-    let isInteractive = (params?["isInteractive"] as? Bool) ?? true
+    let isInteractive = (params?["isInteractive"] as? Bool) ?? false
     let isDark = (params?["isDark"] as? Bool) ?? false
     let capsule = (params?["capsule"] as? Bool) ?? false
     let cornerRadius = (params?["cornerRadius"] as? NSNumber)?.doubleValue ?? 20.0

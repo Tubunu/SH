@@ -17,6 +17,7 @@ import '../../core/share_core.dart';
 import '../../src/rust/api/share_api.dart' show FollowerDto;
 import '../app_theme.dart';
 import '../settings/pref_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'compose_options_sheet.dart';
 import 'emoji_panel.dart';
 import 'watermark.dart';
@@ -65,6 +66,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   static const _maxImages = 9;
 
   late final TextEditingController _controller;
+  final FocusNode _editorFocus = FocusNode();
+  bool _didScheduleFocus = false;
   final ImagePicker _picker = ImagePicker();
   final List<_PickedImage> _images = [];
 
@@ -136,10 +139,30 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didScheduleFocus) {
+      _didScheduleFocus = true;
+      final useGlass = ref.read(settingsProvider).useLiquidGlass;
+      if (useGlass &&
+          !_isEditing &&
+          (widget.initialText ?? '').isEmpty &&
+          _images.isEmpty) {
+        requestFocusAfterRouteTransition(
+          context,
+          _editorFocus,
+          mountedCheck: () => mounted,
+        );
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _mentionDebounce?.cancel();
     _controller.removeListener(_onTextChanged);
     _controller.dispose();
+    _editorFocus.dispose();
     super.dispose();
   }
 
@@ -591,11 +614,15 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: TextField(
                   controller: _controller,
+                  focusNode: _editorFocus,
+                  autofocus: !ref.read(settingsProvider).useLiquidGlass &&
+                      !_isEditing &&
+                      (widget.initialText ?? '').isEmpty &&
+                      _images.isEmpty,
                   maxLines: null,
                   expands: true,
                   maxLength: 2000,
                   textAlignVertical: TextAlignVertical.top,
-                  autofocus: !_isEditing && (widget.initialText ?? '').isEmpty && _images.isEmpty,
                   style: const TextStyle(fontSize: 16, height: 1.5),
                   decoration: InputDecoration(
                     border: InputBorder.none,

@@ -38,11 +38,15 @@ class _MainShellState extends ConsumerState<MainShell>
   );
   late final Animation<double> _navCurve = CurvedAnimation(
     parent: _navController,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
+    curve: Curves.easeOutQuart,
+    reverseCurve: Curves.easeInOutCubic,
   );
   late final Animation<Offset> _navSlide = Tween<Offset>(
     begin: const Offset(0, 1),
+    end: Offset.zero,
+  ).animate(_navCurve);
+  late final Animation<Offset> _glassNavSlide = Tween<Offset>(
+    begin: const Offset(0, 1.85),
     end: Offset.zero,
   ).animate(_navCurve);
   late final Animation<Offset> _fabSlide = Tween<Offset>(
@@ -109,6 +113,10 @@ class _MainShellState extends ConsumerState<MainShell>
     if (_navVisible == visible) return;
     _navVisible = visible;
     _scrollAccum = 0;
+    final dur = ref.read(settingsProvider).useLiquidGlass
+        ? const Duration(milliseconds: 300)
+        : const Duration(milliseconds: 240);
+    _navController.duration = dur;
     if (visible) {
       _navController.forward();
     } else {
@@ -529,9 +537,11 @@ class _MainShellState extends ConsumerState<MainShell>
                       _scrollAccum = 0;
                     }
                     _scrollAccum += delta;
-                    if (_scrollAccum > 10.0 && _navVisible) {
+                    final threshold =
+                        ref.read(settingsProvider).useLiquidGlass ? 28.0 : 10.0;
+                    if (_scrollAccum > threshold && _navVisible) {
                       _setNavVisible(false);
-                    } else if (_scrollAccum < -10.0 && !_navVisible) {
+                    } else if (_scrollAccum < -threshold && !_navVisible) {
                       _setNavVisible(true);
                     }
                   } else if (notification is OverscrollNotification) {
@@ -565,29 +575,33 @@ class _MainShellState extends ConsumerState<MainShell>
             ),
           ),
           if (useLiquidGlass) ...[
-            if (!hideBottomNav)
+            if (!hideBottomNav) ...[
               Positioned(
-                left: 16.0 + mediaPadding.left,
-                right: 16.0 + mediaPadding.right,
-                bottom: math.max(bottomInset, 10.0) + 6.0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: FadeTransition(
+                  opacity: _navCurve,
+                  child: ShareGlassBottomFade(
+                    height: math.max(bottomInset, 12.0) + 54.0,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 24.0 + mediaPadding.left,
+                right: 24.0 + mediaPadding.right,
+                bottom: math.max(bottomInset - 14.0, 10.0),
                 child: _AnimatedBottomNavHost(
                   controller: _navController,
-                  slide: _navSlide,
+                  slide: _glassNavSlide,
+                  keepAliveWhenDismissed: true,
                   child: _buildLiquidGlassBottomDock(
-                    settings,
-                    fabLeft: fabLeft,
                     hideHotTab: hideHotTab,
                     unread: unread,
                   ),
                 ),
-              )
-            else if (settings.fabOption != 1)
-              Positioned(
-                bottom: math.max(bottomInset, 10.0) + 12.0,
-                left: fabLeft ? 16.0 + mediaPadding.left : null,
-                right: fabLeft ? null : 16.0 + mediaPadding.right,
-                child: _buildLiquidGlassFab(settings),
               ),
+            ],
           ] else ...[
             if (fab != null)
               Positioned(
@@ -666,46 +680,15 @@ class _MainShellState extends ConsumerState<MainShell>
     feed.openGroupMenu();
   }
 
-  Widget _buildLiquidGlassFab(AppSettings settings) {
-    final option = settings.fabOption;
-    return ShareLiquidGlassButton(
-      key: const ValueKey('liquid_glass_fab'),
-      capsule: true,
-      width: 56,
-      height: 56,
-      tooltip: switch (option) {
-        2 => '切换分组',
-        3 => '刷新',
-        _ => '发微博',
-      },
-      onTap: () => switch (option) {
-        2 => _pickGroup(),
-        3 => _refresh(),
-        _ => _compose(),
-      },
-      child: Icon(
-        switch (option) {
-          2 => Icons.swap_horiz,
-          3 => Icons.refresh,
-          _ => Icons.edit,
-        },
-        size: 22,
-        color: ShareColors.accent,
-      ),
-    );
-  }
-
-  Widget _buildLiquidGlassBottomDock(
-    AppSettings settings, {
-    required bool fabLeft,
+  Widget _buildLiquidGlassBottomDock({
     required bool hideHotTab,
     required int unread,
   }) {
     final tabCapsule = ShareLiquidGlass(
       key: const ValueKey('liquid_glass_bottom_bar'),
       capsule: true,
-      height: 56,
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      height: 50,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       child: Row(
         key: const ValueKey('main_bottom_bar'),
         children: [
@@ -723,7 +706,7 @@ class _MainShellState extends ConsumerState<MainShell>
             badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
             iconBuilder: (selected, color) => Icon(
               selected ? Icons.mail : Icons.mail_outline,
-              size: 21,
+              size: 20,
               color: color,
             ),
           ),
@@ -735,7 +718,7 @@ class _MainShellState extends ConsumerState<MainShell>
                 selected
                     ? Icons.local_fire_department
                     : Icons.local_fire_department_outlined,
-                size: 21,
+                size: 20,
                 color: color,
               ),
             ),
@@ -743,28 +726,11 @@ class _MainShellState extends ConsumerState<MainShell>
       ),
     );
 
-    if (settings.fabOption == 1) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 320),
-          child: tabCapsule,
-        ),
-      );
-    }
-
-    final glassFab = _buildLiquidGlassFab(settings);
-    return Row(
-      children: fabLeft
-          ? [
-              glassFab,
-              const SizedBox(width: 12),
-              Expanded(child: tabCapsule),
-            ]
-          : [
-              Expanded(child: tabCapsule),
-              const SizedBox(width: 12),
-              glassFab,
-            ],
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: tabCapsule,
+      ),
     );
   }
 
@@ -775,12 +741,14 @@ class _MainShellState extends ConsumerState<MainShell>
     String? badge,
   }) {
     final selected = _index == index;
-    final color = selected ? ShareColors.accent : ShareColors.textPrimary.withValues(alpha: 0.78);
+    final color = selected
+        ? ShareColors.accent
+        : ShareColors.textPrimary.withValues(alpha: 0.85);
     final iconWidget = _badgedWidget(iconBuilder(selected, color), badge);
     final pillColor = selected
         ? (ShareColors.isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.black.withValues(alpha: 0.075))
+            ? Colors.white.withValues(alpha: 0.16)
+            : Colors.black.withValues(alpha: 0.085))
         : Colors.transparent;
 
     return Expanded(
@@ -794,8 +762,8 @@ class _MainShellState extends ConsumerState<MainShell>
             borderRadius: BorderRadius.circular(999),
             onTap: () => _handleTabTap(index),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutQuart,
               decoration: BoxDecoration(
                 color: pillColor,
                 borderRadius: BorderRadius.circular(999),
@@ -809,10 +777,10 @@ class _MainShellState extends ConsumerState<MainShell>
                     label,
                     maxLines: 1,
                     style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      fontSize: 9.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: color,
-                      height: 1.1,
+                      height: 1.05,
                     ),
                   ),
                 ],
@@ -926,9 +894,12 @@ class _KeepAliveTabPageState extends State<_KeepAliveTabPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return TickerMode(
-      enabled: widget.active,
-      child: RepaintBoundary(child: widget.child),
+    return LiquidGlassActiveScope(
+      active: widget.active,
+      child: TickerMode(
+        enabled: widget.active,
+        child: RepaintBoundary(child: widget.child),
+      ),
     );
   }
 }
@@ -994,11 +965,13 @@ class _AnimatedBottomNavHost extends StatefulWidget {
   final AnimationController controller;
   final Animation<Offset> slide;
   final Widget child;
+  final bool keepAliveWhenDismissed;
 
   const _AnimatedBottomNavHost({
     required this.controller,
     required this.slide,
     required this.child,
+    this.keepAliveWhenDismissed = false,
   });
 
   @override
@@ -1052,7 +1025,9 @@ class _AnimatedBottomNavHostState extends State<_AnimatedBottomNavHost> {
 
   @override
   Widget build(BuildContext context) {
-    if (_dismissed) return const SizedBox.shrink();
+    if (_dismissed && !widget.keepAliveWhenDismissed) {
+      return const SizedBox.shrink();
+    }
     return IgnorePointer(
       ignoring: _ignoring,
       child: SlideTransition(
