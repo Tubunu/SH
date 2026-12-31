@@ -202,7 +202,7 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
       root.onReadyForReveal = { [weak glassView] in
         guard let glassView = glassView, glassView.alpha < 1.0 else { return }
         UIView.animate(
-          withDuration: 0.14,
+          withDuration: 0.06,
           delay: 0.0,
           options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
         ) {

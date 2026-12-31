@@ -207,8 +207,8 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
   Color get _effectiveTintColor {
     if (widget.tintColor != null) return widget.tintColor!;
     return ShareColors.isDark
-        ? const Color(0x4626262B)
-        : const Color(0x5AFFFFFF);
+        ? const Color(0x4E26262C)
+        : const Color(0x66FFFFFF);
   }
 
   Map<String, Object?> _buildParams() {
@@ -228,7 +228,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     // re-applying identical params resets UIVisualEffectView.effect and blinks!
     _syncNativeParams(force: false);
     _revealTimer?.cancel();
-    _revealTimer = Timer(const Duration(milliseconds: 90), () {
+    _revealTimer = Timer(const Duration(milliseconds: 35), () {
       if (mounted && _channel != null && !_nativeVisualReady) {
         setState(() => _nativeVisualReady = true);
       }
@@ -294,6 +294,9 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     final isDark = ShareColors.isDark;
     final baseColor = widget.tintColor ??
         (isDark ? const Color(0xFF28282E) : const Color(0xFFFFFFFF));
+    final tintAlpha = widget.tintColor != null
+        ? widget.tintColor!.a.clamp(0.54, 0.92)
+        : (isDark ? 0.58 : 0.64);
 
     final Widget fallbackSurface = DecoratedBox(
       key: ValueKey(
@@ -307,25 +310,32 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
           end: Alignment.bottomCenter,
           colors: widget.tintColor != null
               ? [
-                  baseColor.withValues(alpha: isDark ? 0.84 : 0.90),
-                  baseColor.withValues(alpha: isDark ? 0.76 : 0.84),
+                  baseColor.withValues(alpha: math.min(0.95, tintAlpha + 0.04)),
+                  baseColor.withValues(alpha: math.max(0.46, tintAlpha - 0.04)),
                 ]
               : (isDark
-                  ? const [Color(0xD2303037), Color(0xBE212127)]
-                  : const [Color(0xEAFFFFFF), Color(0xD6F6F7FA)]),
+                  ? const [Color(0x9A2E2E35), Color(0x88202026)]
+                  : const [Color(0xAAFFFFFF), Color(0x96F4F5F8)]),
         ),
         borderRadius: radius,
         border: Border.all(
-          color: (isDark ? Colors.white : Colors.black)
-              .withValues(alpha: isDark ? 0.18 : 0.08),
-          width: 0.6,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.72),
+          width: 0.75,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.26 : 0.075),
-            blurRadius: 18,
+            color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.075),
+            blurRadius: 16,
             offset: const Offset(0, 4),
           ),
+          if (!isDark)
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 1.5,
+              spreadRadius: 0.25,
+            ),
         ],
       ),
     );
@@ -341,9 +351,9 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       child: content,
     );
 
-    // Keep fallbackSurface underneath UiKitView and crossfade it out only AFTER
-    // the native UIGlassEffect has laid out and faded in (zero blank frame!),
-    // while snapping fallbackSurface back to opacity 1.0 immediately on unmount.
+    // Keep translucency-matched fallbackSurface underneath UiKitView and
+    // quickly dissolve it once native UIGlassEffect has sampled its first frame,
+    // snapping back immediately on unmount so opacity stays virtually constant.
     final hideFallback = canHostNative && _nativeVisualReady;
 
     Widget box = Stack(
@@ -354,7 +364,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
             child: AnimatedOpacity(
               opacity: hideFallback ? 0.0 : 1.0,
               duration: hideFallback
-                  ? const Duration(milliseconds: 150)
+                  ? const Duration(milliseconds: 65)
                   : Duration.zero,
               curve: Curves.easeOut,
               child: fallbackSurface,
