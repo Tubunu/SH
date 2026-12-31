@@ -195,8 +195,8 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     with _RouteAtRestMixin<ShareLiquidGlass> {
   static const String _viewType = 'com.hengye.share/liquid_glass';
   static final ImageFilter _transitionBlur = ImageFilter.blur(
-    sigmaX: 16.0,
-    sigmaY: 16.0,
+    sigmaX: 18.0,
+    sigmaY: 18.0,
     tileMode: TileMode.clamp,
   );
 
@@ -212,8 +212,8 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
   Color get _effectiveTintColor {
     if (widget.tintColor != null) return widget.tintColor!;
     return ShareColors.isDark
-        ? const Color(0x4E26262C)
-        : const Color(0x66FFFFFF);
+        ? const Color(0x5626262C)
+        : const Color(0x78FFFFFF);
   }
 
   Map<String, Object?> _buildParams() {
@@ -231,7 +231,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     _channel = MethodChannel('com.hengye.share/liquid_glass_$viewId');
     _syncNativeParams(force: false);
     _revealTimer?.cancel();
-    _revealTimer = Timer(const Duration(milliseconds: 40), () {
+    _revealTimer = Timer(const Duration(milliseconds: 25), () {
       if (mounted && _channel != null && !_nativeVisualReady) {
         setState(() => _nativeVisualReady = true);
       }
@@ -297,11 +297,14 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     final baseColor = widget.tintColor ??
         (isDark ? const Color(0xFF28282E) : const Color(0xFFFFFFFF));
     final tintAlpha = widget.tintColor != null
-        ? widget.tintColor!.a.clamp(0.56, 0.92)
-        : (isDark ? 0.62 : 0.72);
+        ? widget.tintColor!.a.clamp(0.68, 0.94)
+        : (isDark ? 0.72 : 0.85);
 
-    // Match Apple UIGlassEffect visually during transitions: real Gaussian
-    // backdrop blur (on iOS Impeller) + bright frosted sheen + crisp highlight rim.
+    // Match Apple UIGlassEffect's exact luminous brightness over BOTH white
+    // pages and dark photos. Crucially, the outer ambient shadow is painted
+    // strictly OUTSIDE the capsule via `_OuterGlassShadowPainter` (even-odd
+    // clip) so `BackdropFilter` never samples black shadow pixels inside the
+    // glass and never turns muddy grey during transitions.
     Widget frostBody = DecoratedBox(
       key: ValueKey(
         !scopeActive
@@ -316,19 +319,19 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
           end: Alignment.bottomCenter,
           colors: widget.tintColor != null
               ? [
-                  baseColor.withValues(alpha: math.min(0.95, tintAlpha + 0.04)),
-                  baseColor.withValues(alpha: math.max(0.48, tintAlpha - 0.04)),
+                  baseColor.withValues(alpha: math.min(0.96, tintAlpha + 0.03)),
+                  baseColor.withValues(alpha: math.max(0.58, tintAlpha - 0.03)),
                 ]
               : (isDark
-                  ? const [Color(0xA62C2C33), Color(0x941E1E24)]
-                  : const [Color(0xC2FFFFFF), Color(0xACF5F6FA)]),
+                  ? const [Color(0xC02E2E36), Color(0xB0222228)]
+                  : const [Color(0xE0FFFFFF), Color(0xD2F9FAFC)]),
         ),
         borderRadius: radius,
         border: Border.all(
           color: isDark
-              ? Colors.white.withValues(alpha: 0.18)
-              : Colors.white.withValues(alpha: 0.80),
-          width: 0.75,
+              ? Colors.white.withValues(alpha: 0.16)
+              : Colors.black.withValues(alpha: 0.055),
+          width: 0.5,
         ),
       ),
     );
@@ -337,22 +340,13 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     // onscreen; once native UIGlassEffect settles and crossfades in, `onEnd`
     // unmounts this layer completely so idle/scrolling uses 0 button blurs.
     final useBlurFallback = isRealIos && scopeActive;
-    Widget fallbackLayer = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.075),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-          if (!isDark)
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.055),
-              blurRadius: 1.5,
-              spreadRadius: 0.2,
-            ),
-        ],
+    Widget fallbackLayer = CustomPaint(
+      painter: _OuterGlassShadowPainter(
+        capsule: widget.capsule,
+        borderRadius: widget.borderRadius,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.24 : 0.085),
+        blurSigma: 9.0,
+        offset: const Offset(0, 3),
       ),
       child: useBlurFallback
           ? ClipRRect(
@@ -388,7 +382,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
               child: AnimatedOpacity(
                 opacity: hideFallback ? 0.0 : 1.0,
                 duration: hideFallback
-                    ? const Duration(milliseconds: 65)
+                    ? const Duration(milliseconds: 50)
                     : Duration.zero,
                 curve: Curves.easeOut,
                 onEnd: () {
@@ -424,6 +418,55 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     }
     return box;
   }
+}
+
+/// Paints a soft ambient drop shadow strictly OUTSIDE the glass pill's interior
+/// using an even-odd clip path so an inner `BackdropFilter` never samples black
+/// shadow pixels through the glass (eliminating dark-grey darkening).
+class _OuterGlassShadowPainter extends CustomPainter {
+  final bool capsule;
+  final double borderRadius;
+  final Color shadowColor;
+  final double blurSigma;
+  final Offset offset;
+
+  const _OuterGlassShadowPainter({
+    required this.capsule,
+    required this.borderRadius,
+    required this.shadowColor,
+    required this.blurSigma,
+    required this.offset,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final r = capsule ? size.shortestSide * 0.5 : borderRadius;
+    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(r));
+
+    final outerClip = rect.inflate(blurSigma * 3.0 + offset.distance);
+    final holePath = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(outerClip)
+      ..addRRect(rrect);
+
+    canvas.save();
+    canvas.clipPath(holePath);
+    final paint = Paint()
+      ..color = shadowColor
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blurSigma);
+    canvas.drawRRect(rrect.shift(offset), paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _OuterGlassShadowPainter old) =>
+      old.capsule != capsule ||
+      old.borderRadius != borderRadius ||
+      old.shadowColor != shadowColor ||
+      old.blurSigma != blurSigma ||
+      old.offset != offset;
 }
 
 /// Interactive circular or capsule Liquid Glass button with spring scale press feedback.
