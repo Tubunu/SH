@@ -55,106 +55,18 @@ class LiquidGlassActiveScope extends InheritedWidget {
       oldWidget.active != active;
 }
 
-/// Mixin that tracks BOTH `route.animation` AND `route.secondaryAnimation` of
-/// the enclosing [ModalRoute] with zero per-frame callbacks.
-///
-/// Whenever ANY push, pop, interactive left-edge swipe-back, or mid-screen
-/// swipe-back is active on either this route or a route above it, [isRouteAtRest]
-/// flips to `false` synchronously on frame 0 so native `UiKitView`s hibernate
-/// for the entire transition. When landing (`false -> true`), promotion defers
-/// by one post-frame callback so the final slide frame commits before attaching
-/// native `UiKitView`s.
-mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
-  Animation<double>? _primaryAnim;
-  Animation<double>? _secondaryAnim;
-  bool _routeAtRest = true;
-  int _promoteToken = 0;
-
-  bool get watchPrimaryRoute => true;
-  bool get isRouteAtRest => _routeAtRest;
-
-  bool _computeRouteAtRest() {
-    final primaryOk = !watchPrimaryRoute ||
-        _primaryAnim == null ||
-        _primaryAnim!.status == AnimationStatus.completed;
-    final secondaryOk = _secondaryAnim == null ||
-        _secondaryAnim!.status == AnimationStatus.dismissed;
-    return primaryOk && secondaryOk;
-  }
-
-  void _onRouteStatus(AnimationStatus _) {
-    final next = _computeRouteAtRest();
-    if (!next) {
-      _promoteToken++;
-      if (_routeAtRest && mounted) {
-        setState(() => _routeAtRest = false);
-      }
-      return;
-    }
-    if (!_routeAtRest && mounted) {
-      if (LiquidGlassCapability.instance.isSimulatedInTest) {
-        setState(() => _routeAtRest = true);
-        return;
-      }
-      final token = ++_promoteToken;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || token != _promoteToken) return;
-        if (_computeRouteAtRest() && !_routeAtRest) {
-          setState(() => _routeAtRest = true);
-        }
-      });
-    }
-  }
-
-  void _detachRouteListeners() {
-    _primaryAnim?.removeStatusListener(_onRouteStatus);
-    _secondaryAnim?.removeStatusListener(_onRouteStatus);
-    _primaryAnim = null;
-    _secondaryAnim = null;
-  }
-
-  void syncRouteListeners() {
-    final route = ModalRoute.of(context);
-    final nextPrimary = watchPrimaryRoute ? route?.animation : null;
-    final nextSecondary = route?.secondaryAnimation;
-
-    if (!identical(nextPrimary, _primaryAnim)) {
-      _primaryAnim?.removeStatusListener(_onRouteStatus);
-      _primaryAnim = nextPrimary;
-      _primaryAnim?.addStatusListener(_onRouteStatus);
-    }
-    if (!identical(nextSecondary, _secondaryAnim)) {
-      _secondaryAnim?.removeStatusListener(_onRouteStatus);
-      _secondaryAnim = nextSecondary;
-      _secondaryAnim?.addStatusListener(_onRouteStatus);
-    }
-    _routeAtRest = _computeRouteAtRest();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    syncRouteListeners();
-  }
-
-  @override
-  void dispose() {
-    _promoteToken++;
-    _detachRouteListeners();
-    super.dispose();
-  }
-}
-
 /// Hosts Apple's native iOS 26 / iOS 27 `UIGlassEffect` (`UIVisualEffectView` +
 /// `UICornerConfiguration`) behind Flutter widgets via a non-intercepting `UiKitView`.
 ///
-/// Performance safeguards:
-/// - Hibernates offscreen when [LiquidGlassActiveScope.isActiveOf] is `false`.
-/// - Hibernates on BOTH the pushing/popping route AND the route underneath
-///   during every push, pop, and interactive swipe-back gesture (`0` live
-///   `UiKitView`s during slide transitions).
-/// - Uses luminous WeChat/QQ-inspired light/dark glass tint by default so
-///   surfaces stay bright and crisp over dark photos and videos.
+/// Design & performance invariants:
+/// - Keeps the native `UiKitView` mounted continuously across route push/pop and
+///   swipe-back transitions so glass buttons NEVER swap materials, flash, or
+///   shift opacity (Flutter 3.47 iOS merges platform/UI threads permanently,
+///   pools clipped overlay layers, and skips offstage covered routes automatically).
+/// - Hibernates offscreen kept-alive `PageView` tabs when
+///   [LiquidGlassActiveScope.isActiveOf] is `false`.
+/// - Deduplicates parameter sync so `UIVisualEffectView.effect` is never reset
+///   after initial creation.
 class ShareLiquidGlass extends StatefulWidget {
   final Widget child;
   final bool capsule;
@@ -167,10 +79,8 @@ class ShareLiquidGlass extends StatefulWidget {
   final double? height;
   final BoxConstraints? constraints;
 
-  /// When `true` (default), renders a visually matched translucent Flutter
-  /// surface during route push/pop/swipe-back transitions and promotes to the
-  /// native `UiKitView` once the route settles. Set `false` for fast modal
-  /// popovers and floating sheets.
+  /// Retained for call-site compatibility; native `UiKitView` now stays mounted
+  /// continuously across transitions to guarantee zero opacity/material shift.
   final bool deferUntilRouteSettled;
 
   const ShareLiquidGlass({
@@ -185,24 +95,18 @@ class ShareLiquidGlass extends StatefulWidget {
     this.width,
     this.height,
     this.constraints,
-    this.deferUntilRouteSettled = true,
+    this.deferUntilRouteSettled = false,
   });
 
   @override
   State<ShareLiquidGlass> createState() => _ShareLiquidGlassState();
 }
 
-class _ShareLiquidGlassState extends State<ShareLiquidGlass>
-    with _RouteAtRestMixin<ShareLiquidGlass> {
+class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
   static const String _viewType = 'com.hengye.share/liquid_glass';
 
   MethodChannel? _channel;
   Map<String, Object?>? _lastSentParams;
-  bool _nativeVisualReady = false;
-  Timer? _revealTimer;
-
-  @override
-  bool get watchPrimaryRoute => widget.deferUntilRouteSettled;
 
   Color get _effectiveTintColor {
     if (widget.tintColor != null) return widget.tintColor!;
@@ -224,15 +128,9 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
 
   void _onPlatformViewCreated(int viewId) {
     _channel = MethodChannel('com.hengye.share/liquid_glass_$viewId');
-    // Only push an update if params actually changed after creationParams;
+    // Only send an update if params actually changed after creationParams;
     // re-applying identical params resets UIVisualEffectView.effect and blinks!
     _syncNativeParams(force: false);
-    _revealTimer?.cancel();
-    _revealTimer = Timer(const Duration(milliseconds: 35), () {
-      if (mounted && _channel != null && !_nativeVisualReady) {
-        setState(() => _nativeVisualReady = true);
-      }
-    });
   }
 
   void _syncNativeParams({bool force = false}) {
@@ -247,15 +145,11 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
   @override
   void didUpdateWidget(covariant ShareLiquidGlass oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.deferUntilRouteSettled != widget.deferUntilRouteSettled) {
-      syncRouteListeners();
-    }
     _syncNativeParams();
   }
 
   @override
   void dispose() {
-    _revealTimer?.cancel();
     _channel = null;
     super.dispose();
   }
@@ -263,29 +157,23 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
   @override
   Widget build(BuildContext context) {
     final scopeActive = LiquidGlassActiveScope.isActiveOf(context);
-    final settled = isRouteAtRest;
     final canHostNative = !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         !LiquidGlassCapability.instance.isSimulatedInTest &&
-        scopeActive &&
-        settled;
+        scopeActive;
 
     Map<String, Object?>? creationParams;
     if (canHostNative) {
       if (_channel != null) {
         _syncNativeParams();
       } else {
-        // Record initial creationParams so _onPlatformViewCreated won't resend them.
         creationParams = _buildParams();
         _lastSentParams = creationParams;
       }
-    } else {
-      if (_channel != null) {
-        _channel = null;
-        _lastSentParams = null;
-      }
-      _revealTimer?.cancel();
-      _nativeVisualReady = false;
+    } else if (_channel != null) {
+      // Offscreen kept-alive tab hibernation.
+      _channel = null;
+      _lastSentParams = null;
     }
 
     final radius = BorderRadius.circular(
@@ -298,47 +186,58 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
         ? widget.tintColor!.a.clamp(0.54, 0.92)
         : (isDark ? 0.58 : 0.64);
 
-    final Widget fallbackSurface = DecoratedBox(
-      key: ValueKey(
-        settled
-            ? 'liquid_glass_native_surface'
-            : 'liquid_glass_transition_surface',
-      ),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: widget.tintColor != null
-              ? [
-                  baseColor.withValues(alpha: math.min(0.95, tintAlpha + 0.04)),
-                  baseColor.withValues(alpha: math.max(0.46, tintAlpha - 0.04)),
-                ]
-              : (isDark
-                  ? const [Color(0x9A2E2E35), Color(0x88202026)]
-                  : const [Color(0xAAFFFFFF), Color(0x96F4F5F8)]),
-        ),
-        borderRadius: radius,
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.18)
-              : Colors.white.withValues(alpha: 0.72),
-          width: 0.75,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.075),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-          if (!isDark)
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.06),
-              blurRadius: 1.5,
-              spreadRadius: 0.25,
+    final Widget backdrop = canHostNative
+        ? UiKitView(
+            viewType: _viewType,
+            creationParams: creationParams ?? _buildParams(),
+            creationParamsCodec: const StandardMessageCodec(),
+            hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+            onPlatformViewCreated: _onPlatformViewCreated,
+          )
+        : DecoratedBox(
+            key: ValueKey(
+              scopeActive
+                  ? 'liquid_glass_native_surface'
+                  : 'liquid_glass_hibernated_surface',
             ),
-        ],
-      ),
-    );
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: widget.tintColor != null
+                    ? [
+                        baseColor.withValues(
+                            alpha: math.min(0.95, tintAlpha + 0.04)),
+                        baseColor.withValues(
+                            alpha: math.max(0.46, tintAlpha - 0.04)),
+                      ]
+                    : (isDark
+                        ? const [Color(0x9A2E2E35), Color(0x88202026)]
+                        : const [Color(0xAAFFFFFF), Color(0x96F4F5F8)]),
+              ),
+              borderRadius: radius,
+              border: Border.all(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.18)
+                    : Colors.white.withValues(alpha: 0.72),
+                width: 0.75,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color:
+                      Colors.black.withValues(alpha: isDark ? 0.24 : 0.075),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+                if (!isDark)
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 1.5,
+                    spreadRadius: 0.25,
+                  ),
+              ],
+            ),
+          );
 
     Widget content = Material(
       type: MaterialType.transparency,
@@ -351,38 +250,12 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       child: content,
     );
 
-    // Keep translucency-matched fallbackSurface underneath UiKitView and
-    // quickly dissolve it once native UIGlassEffect has sampled its first frame,
-    // snapping back immediately on unmount so opacity stays virtually constant.
-    final hideFallback = canHostNative && _nativeVisualReady;
-
     Widget box = Stack(
       fit: StackFit.passthrough,
       children: [
         Positioned.fill(
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: hideFallback ? 0.0 : 1.0,
-              duration: hideFallback
-                  ? const Duration(milliseconds: 65)
-                  : Duration.zero,
-              curve: Curves.easeOut,
-              child: fallbackSurface,
-            ),
-          ),
+          child: IgnorePointer(child: backdrop),
         ),
-        if (canHostNative)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: UiKitView(
-                viewType: _viewType,
-                creationParams: creationParams ?? _buildParams(),
-                creationParamsCodec: const StandardMessageCodec(),
-                hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-                onPlatformViewCreated: _onPlatformViewCreated,
-              ),
-            ),
-          ),
         content,
       ],
     );

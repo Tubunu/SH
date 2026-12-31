@@ -189,15 +189,15 @@ void main() {
     expect(find.text('切换分组'), findsOneWidget);
   });
 
-  testWidgets('ShareLiquidGlass hibernates on BOTH routes during push and pop transitions',
+  testWidgets('ShareLiquidGlass stays continuously mounted across push/pop without material swapping, and hibernates offscreen tabs',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     const status = Status(
       id: '5001234567890124',
       mblogid: 'RouteTest',
       createdAt: 'Sun Nov 01 00:17:50 +0800 2026',
-      textHtml: '转场休眠测试微博',
-      textRaw: '转场休眠测试微博',
+      textHtml: '转场无缝玻璃测试微博',
+      textRaw: '转场无缝玻璃测试微博',
       source: 'iPhone 17 Pro',
     );
     final navKey = GlobalKey<NavigatorState>();
@@ -211,34 +211,38 @@ void main() {
     );
     await tester.pump();
 
-    // At rest on MainShell -> native glass surfaces active.
+    // Active route stays on real glass surface with zero transition fallback swap.
     expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
-    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_hibernated_surface')), findsNothing);
 
-    // Mid-push of StatusDetailPage -> BOTH MainShell and StatusDetailPage hibernate.
+    // Mid-push & mid-pop keep glass surfaces continuously active (no opacity/material shift).
     navKey.currentState!.push(
       MaterialPageRoute<void>(builder: (_) => const StatusDetailPage(status: status)),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
-    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
-
-    // Once push lands -> StatusDetailPage promotes its glass surfaces back.
-    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+    expect(find.byKey(const ValueKey('liquid_glass_hibernated_surface')), findsNothing);
 
-    // Mid-pop back to MainShell -> BOTH routes hibernate again for smooth swipe/slide-out.
+    await tester.pumpAndSettle();
     navKey.currentState!.pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
-    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
-
-    // After pop finishes -> MainShell promotes cleanly back to native glass.
-    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
-    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
+    await tester.pumpAndSettle();
+
+    // Offscreen scope still hibernates cleanly.
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: LiquidGlassActiveScope(
+            active: false,
+            child: ShareLiquidGlass(child: SizedBox(width: 44, height: 44)),
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const ValueKey('liquid_glass_hibernated_surface')), findsOneWidget);
   });
 
   testWidgets('StatusDetailPage renders WeChat-style progressive top blur and Liquid Glass popover menu',
