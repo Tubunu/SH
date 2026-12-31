@@ -294,11 +294,25 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       widget.capsule ? 999.0 : widget.borderRadius,
     );
     final isDark = ShareColors.isDark;
-    final baseColor = widget.tintColor ??
-        (isDark ? const Color(0xFF28282E) : const Color(0xFFFFFFFF));
-    final tintAlpha = widget.tintColor != null
-        ? widget.tintColor!.a.clamp(0.68, 0.94)
-        : (isDark ? 0.72 : 0.85);
+    final frostTop = isDark ? const Color(0xC02E2E36) : const Color(0xE0FFFFFF);
+    final frostBottom =
+        isDark ? const Color(0xB0222228) : const Color(0xD2F9FAFC);
+    final tintedTop = widget.tintColor != null
+        ? Color.alphaBlend(
+            widget.tintColor!.withValues(
+              alpha: (widget.tintColor!.a * 0.68).clamp(0.18, 0.92),
+            ),
+            frostTop,
+          )
+        : null;
+    final tintedBottom = widget.tintColor != null
+        ? Color.alphaBlend(
+            widget.tintColor!.withValues(
+              alpha: (widget.tintColor!.a * 0.62).clamp(0.15, 0.88),
+            ),
+            frostBottom,
+          )
+        : null;
 
     // Match Apple UIGlassEffect's exact luminous brightness over BOTH white
     // pages and dark photos. Crucially, the outer ambient shadow is painted
@@ -317,14 +331,9 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: widget.tintColor != null
-              ? [
-                  baseColor.withValues(alpha: math.min(0.96, tintAlpha + 0.03)),
-                  baseColor.withValues(alpha: math.max(0.58, tintAlpha - 0.03)),
-                ]
-              : (isDark
-                  ? const [Color(0xC02E2E36), Color(0xB0222228)]
-                  : const [Color(0xE0FFFFFF), Color(0xD2F9FAFC)]),
+          colors: tintedTop != null && tintedBottom != null
+              ? [tintedTop, tintedBottom]
+              : [frostTop, frostBottom],
         ),
         borderRadius: radius,
         border: Border.all(
@@ -373,40 +382,55 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     final hideFallback = canHostNative && _nativeVisualReady;
     final showFallback = !(hideFallback && _fallbackUnmounted);
 
+    // CRITICAL: Keep all 3 Stack slots permanently keyed at fixed indices!
+    // Removing an unkeyed child at index 0 when `showFallback` flips false
+    // causes Flutter's MultiChildRenderObjectElement.updateChildren to match
+    // old index 0 (fallback) with new index 0 (UiKitView), destroying the
+    // already-live native UIGlassEffect and recreating a fresh UiKitView at
+    // alpha=0 with no fallback behind it — causing every glass pill to vanish
+    // for 1-2 frames!
     Widget box = Stack(
       fit: StackFit.passthrough,
       children: [
-        if (showFallback)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: hideFallback ? 0.0 : 1.0,
-                duration: hideFallback
-                    ? const Duration(milliseconds: 50)
-                    : Duration.zero,
-                curve: Curves.easeOut,
-                onEnd: () {
-                  if (hideFallback && !_fallbackUnmounted && mounted) {
-                    setState(() => _fallbackUnmounted = true);
-                  }
-                },
-                child: fallbackLayer,
-              ),
-            ),
-          ),
-        if (canHostNative)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: UiKitView(
-                viewType: _viewType,
-                creationParams: creationParams ?? _buildParams(),
-                creationParamsCodec: const StandardMessageCodec(),
-                hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-                onPlatformViewCreated: _onPlatformViewCreated,
-              ),
-            ),
-          ),
-        content,
+        Positioned.fill(
+          key: const ValueKey('liquid_glass_fallback_slot'),
+          child: showFallback
+              ? IgnorePointer(
+                  child: AnimatedOpacity(
+                    opacity: hideFallback ? 0.0 : 1.0,
+                    duration: hideFallback
+                        ? const Duration(milliseconds: 50)
+                        : Duration.zero,
+                    curve: Curves.easeOut,
+                    onEnd: () {
+                      if (hideFallback && !_fallbackUnmounted && mounted) {
+                        setState(() => _fallbackUnmounted = true);
+                      }
+                    },
+                    child: fallbackLayer,
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+        Positioned.fill(
+          key: const ValueKey('liquid_glass_native_slot'),
+          child: canHostNative
+              ? IgnorePointer(
+                  child: UiKitView(
+                    key: const ValueKey('liquid_glass_uikit_view'),
+                    viewType: _viewType,
+                    creationParams: creationParams ?? _buildParams(),
+                    creationParamsCodec: const StandardMessageCodec(),
+                    hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+                    onPlatformViewCreated: _onPlatformViewCreated,
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+        KeyedSubtree(
+          key: const ValueKey('liquid_glass_content_slot'),
+          child: content,
+        ),
       ],
     );
 

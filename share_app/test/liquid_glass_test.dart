@@ -373,4 +373,38 @@ void main() {
     expect(find.text('评论'), findsOneWidget);
     expect(find.text('赞'), findsOneWidget);
   });
+
+  testWidgets('ShareLiquidGlass keeps fixed keyed Stack slots so native & content elements never remount',
+      (tester) async {
+    LiquidGlassCapability.instance.debugSupportedOverride = true;
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: ShareLiquidGlass(
+              capsule: true,
+              height: 44,
+              child: TextField(key: ValueKey('glass_inner_tf')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('liquid_glass_fallback_slot')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_native_slot')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_content_slot')), findsOneWidget);
+
+    final stack = tester.widget<Stack>(
+      find.ancestor(
+        of: find.byKey(const ValueKey('liquid_glass_content_slot')),
+        matching: find.byType(Stack),
+      ).first,
+    );
+    expect(stack.children.length, 3);
+    expect(stack.children[0].key, const ValueKey('liquid_glass_fallback_slot'));
+    expect(stack.children[1].key, const ValueKey('liquid_glass_native_slot'));
+    expect(stack.children[2].key, const ValueKey('liquid_glass_content_slot'));
+  });
 }
