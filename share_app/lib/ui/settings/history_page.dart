@@ -6,11 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/session.dart';
+import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../../src/rust/api/share_api.dart' show StatusHistoryDto, UserHistoryDto;
 import '../app_theme.dart';
 import '../detail/status_detail_page.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 1:1 复刻浏览历史 (`STATUS_HISTORY`) 与经常访问 (`USER_HISTORY`) 管理页。
 class HistoryPage extends ConsumerStatefulWidget {
@@ -77,8 +79,19 @@ class _HistoryPageState extends ConsumerState<HistoryPage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '浏览记录与常访',
+      trailing: ShareGlassTextPillButton(
+        label: '清空',
+        onTap: _clearCurrentTab,
+      ),
+      glassBottom: ShareGlassTabBar(
+        controller: _tabs,
+        tabs: const ['微博浏览历史', '经常访问主页'],
+      ),
+      classicAppBar: AppBar(
         title: const Text('浏览记录与常访'),
         actions: [
           TextButton(

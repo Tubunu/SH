@@ -10,6 +10,7 @@ import '../compose/compose_page.dart';
 import '../detail/edit_history_page.dart';
 import '../detail/status_detail_page.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'in_app_web_page.dart';
 import 'long_image_page.dart';
 import 'share_actions.dart';
@@ -35,9 +36,9 @@ Future<void> showStatusActionSheet(
 
   var favorited = status.favorited;
 
-  await showModalBottomSheet<void>(
+  await showShareGlassBottomSheet<void>(
     context: context,
-    backgroundColor: ShareColors.cardBg,
+    classicBackgroundColor: ShareColors.cardBg,
     isScrollControlled: true,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setSheetState) {
@@ -364,9 +365,9 @@ Future<void> _showBlockSheet(BuildContext context, WidgetRef ref, Status status)
   final name = status.user?.displayName ?? '';
   final uid = status.user?.id ?? '';
   final source = status.cleanSource;
-  final picked = await showModalBottomSheet<String>(
+  final picked = await showShareGlassBottomSheet<String>(
     context: context,
-    backgroundColor: ShareColors.cardBg,
+    classicBackgroundColor: ShareColors.cardBg,
     builder: (ctx) => SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,

@@ -10,6 +10,7 @@ import '../app_theme.dart';
 import '../common/segment_actions.dart';
 import '../common/share_actions.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/pic_grid.dart';
 import '../widgets/weibo_rich_text.dart';
 
@@ -123,8 +124,11 @@ class _EditHistoryPageState extends ConsumerState<EditHistoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('编辑历史')),
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '编辑历史',
+      classicAppBar: AppBar(title: const Text('编辑历史')),
       body: _buildBody(),
     );
   }

@@ -11,6 +11,7 @@ import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 我赞过的微博 —— 原版 `PersonalLikedStatusActivity`，
 /// 数据来自 `/ajax/statuses/likelist?uid=&page=&with_total=true`。
@@ -96,8 +97,12 @@ class _LikedPageState extends ConsumerState<LikedPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title ?? '赞过的微博')),
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final title = widget.title ?? '赞过的微博';
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: title,
+      classicAppBar: AppBar(title: Text(title)),
       body: _buildBody(),
     );
   }

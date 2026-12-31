@@ -11,6 +11,7 @@ import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
 import '../login/login_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'dm_chat_page.dart';
 
 /// 私信会话列表 — the original `DirectMessageUsersActivity`.
@@ -109,9 +110,12 @@ class _DmListPageState extends ConsumerState<DmListPage> {
   @override
   Widget build(BuildContext context) {
     final loggedIn = ref.watch(sessionProvider).isLoggedIn;
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('私信')),
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '私信',
+      classicAppBar: AppBar(title: const Text('私信')),
       body: RefreshIndicator(
         color: ShareColors.accent,
         onRefresh: () => _load(),

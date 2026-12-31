@@ -3,11 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api.dart';
 import '../../core/models.dart';
+import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/status_action_sheet.dart';
 import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'user_page.dart';
 
 /// 搜索历史只在进程内存里活着。
@@ -127,6 +129,91 @@ class _ProfileSearchPageState extends ConsumerState<ProfileSearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final field = TextField(
+      controller: _input,
+      autofocus: !useGlass,
+      textInputAction: TextInputAction.search,
+      textAlignVertical: TextAlignVertical.center,
+      style: TextStyle(fontSize: useGlass ? 15 : 14.5, height: 1.2),
+      decoration: InputDecoration(
+        isDense: true,
+        border: InputBorder.none,
+        prefixIcon: Icon(
+          Icons.search,
+          size: useGlass ? 19 : 18,
+          color: ShareColors.textHint,
+        ),
+        prefixIconConstraints: BoxConstraints(
+          minWidth: useGlass ? 38 : 34,
+          minHeight: useGlass ? 42 : 34,
+        ),
+        hintText: '搜索 ${widget.ownerName} 的微博',
+        hintStyle: TextStyle(
+          fontSize: useGlass ? 15 : 14,
+          height: 1.2,
+          color: ShareColors.textHint,
+        ),
+        contentPadding: EdgeInsets.symmetric(vertical: useGlass ? 10 : 8),
+      ),
+      onSubmitted: _search,
+    );
+
+    if (useGlass) {
+      final topPad = MediaQuery.paddingOf(context).top;
+      return Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.only(top: topPad + 54),
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: _buildBody(),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Stack(
+                children: [
+                  ShareGlassProgressiveTopEdge(height: topPad + 74),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(14, topPad + 2, 10, 2),
+                    child: SizedBox(
+                      height: 46,
+                      child: Row(
+                        children: [
+                          const ShareGlassBackButton(),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: ShareLiquidGlass(
+                              capsule: true,
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: Center(child: field),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          ShareGlassTextPillButton(
+                            label: '搜索',
+                            onTap: () => _search(_input.text),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -137,22 +224,7 @@ class _ProfileSearchPageState extends ConsumerState<ProfileSearchPage> {
             color: ShareColors.inputBg,
             borderRadius: BorderRadius.circular(17),
           ),
-          child: TextField(
-            controller: _input,
-            autofocus: true,
-            textInputAction: TextInputAction.search,
-            style: const TextStyle(fontSize: 14.5),
-            decoration: InputDecoration(
-              isDense: true,
-              border: InputBorder.none,
-              prefixIcon: Icon(Icons.search, size: 18, color: ShareColors.textHint),
-              prefixIconConstraints: const BoxConstraints(minWidth: 34),
-              hintText: '搜索 ${widget.ownerName} 的微博',
-              hintStyle: TextStyle(fontSize: 14, color: ShareColors.placeholder),
-              contentPadding: const EdgeInsets.symmetric(vertical: 8),
-            ),
-            onSubmitted: _search,
-          ),
+          child: field,
         ),
         actions: [
           TextButton(

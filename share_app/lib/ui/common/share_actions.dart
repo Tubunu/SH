@@ -19,6 +19,7 @@ import '../app_theme.dart';
 import '../dm/dm_chat_page.dart';
 import '../media/floating_video_overlay.dart';
 import '../media/video_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'in_app_web_page.dart';
 
 /// 保存图片 / 系统分享 / 复制文本。
@@ -544,9 +545,9 @@ class ShareActions {
     Status status, {
     AppSettings? settings,
   }) async {
-    await showModalBottomSheet<void>(
+    await showShareGlassBottomSheet<void>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -678,9 +679,9 @@ class ShareActions {
     final allConfiguredUrls =
         pics.map((p) => downloadUrlForPic(p, settings: effective)).toList();
 
-    await showModalBottomSheet<void>(
+    await showShareGlassBottomSheet<void>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       isScrollControlled: true,
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
@@ -822,9 +823,9 @@ class ShareActions {
       if (!context.mounted) return;
       if (friends.isNotEmpty) {
         final topFriends = friends.take(8).toList();
-        await showModalBottomSheet<void>(
+        await showShareGlassBottomSheet<void>(
           context: context,
-          backgroundColor: ShareColors.cardBg,
+          classicBackgroundColor: ShareColors.cardBg,
           builder: (ctx) => SafeArea(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -962,9 +963,9 @@ class ShareActions {
     bool deduplicateName = false,
   }) async {
     final pics = status.pics.map((p) => p.large ?? p.url).toList();
-    await showModalBottomSheet<void>(
+    await showShareGlassBottomSheet<void>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       isScrollControlled: true,
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(

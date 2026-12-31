@@ -7,6 +7,7 @@ import '../../core/session.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../settings/pref_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 发布页里「真能落地」的两个开关。
 ///
@@ -32,11 +33,11 @@ Future<ComposeOptions?> showComposeOptionsSheet(
   BuildContext context, {
   required ComposeOptions initial,
 }) {
-  return showModalBottomSheet<ComposeOptions>(
+  return showShareGlassBottomSheet<ComposeOptions>(
     context: context,
-    backgroundColor: ShareColors.cardBg,
+    classicBackgroundColor: ShareColors.cardBg,
     isScrollControlled: true,
-    shape: const RoundedRectangleBorder(
+    classicShape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
     ),
     builder: (_) => _ComposeOptionsSheet(initial: initial),
@@ -301,10 +302,10 @@ class _ComposeOptionsSheetState extends ConsumerState<_ComposeOptionsSheet> {
     }
     if (!mounted) return;
 
-    final picked = await showModalBottomSheet<String>(
+    final picked = await showShareGlassBottomSheet<String>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
-      shape: const RoundedRectangleBorder(
+      classicBackgroundColor: ShareColors.cardBg,
+      classicShape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
       ),
       builder: (ctx) {

@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -13,9 +14,11 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/api.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
+import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
 import 'share_actions.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/qr_code_box.dart';
 import '../widgets/weibo_rich_text.dart';
 
@@ -26,7 +29,7 @@ import '../widgets/weibo_rich_text.dart';
 /// * 垂直堆叠高清原图（可开关隐藏/显示配图）
 /// * 可选附加热门评论列表（`0 / 3 / 5 / 10` 条，「以下为部分评论」）
 /// * 可选背景斜向水印、夜间深色长图、底部 Share 二维码
-class LongImagePage extends StatefulWidget {
+class LongImagePage extends ConsumerStatefulWidget {
   final Status status;
   final List<Comment> initialComments;
 
@@ -37,10 +40,10 @@ class LongImagePage extends StatefulWidget {
   });
 
   @override
-  State<LongImagePage> createState() => _LongImagePageState();
+  ConsumerState<LongImagePage> createState() => _LongImagePageState();
 }
 
-class _LongImagePageState extends State<LongImagePage> {
+class _LongImagePageState extends ConsumerState<LongImagePage> {
   final GlobalKey _posterKey = GlobalKey();
   late Status _status;
   List<Comment> _comments = const [];
@@ -227,14 +230,186 @@ class _LongImagePageState extends State<LongImagePage> {
 
   @override
   Widget build(BuildContext context) {
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final topPad = MediaQuery.paddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
     final bgColor = _darkCanvas ? const Color(0xFF1A1C20) : const Color(0xFFFFFFFF);
     final repostBg = _darkCanvas ? const Color(0xFF25282E) : const Color(0xFFF5F6F8);
     final textPrimary = _darkCanvas ? const Color(0xFFE7E9EC) : const Color(0xFF1F2229);
     final textSecondary = _darkCanvas ? const Color(0xFF98A0AB) : const Color(0xFF7D828D);
     final dividerColor = _darkCanvas ? const Color(0xFF2C3038) : const Color(0xFFEBECEF);
+    final scaffoldBg = _darkCanvas ? const Color(0xFF111215) : const Color(0xFFECEEF2);
+
+    final preview = InteractiveViewer(
+      minScale: 0.6,
+      maxScale: 2.5,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          14,
+          useGlass ? topPad + 64 : 16,
+          14,
+          useGlass ? bottomPad + 132 : 16,
+        ),
+        child: Center(
+          child: SizedBox(
+            width: 380,
+            child: Container(
+              decoration: BoxDecoration(
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.12),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: RepaintBoundary(
+                key: _posterKey,
+                child: _PosterCanvas(
+                  status: _status,
+                  comments: _visibleComments,
+                  showImages: _showImages,
+                  showQrFooter: _showQrFooter,
+                  showWatermark: _showWatermark,
+                  bgColor: bgColor,
+                  repostBg: repostBg,
+                  textPrimary: textPrimary,
+                  textSecondary: textSecondary,
+                  dividerColor: dividerColor,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final exportingOverlay = Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.35),
+        child: Center(
+          child: useGlass
+              ? ShareLiquidGlass(
+                  borderRadius: 20,
+                  deferUntilRouteSettled: false,
+                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        '正在生成高清长图…',
+                        style: TextStyle(color: ShareColors.textPrimary),
+                      ),
+                    ],
+                  ),
+                )
+              : const Card(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 12),
+                        Text('正在生成高清长图…'),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+
+    if (useGlass) {
+      return Scaffold(
+        backgroundColor: scaffoldBg,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                child: preview,
+              ),
+            ),
+            if (_loadingDetails)
+              Positioned(
+                top: topPad + 48,
+                left: 0,
+                right: 0,
+                child: const LinearProgressIndicator(minHeight: 2),
+              ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: ShareGlassTopBar(
+                surfaceColor: scaffoldBg,
+                leading: const ShareGlassBackButton(),
+                title: Text(
+                  '生成长图',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: _darkCanvas ? Colors.white : ShareColors.textPrimary,
+                  ),
+                ),
+                trailing: ShareGlassActionPill(
+                  children: [
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.download_rounded,
+                      iconSize: 21,
+                      tooltip: '保存长图',
+                      onPressed: _exporting ? null : _saveToGallery,
+                    ),
+                    ShareGlassActionPill.iconButton(
+                      icon: Icons.ios_share_rounded,
+                      iconSize: 20,
+                      tooltip: '分享长图',
+                      onPressed: _exporting ? null : _shareLongImage,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: ShareGlassBottomFade(
+                height: bottomPad + 124,
+                surfaceColor: scaffoldBg,
+              ),
+            ),
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: math.max(bottomPad - 4.0, 10.0),
+              child: ShareLiquidGlass(
+                key: const ValueKey('liquid_glass_long_image_bar'),
+                borderRadius: 26,
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                child: _controlBarInner(),
+              ),
+            ),
+            if (_exporting) exportingOverlay,
+          ],
+        ),
+      );
+    }
 
     return Scaffold(
-      backgroundColor: _darkCanvas ? const Color(0xFF111215) : const Color(0xFFECEEF2),
+      backgroundColor: scaffoldBg,
       appBar: AppBar(
         title: const Text('生成长图'),
         actions: [
@@ -255,74 +430,11 @@ class _LongImagePageState extends State<LongImagePage> {
           Column(
             children: [
               if (_loadingDetails) const LinearProgressIndicator(minHeight: 2),
-              Expanded(
-                child: InteractiveViewer(
-                  minScale: 0.6,
-                  maxScale: 2.5,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-                    child: Center(
-                      child: SizedBox(
-                        width: 380,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.12),
-                                blurRadius: 16,
-                                offset: const Offset(0, 6),
-                              ),
-                            ],
-                          ),
-                          child: RepaintBoundary(
-                            key: _posterKey,
-                            child: _PosterCanvas(
-                              status: _status,
-                              comments: _visibleComments,
-                              showImages: _showImages,
-                              showQrFooter: _showQrFooter,
-                              showWatermark: _showWatermark,
-                              bgColor: bgColor,
-                              repostBg: repostBg,
-                              textPrimary: textPrimary,
-                              textSecondary: textSecondary,
-                              dividerColor: dividerColor,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              Expanded(child: preview),
               _controlBar(),
             ],
           ),
-          if (_exporting)
-            Positioned.fill(
-              child: ColoredBox(
-                color: Colors.black.withValues(alpha: 0.35),
-                child: const Center(
-                  child: Card(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                          SizedBox(width: 12),
-                          Text('正在生成高清长图…'),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          if (_exporting) exportingOverlay,
         ],
       ),
     );
@@ -336,70 +448,74 @@ class _LongImagePageState extends State<LongImagePage> {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: _controlBarInner(),
+        ),
+      ),
+    );
+  }
+
+  Widget _controlBarInner() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
             children: [
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _choiceChip(
-                      '评论: ${_commentLimit == 0 ? '无' : '$_commentLimit条'}',
-                      selected: _commentLimit > 0,
-                      onTap: _cycleCommentLimit,
-                    ),
-                    const SizedBox(width: 8),
-                    _choiceChip(
-                      '配图',
-                      selected: _showImages,
-                      onTap: () => setState(() => _showImages = !_showImages),
-                    ),
-                    const SizedBox(width: 8),
-                    _choiceChip(
-                      '二维码',
-                      selected: _showQrFooter,
-                      onTap: () => setState(() => _showQrFooter = !_showQrFooter),
-                    ),
-                    const SizedBox(width: 8),
-                    _choiceChip(
-                      '水印',
-                      selected: _showWatermark,
-                      onTap: () => setState(() => _showWatermark = !_showWatermark),
-                    ),
-                    const SizedBox(width: 8),
-                    _choiceChip(
-                      '深色背景',
-                      selected: _darkCanvas,
-                      onTap: () => setState(() => _darkCanvas = !_darkCanvas),
-                    ),
-                  ],
-                ),
+              _choiceChip(
+                '评论: ${_commentLimit == 0 ? '无' : '$_commentLimit条'}',
+                selected: _commentLimit > 0,
+                onTap: _cycleCommentLimit,
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _exporting ? null : _shareLongImage,
-                      icon: const Icon(Icons.ios_share_rounded, size: 18),
-                      label: const Text('分享长图'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: FilledButton.icon(
-                      onPressed: _exporting ? null : _saveToGallery,
-                      icon: const Icon(Icons.download_rounded, size: 18),
-                      label: const Text('保存到相册'),
-                    ),
-                  ),
-                ],
+              const SizedBox(width: 8),
+              _choiceChip(
+                '配图',
+                selected: _showImages,
+                onTap: () => setState(() => _showImages = !_showImages),
+              ),
+              const SizedBox(width: 8),
+              _choiceChip(
+                '二维码',
+                selected: _showQrFooter,
+                onTap: () => setState(() => _showQrFooter = !_showQrFooter),
+              ),
+              const SizedBox(width: 8),
+              _choiceChip(
+                '水印',
+                selected: _showWatermark,
+                onTap: () => setState(() => _showWatermark = !_showWatermark),
+              ),
+              const SizedBox(width: 8),
+              _choiceChip(
+                '深色背景',
+                selected: _darkCanvas,
+                onTap: () => setState(() => _darkCanvas = !_darkCanvas),
               ),
             ],
           ),
         ),
-      ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _exporting ? null : _shareLongImage,
+                icon: const Icon(Icons.ios_share_rounded, size: 18),
+                label: const Text('分享长图'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: FilledButton.icon(
+                onPressed: _exporting ? null : _saveToGallery,
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('保存到相册'),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

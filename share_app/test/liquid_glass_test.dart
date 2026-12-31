@@ -7,7 +7,10 @@ import 'package:share_app/core/liquid_glass.dart';
 import 'package:share_app/core/models.dart';
 import 'package:share_app/core/session.dart';
 import 'package:share_app/core/settings.dart';
+import 'package:share_app/ui/common/long_image_page.dart';
+import 'package:share_app/ui/compose/compose_page.dart';
 import 'package:share_app/ui/detail/status_detail_page.dart';
+import 'package:share_app/ui/search/search_page.dart';
 import 'package:share_app/ui/settings/settings_page.dart';
 import 'package:share_app/ui/shell/main_shell.dart';
 import 'package:share_app/ui/widgets/liquid_glass.dart';
@@ -123,7 +126,7 @@ void main() {
     expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
   });
 
-  testWidgets('MainShell centers plump 62px bottom bar without FAB, wide top pill, single progressive blur edge, and Liquid Glass group dropdown',
+  testWidgets('MainShell centers compact QQ-width 60px bottom bar without FAB, wide top pill, single progressive blur edge, and Liquid Glass group dropdown',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     final container = ProviderContainer();
@@ -137,12 +140,14 @@ void main() {
     );
     await tester.pump();
 
-    // Default ON on iOS 26/27: centered plump 62px bottom bar, NO bottom FAB,
+    // Default ON on iOS 26/27: centered QQ-width 268x60 bottom bar, NO bottom FAB,
     // ONE seamless progressive top blur edge (never two overlapping layers),
     // and roomy WeChat-proportioned top-right action pill.
     final bottomBarFinder = find.byKey(const ValueKey('liquid_glass_bottom_bar'));
     expect(bottomBarFinder, findsOneWidget);
-    expect(tester.getSize(bottomBarFinder).height, 62.0);
+    final bottomBarSize = tester.getSize(bottomBarFinder);
+    expect(bottomBarSize.height, 60.0);
+    expect(bottomBarSize.width, lessThanOrEqualTo(272.0));
     expect(find.byKey(const ValueKey('liquid_glass_fab')), findsNothing);
     expect(find.byType(FloatingActionButton), findsNothing);
     expect(find.byKey(const ValueKey('liquid_glass_feed_toolbar')), findsOneWidget);
@@ -234,7 +239,7 @@ void main() {
     expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
   });
 
-  testWidgets('StatusDetailPage renders WeChat-style progressive top blur in Liquid Glass mode',
+  testWidgets('StatusDetailPage renders WeChat-style progressive top blur and Liquid Glass popover menu',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     const status = Status(
@@ -254,5 +259,80 @@ void main() {
 
     expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
     expect(find.byKey(const ValueKey('liquid_glass_detail_input')), findsOneWidget);
+    expect(find.byType(ShareGlassPopupMenuButton<String>), findsOneWidget);
+
+    // Tapping more button opens floating Liquid Glass popover menu (not opaque Material popup).
+    await tester.tap(find.byType(ShareGlassPopupMenuButton<String>));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_popover_menu')), findsOneWidget);
+    expect(find.text('生成长图'), findsOneWidget);
+  });
+
+  testWidgets('LongImagePage, ComposePage, SearchPage, and showShareGlassBottomSheet adapt to Liquid Glass',
+      (tester) async {
+    LiquidGlassCapability.instance.debugSupportedOverride = true;
+    const status = Status(
+      id: '5001234567890125',
+      mblogid: 'LongImg',
+      createdAt: 'Sun Nov 01 00:17:50 +0800 2026',
+      textHtml: '长图测试',
+      textRaw: '长图测试',
+      source: 'iPhone 17 Pro',
+    );
+
+    // 1. LongImagePage uses floating Liquid Glass top bar & bottom control bar.
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: LongImagePage(status: status)),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liquid_glass_long_image_bar')), findsOneWidget);
+
+    // 2. ComposePage adapts top bar and toolbar to Liquid Glass.
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: ComposePage()),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('liquid_glass_progressive_top_edge')), findsOneWidget);
+    expect(find.byType(ShareGlassTextPillButton), findsNWidgets(2));
+
+    // 3. SearchPage vertically centers TextField cursor and hint inside glass capsule.
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: SearchPage()),
+      ),
+    );
+    await tester.pump();
+    final tf = tester.widget<TextField>(find.byType(TextField).first);
+    expect(tf.textAlignVertical, TextAlignVertical.center);
+
+    // 4. showShareGlassBottomSheet wraps sheet in floating Liquid Glass card.
+    late BuildContext captured;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (ctx) {
+              captured = ctx;
+              return const Scaffold(body: SizedBox.expand());
+            },
+          ),
+        ),
+      ),
+    );
+    showShareGlassBottomSheet<void>(
+      context: captured,
+      builder: (_) => const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text('玻璃选项'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_bottom_sheet')), findsOneWidget);
+    expect(find.text('玻璃选项'), findsOneWidget);
   });
 }

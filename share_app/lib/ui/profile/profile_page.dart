@@ -5,6 +5,7 @@ import '../../core/api.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
+import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../compose/drafts_page.dart';
 import '../group/group_page.dart';
@@ -19,6 +20,7 @@ import 'user_page.dart';
 import '../settings/history_page.dart';
 import '../settings/keyword_page.dart';
 import '../theme/theme_page.dart';
+import '../widgets/liquid_glass.dart';
 
 class ProfilePage extends ConsumerStatefulWidget {
   const ProfilePage({super.key});
@@ -81,12 +83,22 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     final session = ref.watch(sessionProvider);
     final account = session.account;
     final loggedIn = session.isLoggedIn;
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('我'),
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '我',
+      trailing: ShareLiquidGlassButton(
+        width: 44,
+        height: 44,
+        tooltip: '刷新',
+        onTap: _load,
+        child: Icon(Icons.refresh_rounded, size: 22, color: ShareColors.textPrimary),
+      ),
+      classicAppBar: AppBar(
+        title: const Text('我'),
         actions: [
-          IconButton(onPressed: _load, icon: Icon(Icons.refresh, size: 22)),
+          IconButton(onPressed: _load, icon: const Icon(Icons.refresh, size: 22)),
         ],
       ),
       body: RefreshIndicator(

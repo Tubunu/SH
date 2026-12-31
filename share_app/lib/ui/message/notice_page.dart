@@ -98,6 +98,8 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
     });
 
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final topPad = MediaQuery.paddingOf(context).top;
+    final glassTopInset = topPad + 48.0 + (loggedIn ? 52.0 : 0.0) + 4.0;
     final content = loggedIn
         // IndexedStack 让四个列表常驻：切 Tab 保留各自的列表、滚动位置与分页游标。
         ? IndexedStack(
@@ -108,21 +110,21 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
                   key: ValueKey(_tabKinds[i]),
                   kind: _tabKinds[i],
                   active: _index == i,
+                  topInset: useGlass ? glassTopInset : 0.0,
                 ),
             ],
           )
         : _guestView();
 
     if (useGlass) {
-      final topPad = MediaQuery.paddingOf(context).top;
-      final headerH = topPad + 48.0 + (loggedIn ? 40.0 : 0.0);
       return Scaffold(
         backgroundColor: ShareColors.pageBg,
         body: Stack(
           children: [
             Positioned.fill(
-              child: Padding(
-                padding: EdgeInsets.only(top: headerH),
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
                 child: content,
               ),
             ),
@@ -140,7 +142,13 @@ class _NoticePageState extends ConsumerState<NoticePage> with SingleTickerProvid
                     color: ShareColors.textPrimary,
                   ),
                 ),
-                bottom: loggedIn ? _tabBar() : null,
+                bottom: loggedIn
+                    ? ShareGlassTabBar(
+                        controller: _tabs,
+                        tabs: _tabLabels,
+                      )
+                    : null,
+                bottomHeight: 50.0,
               ),
             ),
           ],
@@ -215,7 +223,15 @@ class _NoticeFeedView extends ConsumerStatefulWidget {
   /// 只有被选中的 Tab 才发请求：打开通知页时不一次性打四个接口。
   final bool active;
 
-  const _NoticeFeedView({super.key, required this.kind, required this.active});
+  /// 液态玻璃模式下的浮动顶栏占位，让卡片从顶部渐进模糊背后顺滑滚出且不重叠。
+  final double topInset;
+
+  const _NoticeFeedView({
+    super.key,
+    required this.kind,
+    required this.active,
+    this.topInset = 0.0,
+  });
 
   @override
   ConsumerState<_NoticeFeedView> createState() => _NoticeFeedViewState();
@@ -342,6 +358,7 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
+      edgeOffset: widget.topInset,
       color: ShareColors.accent,
       onRefresh: _refresh,
       child: _body(),
@@ -350,12 +367,16 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
 
   Widget _body() {
     if (_loading) {
-      return const Center(
-        child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+      return Padding(
+        padding: EdgeInsets.only(top: widget.topInset),
+        child: const Center(
+          child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
       );
     }
     if (_error != null) {
       return ListView(
+        padding: EdgeInsets.only(top: widget.topInset),
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           const SizedBox(height: 90),
@@ -380,6 +401,7 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
     final empty = _statuses.isEmpty && _notices.isEmpty;
     if (empty) {
       return ListView(
+        padding: EdgeInsets.only(top: widget.topInset),
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           const SizedBox(height: 120),
@@ -399,6 +421,10 @@ class _NoticeFeedViewState extends ConsumerState<_NoticeFeedView> {
 
     return ListView.separated(
       controller: _scroll,
+      padding: EdgeInsets.only(
+        top: widget.topInset,
+        bottom: MediaQuery.paddingOf(context).bottom + 16,
+      ),
       physics: const AlwaysScrollableScrollPhysics(),
       itemCount: count + 1,
       separatorBuilder: (_, _) => Container(height: 0.6, color: ShareColors.divider),

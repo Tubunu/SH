@@ -9,6 +9,7 @@ import '../../core/settings_spec.dart';
 import '../app_theme.dart';
 import '../settings/pref_page.dart';
 import '../settings/settings_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 主题外观 —— 1:1 复刻原版 `ThemeListActivity` (`C0465Kk`)：
 /// 全部 21 项主题列表 + 自定义调色/透明皮肤入口 + 底部 3 项高级开关。
@@ -23,8 +24,10 @@ class ThemePage extends ConsumerWidget {
         .where((p) => p.key != 'night_green_black')
         .toList();
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('主题外观')),
+    return ShareGlassScaffold(
+      useGlass: settings.useLiquidGlass,
+      titleText: '主题外观',
+      classicAppBar: AppBar(title: const Text('主题外观')),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
@@ -307,8 +310,20 @@ class _ThemeCustomPageState extends ConsumerState<ThemeCustomPage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '自定义外观',
+      trailing: ShareGlassTextPillButton(
+        label: '应用',
+        emphasized: true,
+        onTap: () => _save(transparent: _tabs.index == 1),
+      ),
+      glassBottom: ShareGlassTabBar(
+        controller: _tabs,
+        tabs: const ['纯色配色', '透明皮肤'],
+      ),
+      classicAppBar: AppBar(
         title: const Text('自定义外观'),
         bottom: TabBar(
           controller: _tabs,

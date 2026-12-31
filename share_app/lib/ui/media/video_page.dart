@@ -14,6 +14,7 @@ import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
 import '../common/share_actions.dart';
+import '../widgets/liquid_glass.dart';
 import 'floating_video_overlay.dart';
 
 typedef VideoResolveResult = ({
@@ -808,9 +809,9 @@ class _VideoPageState extends ConsumerState<VideoPage> {
 
   Future<void> _pickSpeed() async {
     const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-    final picked = await showModalBottomSheet<double>(
+    final picked = await showShareGlassBottomSheet<double>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -843,9 +844,9 @@ class _VideoPageState extends ConsumerState<VideoPage> {
 
   Future<void> _pickQuality() async {
     if (_qualities.length < 2) return;
-    final picked = await showModalBottomSheet<({String label, String url})>(
+    final picked = await showShareGlassBottomSheet<({String label, String url})>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,

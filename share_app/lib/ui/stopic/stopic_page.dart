@@ -93,14 +93,18 @@ class _StopicPageState extends ConsumerState<StopicPage>
 
     if (useGlass) {
       final topPad = MediaQuery.paddingOf(context).top;
-      final headerH = topPad + 48.0 + (tabBar != null ? 40.0 : 0.0);
+      final headerH = topPad + 48.0 + (tabs != null ? 52.0 : 0.0) + 4.0;
       return Scaffold(
         body: Stack(
           children: [
             Positioned.fill(
               child: Padding(
                 padding: EdgeInsets.only(top: headerH),
-                child: _body(),
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: _body(),
+                ),
               ),
             ),
             Positioned(
@@ -117,7 +121,14 @@ class _StopicPageState extends ConsumerState<StopicPage>
                     color: ShareColors.textPrimary,
                   ),
                 ),
-                bottom: tabBar,
+                bottom: (!_loading && tabs != null)
+                    ? ShareGlassTabBar(
+                        controller: tabs,
+                        tabs: [for (final cate in _cates) cate.name],
+                        isScrollable: true,
+                      )
+                    : null,
+                bottomHeight: 50.0,
               ),
             ),
           ],

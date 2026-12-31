@@ -87,7 +87,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (widget.suggestLoader == null) {
       final activeUid = _activeLocalUid();
       if (activeUid.isNotEmpty) {
-        unawaited(FollowingDirectory.instance.ensureSynced(activeUid));
+        unawaited(_syncFollowingAfterPush(activeUid));
       }
     }
     final keyword = widget.initialKeyword?.trim() ?? '';
@@ -119,6 +119,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   Future<void> _awaitPushSettled() async {
     final future = _pushTransitionFuture;
     if (future != null) await future;
+  }
+
+  Future<void> _syncFollowingAfterPush(String uid) async {
+    await _awaitPushSettled();
+    if (!mounted) return;
+    await FollowingDirectory.instance.ensureSynced(uid);
   }
 
   @override
@@ -436,27 +442,44 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       focusNode: _searchFocus,
       autofocus: !useGlass && !hasInitialKeyword,
       textInputAction: TextInputAction.search,
+      textAlignVertical: TextAlignVertical.center,
       onChanged: _onInputChanged,
       onSubmitted: _submit,
-      style: const TextStyle(fontSize: 14),
+      style: TextStyle(fontSize: useGlass ? 15 : 14, height: 1.2),
       decoration: InputDecoration(
         isDense: true,
         border: InputBorder.none,
-        prefixIcon: Icon(Icons.search, size: 18, color: ShareColors.textHint),
+        prefixIcon: Icon(
+          Icons.search,
+          size: useGlass ? 19 : 18,
+          color: ShareColors.textHint,
+        ),
+        prefixIconConstraints: BoxConstraints(
+          minWidth: useGlass ? 38 : 34,
+          minHeight: useGlass ? 42 : 34,
+        ),
         suffixIcon: (_draftQuery.isEmpty && _query.isEmpty)
             ? null
             : IconButton(
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 icon: Icon(Icons.cancel, size: 17, color: ShareColors.textHint),
                 onPressed: () {
                   _input.clear();
                   _onInputChanged('');
                 },
               ),
+        suffixIconConstraints: BoxConstraints(
+          minWidth: 36,
+          minHeight: useGlass ? 42 : 34,
+        ),
         hintText: '搜索微博',
-        hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
-        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        hintStyle: TextStyle(
+          fontSize: useGlass ? 15 : 14,
+          height: 1.2,
+          color: ShareColors.textHint,
+        ),
+        contentPadding: EdgeInsets.symmetric(vertical: useGlass ? 10 : 8),
       ),
     );
     final body = _showSuggestions
@@ -485,7 +508,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             Positioned.fill(
               child: Padding(
                 padding: EdgeInsets.only(top: topPad + 54),
-                child: body,
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: body,
+                ),
               ),
             ),
             Positioned(

@@ -6,6 +6,7 @@ import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
+import '../widgets/liquid_glass.dart';
 import 'user_page.dart';
 
 /// 1:1 复刻 `EditProfileActivity`（编辑昵称 / 简介 / 性别 / 更换头像）。
@@ -81,8 +82,17 @@ class _EditProfilePageState extends State<EditProfilePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = isShareLiquidGlassActive(context);
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '编辑资料',
+      trailing: ShareGlassTextPillButton(
+        label: _saving ? '保存中…' : '保存',
+        emphasized: true,
+        loading: _saving,
+        onTap: _saving ? null : _save,
+      ),
+      classicAppBar: AppBar(
         title: const Text('编辑资料'),
         actions: [
           TextButton(
@@ -293,7 +303,7 @@ class _MyFriendPageState extends State<MyFriendPage> {
   }
 
   Future<void> _manageUser(User u) async {
-    final action = await showModalBottomSheet<String>(
+    final action = await showShareGlassBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
@@ -365,8 +375,12 @@ class _MyFriendPageState extends State<MyFriendPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.showFollowers ? '粉丝列表' : '我的关注')),
+    final useGlass = isShareLiquidGlassActive(context);
+    final title = widget.showFollowers ? '粉丝列表' : '我的关注';
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: title,
+      classicAppBar: AppBar(title: Text(title)),
       body: _loading
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
           : (_error != null

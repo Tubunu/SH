@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 1:1 复刻原版 `SettingAboutActivity` (`C0512Mb`)：
 /// 连点 3 次版本号解锁隐藏实验室模式、捐赠对话框 (支付宝链接)、使用手册、历史版本、协议许可。
@@ -38,9 +39,12 @@ class _AboutPageState extends ConsumerState<AboutPage> {
   @override
   Widget build(BuildContext context) {
     final unlocked = ref.watch(settingsProvider).developerUnlocked;
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('关于')),
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '关于',
+      classicAppBar: AppBar(title: const Text('关于')),
       body: ListView(
         children: [
           Container(

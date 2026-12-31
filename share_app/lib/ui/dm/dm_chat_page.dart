@@ -11,6 +11,7 @@ import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
 import '../common/segment_actions.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/weibo_rich_text.dart';
 
 /// 私信 / 群聊对话 — the original `DirectMessageChatActivity`.
@@ -226,42 +227,30 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
   @override
   Widget build(BuildContext context) {
     final canOpenPeer = !widget.isGroup && widget.uid.isNotEmpty && widget.uid != '0';
-    return Scaffold(
-      backgroundColor: ShareColors.pageBg,
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: canOpenPeer
-              ? () => _openUser(
-                    widget.uid,
-                    name: widget.peerName,
-                    avatar: widget.peerAvatar,
-                  )
-              : null,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: SizedBox(
-                width: 28,
-                height: 28,
-                child: widget.peerAvatar.isNotEmpty
-                    ? shareNetworkImage(
-                        widget.peerAvatar,
-                        fit: BoxFit.cover,
-                        cacheWidth: 90,
-                    errorBuilder: (_, _, _) => ColoredBox(
-                          color: ShareColors.placeholder,
-                          child: Icon(
-                            widget.isGroup ? Icons.group : Icons.person,
-                            size: 15,
-                            color: ShareColors.textHint,
-                          ),
-                        ),
-                      )
-                    : ColoredBox(
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final titleRow = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: canOpenPeer
+          ? () => _openUser(
+                widget.uid,
+                name: widget.peerName,
+                avatar: widget.peerAvatar,
+              )
+          : null,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: widget.peerAvatar.isNotEmpty
+                  ? shareNetworkImage(
+                      widget.peerAvatar,
+                      fit: BoxFit.cover,
+                      cacheWidth: 90,
+                      errorBuilder: (_, _, _) => ColoredBox(
                         color: ShareColors.placeholder,
                         child: Icon(
                           widget.isGroup ? Icons.group : Icons.person,
@@ -269,39 +258,70 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                           color: ShareColors.textHint,
                         ),
                       ),
-              ),
+                    )
+                  : ColoredBox(
+                      color: ShareColors.placeholder,
+                      child: Icon(
+                        widget.isGroup ? Icons.group : Icons.person,
+                        size: 15,
+                        color: ShareColors.textHint,
+                      ),
+                    ),
             ),
-            const SizedBox(width: 8),
-            if (widget.isGroup) ...[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                margin: const EdgeInsets.only(right: 6),
-                decoration: BoxDecoration(
-                  color: ShareColors.accent.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Text(
-                  '群',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: ShareColors.accent,
-                  ),
-                ),
+          ),
+          const SizedBox(width: 8),
+          if (widget.isGroup) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              margin: const EdgeInsets.only(right: 6),
+              decoration: BoxDecoration(
+                color: ShareColors.accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(3),
               ),
-            ],
-            Flexible(
               child: Text(
-                widget.peerName.isEmpty
-                    ? (widget.isGroup ? '群聊' : '私信')
-                    : widget.peerName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                '群',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: ShareColors.accent,
+                ),
               ),
             ),
           ],
+          Flexible(
+            child: Text(
+              widget.peerName.isEmpty
+                  ? (widget.isGroup ? '群聊' : '私信')
+                  : widget.peerName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: useGlass
+                  ? TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w600,
+                      color: ShareColors.textPrimary,
+                    )
+                  : null,
+            ),
           ),
-        ),
+        ],
+      ),
+    );
+
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      backgroundColor: ShareColors.pageBg,
+      title: titleRow,
+      trailing: ShareLiquidGlassButton(
+        width: 44,
+        height: 44,
+        tooltip: '刷新消息',
+        onTap: _load,
+        child: Icon(Icons.refresh_rounded, size: 21, color: ShareColors.textPrimary),
+      ),
+      classicAppBar: AppBar(
+        titleSpacing: 0,
+        title: titleRow,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh, size: 20),
@@ -313,7 +333,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
       body: Column(
         children: [
           Expanded(child: _body()),
-          _inputBar(),
+          _inputBar(useGlass: useGlass),
         ],
       ),
     );
@@ -572,7 +592,68 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
     );
   }
 
-  Widget _inputBar() {
+  Widget _inputBar({bool useGlass = false}) {
+    final field = TextField(
+      controller: _input,
+      focusNode: _focus,
+      minLines: 1,
+      maxLines: 4,
+      textAlignVertical: TextAlignVertical.center,
+      textInputAction: ref.read(settingsProvider).dmEnterToSend
+          ? TextInputAction.send
+          : TextInputAction.newline,
+      onSubmitted:
+          ref.read(settingsProvider).dmEnterToSend ? (_) => _send() : null,
+      style: TextStyle(fontSize: 15, height: 1.25, color: ShareColors.textPrimary),
+      decoration: InputDecoration(
+        isDense: true,
+        border: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(vertical: 10),
+        hintText: '发消息…',
+        hintStyle: TextStyle(fontSize: 15, height: 1.25, color: ShareColors.textHint),
+      ),
+    );
+
+    if (useGlass) {
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: ShareLiquidGlass(
+                  capsule: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                  child: field,
+                ),
+              ),
+              const SizedBox(width: 8),
+              ShareLiquidGlassButton(
+                width: 44,
+                height: 44,
+                tintColor: _sending
+                    ? null
+                    : ShareColors.accent.withValues(alpha: 0.88),
+                onTap: _sending ? null : _send,
+                child: _sending
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.send_rounded, size: 19, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return SafeArea(
       top: false,
       child: Container(
@@ -591,25 +672,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                   borderRadius: BorderRadius.circular(18),
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: TextField(
-                  controller: _input,
-                  focusNode: _focus,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: ref.read(settingsProvider).dmEnterToSend
-                      ? TextInputAction.send
-                      : TextInputAction.newline,
-                  onSubmitted:
-                      ref.read(settingsProvider).dmEnterToSend ? (_) => _send() : null,
-                  style: TextStyle(fontSize: 15, color: ShareColors.textPrimary),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                    hintText: '发消息…',
-                    hintStyle: TextStyle(fontSize: 15, color: ShareColors.textHint),
-                  ),
-                ),
+                child: field,
               ),
             ),
             const SizedBox(width: 8),

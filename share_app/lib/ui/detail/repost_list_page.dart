@@ -9,6 +9,7 @@ import '../common/share_actions.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'status_detail_page.dart';
 
 /// 转发列表独立页 —— `RepostListActivity`.
@@ -20,8 +21,12 @@ class RepostListPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Scaffold(
-      appBar: AppBar(title: Text('转发 ${formatCount(status.reposts)}')),
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final title = '转发 ${formatCount(status.reposts)}';
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: title,
+      classicAppBar: AppBar(title: Text(title)),
       body: RepostTabList(statusId: status.id),
     );
   }

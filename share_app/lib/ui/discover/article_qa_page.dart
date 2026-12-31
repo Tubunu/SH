@@ -10,6 +10,7 @@ import '../common/share_actions.dart';
 import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/weibo_rich_text.dart';
 
 /// 1:1 复刻 `HotStatusActivity`：依托 `/2/guest/login` + `/2/statuses/unread_hot_timeline`
@@ -83,8 +84,11 @@ class _HotStatusPageState extends ConsumerState<HotStatusPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('热门微博')),
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '热门微博',
+      classicAppBar: AppBar(title: const Text('热门微博')),
       body: Column(
         children: [
           Container(
@@ -232,8 +236,10 @@ class _ArticlePageState extends State<ArticlePage> {
     final author = '${_data?['userinfo']?['screen_name'] ?? _data?['author'] ?? ''}';
     final cover = '${_data?['cover_image']?['url'] ?? _data?['cover'] ?? ''}';
 
-    return Scaffold(
-      appBar: AppBar(title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+    return ShareGlassScaffold(
+      useGlass: isShareLiquidGlassActive(context),
+      titleText: title,
+      classicAppBar: AppBar(title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
       body: _loading
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
           : (_error != null
@@ -340,8 +346,10 @@ class _QaPageState extends State<QaPage> {
     final answer = '${_data?['answer_content'] ?? _data?['content'] ?? ''}';
     final answerer = '${_data?['answer_user']?['screen_name'] ?? ''}';
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('微博问答')),
+    return ShareGlassScaffold(
+      useGlass: isShareLiquidGlassActive(context),
+      titleText: '微博问答',
+      classicAppBar: AppBar(title: const Text('微博问答')),
       body: _loading
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
           : (_error != null
@@ -452,8 +460,10 @@ class _CardListPageState extends State<CardListPage> {
       }
     }
 
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+    return ShareGlassScaffold(
+      useGlass: isShareLiquidGlassActive(context),
+      titleText: widget.title,
+      classicAppBar: AppBar(title: Text(widget.title)),
       body: _loading
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
           : (_error != null

@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../core/session.dart';
+import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'qr_scan_page.dart';
 
 /// 1:1 复刻原版完整登录中心 (`WeiboWebAuthorizeActivity` + `WeiboSmsVerifyActivity` +
@@ -283,8 +285,42 @@ class _LoginPageState extends ConsumerState<LoginPage>
   @override
   Widget build(BuildContext context) {
     final canPop = Navigator.of(context).canPop();
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      leading: canPop ? const ShareGlassBackButton() : null,
+      titleText: '登录微博账号',
+      trailing: ShareGlassActionPill(
+        children: [
+          ShareGlassActionPill.iconButton(
+            icon: Icons.qr_code_scanner_rounded,
+            iconSize: 21,
+            tooltip: '扫码登录/解析二维码',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const QrScanPage()),
+            ),
+          ),
+          ShareGlassActionPill.iconButton(
+            icon: Icons.help_outline_rounded,
+            iconSize: 21,
+            tooltip: '登录疑问',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const InAppWebPage(
+                  url:
+                      'https://kefu.weibo.com/?entry=client&sinainternalbrowser=topnav&showmenu=1&share_menu=1&lang=zh_CN',
+                  title: '登录疑问',
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      glassBottom: ShareGlassTabBar(
+        controller: _tabs,
+        tabs: const ['网页授权', '短信登录', 'Cookie'],
+      ),
+      classicAppBar: AppBar(
         title: const Text('登录微博账号'),
         leading: canPop ? const BackButton() : null,
         actions: [

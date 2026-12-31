@@ -4,11 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/models.dart';
 import '../../core/session.dart';
+import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../common/share_actions.dart';
 import '../detail/status_detail_page.dart';
 import '../feed/status_card.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 我的收藏 — `/ajax/favorites/all_fav`.
 class FavoritesPage extends ConsumerStatefulWidget {
@@ -120,8 +122,11 @@ class _FavoritesPageState extends ConsumerState<FavoritesPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('我的收藏')),
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '我的收藏',
+      classicAppBar: AppBar(title: const Text('我的收藏')),
       body: RefreshIndicator(
         color: ShareColors.accent,
         onRefresh: _load,

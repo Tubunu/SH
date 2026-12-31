@@ -250,10 +250,10 @@ class SettingsPage extends ConsumerWidget {
 
   Future<void> _exportConfigSheet(BuildContext context, WidgetRef ref) async {
     final jsonStr = ref.read(settingsProvider.notifier).exportConfigJson();
-    await showModalBottomSheet<void>(
+    await showShareGlassBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
@@ -358,10 +358,10 @@ class SettingsPage extends ConsumerWidget {
     final controller = TextEditingController();
     String? errorMsg;
 
-    await showModalBottomSheet<void>(
+    await showShareGlassBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
@@ -462,7 +462,7 @@ class SettingsPage extends ConsumerWidget {
   }
 
   void _shareSheet(BuildContext context) {
-    showModalBottomSheet<void>(
+    showShareGlassBottomSheet<void>(
       context: context,
       builder: (ctx) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),

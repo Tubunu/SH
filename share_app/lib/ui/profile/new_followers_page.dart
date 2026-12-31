@@ -4,6 +4,7 @@ import '../../core/api.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/models.dart';
 import '../app_theme.dart';
+import '../widgets/liquid_glass.dart';
 import 'user_page.dart';
 
 /// 新增粉丝 —— 原版 `MyFollowersActivity`（`relate=fans&newFollowerCount=`）。
@@ -147,8 +148,11 @@ class _NewFollowersPageState extends State<NewFollowersPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('新增粉丝')),
+    final useGlass = isShareLiquidGlassActive(context);
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '新增粉丝',
+      classicAppBar: AppBar(title: const Text('新增粉丝')),
       body: _buildBody(),
     );
   }

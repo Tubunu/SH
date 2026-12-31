@@ -9,6 +9,7 @@ import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../media/gallery_page.dart';
+import '../widgets/liquid_glass.dart';
 import 'segment_actions.dart';
 import 'share_actions.dart';
 
@@ -156,21 +157,37 @@ class _InAppWebPageState extends ConsumerState<InAppWebPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    void openExternal() {
+      final s = ref.read(settingsProvider);
+      ShareCore.instance.openExternalUrl(
+        widget.url,
+        useCustomTabs: s.customTabsUi,
+        toolbarColor: ShareColors.toolbarBg.toARGB32(),
+      );
+    }
+
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: widget.title,
+      trailing: ShareLiquidGlassButton(
+        width: 44,
+        height: 44,
+        tooltip: '在外部浏览器打开',
+        onTap: openExternal,
+        child: Icon(
+          Icons.open_in_new_rounded,
+          size: 20,
+          color: ShareColors.textPrimary,
+        ),
+      ),
+      classicAppBar: AppBar(
         title: Text(widget.title),
         actions: [
           IconButton(
             tooltip: '在外部浏览器打开',
             icon: const Icon(Icons.open_in_new_rounded, size: 20),
-            onPressed: () {
-              final s = ref.read(settingsProvider);
-              ShareCore.instance.openExternalUrl(
-                widget.url,
-                useCustomTabs: s.customTabsUi,
-                toolbarColor: ShareColors.toolbarBg.toARGB32(),
-              );
-            },
+            onPressed: openExternal,
           ),
         ],
       ),

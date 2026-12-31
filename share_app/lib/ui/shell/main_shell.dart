@@ -684,10 +684,16 @@ class _MainShellState extends ConsumerState<MainShell>
     required bool hideHotTab,
     required int unread,
   }) {
+    final screenW = MediaQuery.sizeOf(context).width;
+    // Match QQ iOS 26/27 compact centered 3-tab glass pill (~66% width -> ~268pt).
+    final dockWidth = math.min(
+      math.max(screenW - 44.0, 180.0),
+      hideHotTab ? 196.0 : 268.0,
+    );
     final tabCapsule = ShareLiquidGlass(
       key: const ValueKey('liquid_glass_bottom_bar'),
       capsule: true,
-      height: 62,
+      height: 60,
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
       child: Row(
         key: const ValueKey('main_bottom_bar'),
@@ -698,7 +704,7 @@ class _MainShellState extends ConsumerState<MainShell>
             iconBuilder: (selected, color) => _TimelinePulseIcon(
               color: color,
               selected: selected,
-              size: const Size(25, 21),
+              size: const Size(24, 20),
             ),
           ),
           _glassTab(
@@ -707,7 +713,7 @@ class _MainShellState extends ConsumerState<MainShell>
             badge: unread > 0 ? (unread > 99 ? '99+' : '$unread') : null,
             iconBuilder: (selected, color) => Icon(
               selected ? Icons.mail : Icons.mail_outline,
-              size: 24,
+              size: 23,
               color: color,
             ),
           ),
@@ -719,7 +725,7 @@ class _MainShellState extends ConsumerState<MainShell>
                 selected
                     ? Icons.local_fire_department
                     : Icons.local_fire_department_outlined,
-                size: 24,
+                size: 23,
                 color: color,
               ),
             ),
@@ -728,8 +734,8 @@ class _MainShellState extends ConsumerState<MainShell>
     );
 
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
+      child: SizedBox(
+        width: dockWidth,
         child: tabCapsule,
       ),
     );

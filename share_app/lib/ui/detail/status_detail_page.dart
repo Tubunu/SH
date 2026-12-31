@@ -357,35 +357,35 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         : const <Widget>[];
     final repostSlivers = _visited.contains(0) ? headSlivers : const <Widget>[];
     final likersSlivers = _visited.contains(2) ? headSlivers : const <Widget>[];
+    void onMoreAction(String action) {
+      switch (action) {
+        case 'edit_history':
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => EditHistoryPage(status: _status),
+            ),
+          );
+        case 'long_image':
+          _openLongImage();
+        case 'copy':
+          ShareActions.copyText(context, _status.textRaw, toast: '微博内容已复制');
+        case 'link':
+          ShareActions.copyText(
+            context,
+            ShareActions.statusLink(_status),
+            toast: '链接已复制',
+          );
+        case 'share':
+          ShareActions.shareStatus(
+            context,
+            _status,
+            settings: ref.read(settingsProvider),
+          );
+      }
+    }
+
     final moreMenu = PopupMenuButton<String>(
-      padding: useGlass ? EdgeInsets.zero : const EdgeInsets.all(8.0),
-      icon: useGlass ? Icon(Icons.more_vert, size: 21, color: ShareColors.textPrimary) : null,
-      onSelected: (action) {
-        switch (action) {
-          case 'edit_history':
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => EditHistoryPage(status: _status),
-              ),
-            );
-          case 'long_image':
-            _openLongImage();
-          case 'copy':
-            ShareActions.copyText(context, _status.textRaw, toast: '微博内容已复制');
-          case 'link':
-            ShareActions.copyText(
-              context,
-              ShareActions.statusLink(_status),
-              toast: '链接已复制',
-            );
-          case 'share':
-            ShareActions.shareStatus(
-              context,
-              _status,
-              settings: ref.read(settingsProvider),
-            );
-        }
-      },
+      onSelected: onMoreAction,
       itemBuilder: (_) => [
         if (_status.isEdited)
           const PopupMenuItem(value: 'edit_history', child: Text('查看编辑历史')),
@@ -393,6 +393,38 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
         const PopupMenuItem(value: 'copy', child: Text('复制全文')),
         const PopupMenuItem(value: 'link', child: Text('复制链接')),
         const PopupMenuItem(value: 'share', child: Text('分享微博')),
+      ],
+    );
+
+    final glassMoreMenu = ShareGlassPopupMenuButton<String>(
+      onSelected: onMoreAction,
+      itemBuilder: (_) => [
+        if (_status.isEdited)
+          const ShareGlassMenuItem(
+            value: 'edit_history',
+            label: '查看编辑历史',
+            icon: Icons.history_rounded,
+          ),
+        const ShareGlassMenuItem(
+          value: 'long_image',
+          label: '生成长图',
+          icon: Icons.image_outlined,
+        ),
+        const ShareGlassMenuItem(
+          value: 'copy',
+          label: '复制全文',
+          icon: Icons.copy_rounded,
+        ),
+        const ShareGlassMenuItem(
+          value: 'link',
+          label: '复制链接',
+          icon: Icons.link_rounded,
+        ),
+        const ShareGlassMenuItem(
+          value: 'share',
+          label: '分享微博',
+          icon: Icons.ios_share_rounded,
+        ),
       ],
     );
 
@@ -442,7 +474,7 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                       tooltip: '生成长图',
                       onPressed: _openLongImage,
                     ),
-                    SizedBox(width: 44, height: 44, child: moreMenu),
+                    glassMoreMenu,
                   ],
                 ),
               ),
@@ -644,9 +676,9 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
   }
 
   void _repostMenu() {
-    showModalBottomSheet<void>(
+    showShareGlassBottomSheet<void>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1309,15 +1341,17 @@ class _StatusDetailPageState extends ConsumerState<StatusDetailPage> {
                   controller: _input,
                   focusNode: _inputFocus,
                   textInputAction: TextInputAction.send,
+                  textAlignVertical: TextAlignVertical.center,
                   onSubmitted: (_) => _sendComment(),
-                  style: const TextStyle(fontSize: 14),
+                  style: const TextStyle(fontSize: 14, height: 1.2),
                   decoration: InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
                     hintText: reply != null
                         ? '回复 @${reply.user?.displayName ?? ''}…'
                         : '写评论…',
-                    hintStyle: TextStyle(fontSize: 14, color: ShareColors.textHint),
+                    hintStyle: TextStyle(fontSize: 14, height: 1.2, color: ShareColors.textHint),
                   ),
                 ),
               ),

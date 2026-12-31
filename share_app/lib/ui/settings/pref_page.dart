@@ -9,6 +9,7 @@ import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/share_actions.dart';
 import '../feed/status_card.dart';
+import '../widgets/liquid_glass.dart';
 import 'about_page.dart';
 import 'history_page.dart';
 import 'keyword_page.dart';
@@ -63,8 +64,10 @@ class PrefPageView extends ConsumerWidget {
     final groups = [...page.groups, ...extra];
     final items = groups.expand((g) => g.items).where((i) => i.kind != PrefKind.nav);
 
-    return Scaffold(
-      appBar: AppBar(title: Text(page.title)),
+    return ShareGlassScaffold(
+      useGlass: settings.useLiquidGlass,
+      titleText: page.title,
+      classicAppBar: AppBar(title: Text(page.title)),
       body: Column(
         children: [
           if (page.key == 'card')
@@ -548,7 +551,7 @@ Future<void> openRoute(
   }
 
   if (!context.mounted) return;
-  await showModalBottomSheet<void>(
+  await showShareGlassBottomSheet<void>(
     context: context,
     builder: (ctx) => Padding(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
@@ -600,9 +603,10 @@ Future<void> _openDrawerMenuEditor(
   }
   final hidden = {...settings.drawerHiddenKeys};
 
-  await showModalBottomSheet<void>(
+  await showShareGlassBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    constrainHeight: false,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setLocal) => DraggableScrollableSheet(
         initialChildSize: 0.72,
@@ -752,10 +756,10 @@ const _tailPresets = <({String value, String label, String subtitle})>[
 /// Weibo.intl) as well as free-form custom tail text.
 Future<String?> showPublishTailPicker(BuildContext context, String currentRaw) async {
   final current = currentRaw.trim();
-  final picked = await showModalBottomSheet<String>(
+  final picked = await showShareGlassBottomSheet<String>(
     context: context,
-    backgroundColor: ShareColors.cardBg,
-    shape: const RoundedRectangleBorder(
+    classicBackgroundColor: ShareColors.cardBg,
+    classicShape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
     ),
     builder: (ctx) {

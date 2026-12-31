@@ -6,12 +6,13 @@ import '../../core/emotions.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/offline_emoticons.dart';
 import '../app_theme.dart';
+import '../widgets/liquid_glass.dart';
 
 /// Opens the offline-first 4-tab EmojiPanel modal bottom sheet.
 Future<void> showEmojiPanel(BuildContext context, ValueChanged<String> onPick) {
-  return showModalBottomSheet<void>(
+  return showShareGlassBottomSheet<void>(
     context: context,
-    backgroundColor: ShareColors.cardBg,
+    classicBackgroundColor: ShareColors.cardBg,
     isScrollControlled: true,
     builder: (_) => EmojiPanel(onPick: onPick),
   );

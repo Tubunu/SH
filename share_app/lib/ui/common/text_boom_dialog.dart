@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/models.dart';
 import '../app_theme.dart';
 import '../search/search_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 1:1 复刻 `TextDetailActivity`（文本大爆炸 / 自由复制分词面板）：
 /// 将中文按常用字词片段、英文/数字/@/话题/链接按完整 token 切分，支持点选、全选、复制选中或直接搜索。
@@ -14,11 +15,11 @@ class TextBoomDialog extends StatefulWidget {
 
   static Future<void> show(BuildContext context, String text) {
     final plain = RichTextParser.toPlain(text).trim();
-    return showModalBottomSheet(
+    return showShareGlassBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: ShareColors.cardBg,
-      shape: const RoundedRectangleBorder(
+      classicBackgroundColor: ShareColors.cardBg,
+      classicShape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (_) => TextBoomDialog(text: plain.isEmpty ? text : plain),

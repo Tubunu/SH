@@ -211,45 +211,72 @@ class _UserPageState extends ConsumerState<UserPage> {
     final name = _user?.name ?? widget.initialName ?? '主页';
     final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final topPad = MediaQuery.paddingOf(context).top;
-    final moreMenu = PopupMenuButton<String>(
-      padding: useGlass ? EdgeInsets.zero : const EdgeInsets.all(8.0),
-      icon: useGlass ? Icon(Icons.more_vert, size: 21, color: ShareColors.textPrimary) : null,
-      onSelected: (v) async {
-        if (v == 'friends') {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => MyFriendPage(uid: widget.uid)),
+    Future<void> onMoreAction(String v) async {
+      if (v == 'friends') {
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => MyFriendPage(uid: widget.uid)),
+        );
+      } else if (v == 'followers') {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => MyFriendPage(uid: widget.uid, showFollowers: true),
+          ),
+        );
+      } else if (v == 'block' || v == 'unblock') {
+        try {
+          await ShareCore.instance.blockUser(
+            widget.uid,
+            block: v == 'block',
           );
-        } else if (v == 'followers') {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => MyFriendPage(uid: widget.uid, showFollowers: true),
-            ),
-          );
-        } else if (v == 'block' || v == 'unblock') {
-          try {
-            await ShareCore.instance.blockUser(
-              widget.uid,
-              block: v == 'block',
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(v == 'block' ? '已拉黑该用户' : '已取消拉黑')),
             );
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(v == 'block' ? '已拉黑该用户' : '已取消拉黑')),
-              );
-            }
-          } catch (e) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('操作失败：$e')),
-              );
-            }
+          }
+        } catch (e) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('操作失败：$e')),
+            );
           }
         }
-      },
+      }
+    }
+
+    final moreMenu = PopupMenuButton<String>(
+      onSelected: onMoreAction,
       itemBuilder: (_) => const [
         PopupMenuItem(value: 'friends', child: Text('查看 TA 的关注')),
         PopupMenuItem(value: 'followers', child: Text('查看 TA 的粉丝')),
         PopupMenuItem(value: 'block', child: Text('加入黑名单')),
         PopupMenuItem(value: 'unblock', child: Text('移出黑名单')),
+      ],
+    );
+
+    final glassMoreMenu = ShareGlassPopupMenuButton<String>(
+      onSelected: onMoreAction,
+      itemBuilder: (_) => const [
+        ShareGlassMenuItem(
+          value: 'friends',
+          label: '查看 TA 的关注',
+          icon: Icons.people_outline_rounded,
+        ),
+        ShareGlassMenuItem(
+          value: 'followers',
+          label: '查看 TA 的粉丝',
+          icon: Icons.group_outlined,
+        ),
+        ShareGlassMenuItem(
+          value: 'block',
+          label: '加入黑名单',
+          icon: Icons.block_rounded,
+          destructive: true,
+        ),
+        ShareGlassMenuItem(
+          value: 'unblock',
+          label: '移出黑名单',
+          icon: Icons.check_circle_outline_rounded,
+        ),
       ],
     );
 
@@ -302,7 +329,7 @@ class _UserPageState extends ConsumerState<UserPage> {
                         ),
                       ),
                     ),
-                    SizedBox(width: 44, height: 44, child: moreMenu),
+                    glassMoreMenu,
                   ],
                 ),
               ),

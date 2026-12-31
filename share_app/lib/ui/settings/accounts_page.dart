@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api.dart';
 import '../../core/image_disk_cache.dart';
 import '../../core/session.dart';
+import '../../core/settings.dart';
 import '../app_theme.dart';
 import '../login/login_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 账号管理 — mirrors the original app's multi-account switcher. The native
 /// layer keeps every account's cookie jar on disk, so switching is instant and
@@ -86,8 +88,11 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('账号管理')),
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '账号管理',
+      classicAppBar: AppBar(title: const Text('账号管理')),
       body: _body(),
     );
   }

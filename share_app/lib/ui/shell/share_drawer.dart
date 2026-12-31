@@ -27,6 +27,7 @@ import '../settings/keyword_page.dart';
 import '../settings/settings_page.dart';
 import '../stopic/stopic_page.dart';
 import '../theme/theme_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 当前登录账号的资料（封面、关注/粉丝/微博数）。游客为 `null`。
 final meProfileProvider = FutureProvider.autoDispose<User?>((ref) async {
@@ -537,9 +538,9 @@ class ShareDrawer extends ConsumerWidget {
   Future<void> _showAccountSheet(BuildContext context, WidgetRef ref) async {
     final accounts = await WeiboApi.instance.accounts();
     if (!context.mounted) return;
-    await showModalBottomSheet<void>(
+    await showShareGlassBottomSheet<void>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,

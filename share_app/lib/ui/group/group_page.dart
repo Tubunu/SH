@@ -4,6 +4,7 @@ import '../../core/api.dart';
 import '../../core/groups.dart';
 import '../../core/share_core.dart';
 import '../app_theme.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 分组管理 —— 原版 `GroupManageActivity`。
 ///
@@ -52,8 +53,27 @@ class _GroupPageState extends State<GroupPage> {
   @override
   Widget build(BuildContext context) {
     final set = _set;
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = isShareLiquidGlassActive(context);
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '分组管理',
+      trailing: ShareGlassActionPill(
+        children: [
+          ShareGlassActionPill.iconButton(
+            icon: Icons.create_new_folder_outlined,
+            iconSize: 21,
+            tooltip: '新建分组',
+            onPressed: _createGroup,
+          ),
+          ShareGlassActionPill.iconButton(
+            icon: Icons.refresh_rounded,
+            iconSize: 21,
+            tooltip: '刷新',
+            onPressed: _loading ? null : _load,
+          ),
+        ],
+      ),
+      classicAppBar: AppBar(
         title: const Text('分组管理'),
         actions: [
           IconButton(
@@ -225,9 +245,9 @@ class _GroupPageState extends State<GroupPage> {
       Navigator.of(context).pop(group);
       return;
     }
-    final action = await showModalBottomSheet<String>(
+    final action = await showShareGlassBottomSheet<String>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
+      classicBackgroundColor: ShareColors.cardBg,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,

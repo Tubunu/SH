@@ -326,10 +326,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   }
 
   Future<void> _pickVisible() async {
-    final picked = await showModalBottomSheet<int>(
+    final picked = await showShareGlassBottomSheet<int>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
-      shape: const RoundedRectangleBorder(
+      classicBackgroundColor: ShareColors.cardBg,
+      classicShape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
       ),
       builder: (ctx) => SafeArea(
@@ -553,6 +553,236 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
   @override
   Widget build(BuildContext context) {
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
+    final topPad = MediaQuery.paddingOf(context).top;
+    final titleText =
+        _progress.isEmpty ? (_isEditing ? '编辑微博' : '发微博') : _progress;
+
+    final editorArea = Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: TextField(
+              controller: _controller,
+              focusNode: _editorFocus,
+              autofocus: !useGlass &&
+                  !_isEditing &&
+                  (widget.initialText ?? '').isEmpty &&
+                  _images.isEmpty,
+              maxLines: null,
+              expands: true,
+              maxLength: 2000,
+              textAlignVertical: TextAlignVertical.top,
+              style: const TextStyle(fontSize: 16, height: 1.5),
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                counterText: '',
+                hintText: _isEditing ? '编辑微博正文…' : '分享新鲜事…',
+                hintStyle: TextStyle(fontSize: 16, color: ShareColors.textHint),
+              ),
+            ),
+          ),
+        ),
+        if (_isEditing && widget.editStatus?.retweeted != null)
+          _retweetPreview(widget.editStatus!.retweeted!),
+        if (_images.isNotEmpty) _imageGrid(),
+        if (_mentionUsers.isNotEmpty) _mentionStrip(),
+        if (!_isEditing &&
+            (_options.tail || ref.watch(settingsProvider).publishTail.isNotEmpty))
+          _tailHint(),
+        if (useGlass)
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: ShareLiquidGlass(
+                capsule: true,
+                height: 46,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(
+                  children: [
+                    _tool(Icons.image_outlined, '添加图片', onTap: _pickImages),
+                    const SizedBox(width: 14),
+                    _tool(Icons.emoji_emotions_outlined, '表情', onTap: _openEmoji),
+                    const SizedBox(width: 14),
+                    _tool(Icons.alternate_email, '插入 @', onTap: () => _insert('@')),
+                    const SizedBox(width: 14),
+                    _tool(Icons.tag, '插入 #话题#', onTap: () => _insert('##')),
+                    const SizedBox(width: 14),
+                    _tool(Icons.location_on_outlined, '附近地点', onTap: _pickPoi),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _visibilityPill(),
+                              const SizedBox(width: 8),
+                              ValueListenableBuilder<TextEditingValue>(
+                                valueListenable: _controller,
+                                builder: (context, value, _) => Text(
+                                  '${value.text.length}/2000',
+                                  style: TextStyle(
+                                      fontSize: 12, color: ShareColors.textHint),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: ShareColors.divider, width: 0.5)),
+            ),
+            child: Row(
+              children: [
+                _tool(Icons.image_outlined, '添加图片', onTap: _pickImages),
+                const SizedBox(width: 16),
+                _tool(Icons.emoji_emotions_outlined, '表情', onTap: _openEmoji),
+                const SizedBox(width: 16),
+                _tool(Icons.alternate_email, '插入 @', onTap: () => _insert('@')),
+                const SizedBox(width: 16),
+                _tool(Icons.tag, '插入 #话题#', onTap: () => _insert('##')),
+                const SizedBox(width: 16),
+                _tool(Icons.location_on_outlined, '附近地点', onTap: _pickPoi),
+                const SizedBox(width: 8),
+                // 右侧这组整体右对齐；窄屏（<360dp）时等比缩小，
+                // 而不是把「仅自己可见」截断或让整行溢出。
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _visibilityPill(),
+                          const SizedBox(width: 8),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _controller,
+                            builder: (context, value, _) => Text(
+                              '${value.text.length}/2000',
+                              style: TextStyle(
+                                  fontSize: 12, color: ShareColors.textHint),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SafeArea(top: false, child: SizedBox(height: 4)),
+        ],
+      ],
+    );
+
+    if (useGlass) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _close();
+        },
+        child: Scaffold(
+          backgroundColor: ShareColors.cardBg,
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: Padding(
+                  padding: EdgeInsets.only(top: topPad + 54),
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: true,
+                    child: editorArea,
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: ShareGlassTopBar(
+                  surfaceColor: ShareColors.cardBg,
+                  leading: ShareGlassTextPillButton(
+                    label: '取消',
+                    onTap: _sending ? null : _close,
+                  ),
+                  title: Text(
+                    titleText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      color: ShareColors.textPrimary,
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ShareLiquidGlassButton(
+                        width: 40,
+                        height: 40,
+                        tooltip: _isEditing ? '图片选项' : '更多选项',
+                        onTap: _sending ? null : _openOptions,
+                        child: Icon(
+                          Icons.more_horiz_rounded,
+                          size: 21,
+                          color: ShareColors.textPrimary,
+                        ),
+                      ),
+                      if (!_isEditing) ...[
+                        const SizedBox(width: 6),
+                        ShareLiquidGlassButton(
+                          width: 40,
+                          height: 40,
+                          tooltip: '存草稿',
+                          onTap: _sending ? null : _saveDraft,
+                          child: Icon(
+                            Icons.drafts_outlined,
+                            size: 19,
+                            color: ShareColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 6),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _controller,
+                        builder: (context, value, _) {
+                          final canSend =
+                              value.text.trim().isNotEmpty || _images.isNotEmpty;
+                          return ShareGlassTextPillButton(
+                            label: _isEditing ? '保存' : '发送',
+                            emphasized: true,
+                            loading: _sending,
+                            onTap: (!canSend || _sending) ? null : _send,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -561,7 +791,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       child: Scaffold(
         backgroundColor: ShareColors.cardBg,
         appBar: AppBar(
-          title: Text(_progress.isEmpty ? (_isEditing ? '编辑微博' : '发微博') : _progress),
+          title: Text(titleText),
           leading: TextButton(
             onPressed: _sending ? null : _close,
             child: Text('取消', style: TextStyle(color: ShareColors.textSecondary)),
@@ -607,87 +837,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             ),
           ],
         ),
-        body: Column(
-          children: [
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: TextField(
-                  controller: _controller,
-                  focusNode: _editorFocus,
-                  autofocus: !ref.read(settingsProvider).useLiquidGlass &&
-                      !_isEditing &&
-                      (widget.initialText ?? '').isEmpty &&
-                      _images.isEmpty,
-                  maxLines: null,
-                  expands: true,
-                  maxLength: 2000,
-                  textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontSize: 16, height: 1.5),
-                  decoration: InputDecoration(
-                    border: InputBorder.none,
-                    counterText: '',
-                    hintText: _isEditing ? '编辑微博正文…' : '分享新鲜事…',
-                    hintStyle: TextStyle(fontSize: 16, color: ShareColors.textHint),
-                  ),
-                ),
-              ),
-            ),
-            if (_isEditing && widget.editStatus?.retweeted != null)
-              _retweetPreview(widget.editStatus!.retweeted!),
-            if (_images.isNotEmpty) _imageGrid(),
-            if (_mentionUsers.isNotEmpty) _mentionStrip(),
-            if (!_isEditing &&
-                (_options.tail || ref.watch(settingsProvider).publishTail.isNotEmpty))
-              _tailHint(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: ShareColors.divider, width: 0.5)),
-              ),
-              child: Row(
-                children: [
-                  _tool(Icons.image_outlined, '添加图片', onTap: _pickImages),
-                  const SizedBox(width: 16),
-                  _tool(Icons.emoji_emotions_outlined, '表情', onTap: _openEmoji),
-                  const SizedBox(width: 16),
-                  _tool(Icons.alternate_email, '插入 @', onTap: () => _insert('@')),
-                  const SizedBox(width: 16),
-                  _tool(Icons.tag, '插入 #话题#', onTap: () => _insert('##')),
-                  const SizedBox(width: 16),
-                  _tool(Icons.location_on_outlined, '附近地点', onTap: _pickPoi),
-                  const SizedBox(width: 8),
-                  // 右侧这组整体右对齐；窄屏（<360dp）时等比缩小，
-                  // 而不是把「仅自己可见」截断或让整行溢出。
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _visibilityPill(),
-                            const SizedBox(width: 8),
-                            ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: _controller,
-                              builder: (context, value, _) => Text(
-                                '${value.text.length}/2000',
-                                style: TextStyle(
-                                    fontSize: 12, color: ShareColors.textHint),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SafeArea(top: false, child: SizedBox(height: 4)),
-          ],
-        ),
+        body: editorArea,
       ),
     );
   }
@@ -768,9 +918,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
   Future<void> _pickPoi() async {
     final qCtrl = TextEditingController();
-    final picked = await showModalBottomSheet<String>(
+    final picked = await showShareGlassBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      constrainHeight: false,
       builder: (ctx) {
         List<dynamic> pois = const [];
         var loading = false;

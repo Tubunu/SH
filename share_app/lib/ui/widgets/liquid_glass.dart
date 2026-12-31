@@ -6,14 +6,29 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/liquid_glass.dart';
+import '../../core/settings.dart';
 import '../app_theme.dart';
 
 /// Visual variant matching Apple's iOS 26+ `UIGlassEffect.Style`.
 enum LiquidGlassStyle {
   regular,
   clear,
+}
+
+/// Safely reads whether iOS 26/27 Liquid Glass UI is currently active without
+/// requiring callers to thread a `WidgetRef` into static sheet/menu helpers.
+bool isShareLiquidGlassActive(BuildContext context) {
+  if (!LiquidGlassCapability.instance.isSupported) return false;
+  try {
+    return ProviderScope.containerOf(context, listen: false)
+        .read(settingsProvider)
+        .useLiquidGlass;
+  } catch (_) {
+    return initialSettings.useLiquidGlass;
+  }
 }
 
 /// Propagates whether an ancestor tab or container is currently onscreen so
@@ -45,12 +60,15 @@ class LiquidGlassActiveScope extends InheritedWidget {
 ///
 /// Whenever ANY push, pop, interactive left-edge swipe-back, or mid-screen
 /// swipe-back is active on either this route or a route above it, [isRouteAtRest]
-/// flips to `false` synchronously on frame 0 so native `UiKitView`s and GPU
-/// backdrop blur shaders hibernate for the entire transition (locked 120fps).
+/// flips to `false` synchronously on frame 0 so native `UiKitView`s hibernate
+/// for the entire transition. When landing (`false -> true`), promotion defers
+/// by one post-frame callback so the final slide frame commits before attaching
+/// native `UiKitView`s.
 mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
   Animation<double>? _primaryAnim;
   Animation<double>? _secondaryAnim;
   bool _routeAtRest = true;
+  int _promoteToken = 0;
 
   bool get watchPrimaryRoute => true;
   bool get isRouteAtRest => _routeAtRest;
@@ -66,8 +84,25 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
 
   void _onRouteStatus(AnimationStatus _) {
     final next = _computeRouteAtRest();
-    if (next != _routeAtRest && mounted) {
-      setState(() => _routeAtRest = next);
+    if (!next) {
+      _promoteToken++;
+      if (_routeAtRest && mounted) {
+        setState(() => _routeAtRest = false);
+      }
+      return;
+    }
+    if (!_routeAtRest && mounted) {
+      if (LiquidGlassCapability.instance.isSimulatedInTest) {
+        setState(() => _routeAtRest = true);
+        return;
+      }
+      final token = ++_promoteToken;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || token != _promoteToken) return;
+        if (_computeRouteAtRest() && !_routeAtRest) {
+          setState(() => _routeAtRest = true);
+        }
+      });
     }
   }
 
@@ -104,6 +139,7 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
 
   @override
   void dispose() {
+    _promoteToken++;
     _detachRouteListeners();
     super.dispose();
   }
@@ -116,10 +152,9 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
 /// - Hibernates offscreen when [LiquidGlassActiveScope.isActiveOf] is `false`.
 /// - Hibernates on BOTH the pushing/popping route AND the route underneath
 ///   during every push, pop, and interactive swipe-back gesture (`0` live
-///   `UiKitView`s during slide transitions -> zero Hybrid Composition thread-merge
-///   stutter).
-/// - Uses luminous WeChat-inspired light/dark glass tint by default so surfaces
-///   stay bright and crisp over dark photos and videos.
+///   `UiKitView`s during slide transitions).
+/// - Uses luminous WeChat/QQ-inspired light/dark glass tint by default so
+///   surfaces stay bright and crisp over dark photos and videos.
 class ShareLiquidGlass extends StatefulWidget {
   final Widget child;
   final bool capsule;
@@ -135,7 +170,7 @@ class ShareLiquidGlass extends StatefulWidget {
   /// When `true` (default), renders a visually matched translucent Flutter
   /// surface during route push/pop/swipe-back transitions and promotes to the
   /// native `UiKitView` once the route settles. Set `false` for fast modal
-  /// popovers (e.g. group dropdown).
+  /// popovers and floating sheets.
   final bool deferUntilRouteSettled;
 
   const ShareLiquidGlass({
@@ -440,6 +475,340 @@ class ShareGlassActionPill extends StatelessWidget {
   }
 }
 
+/// Single option entry for [ShareGlassPopupMenuButton] and [showShareGlassPopoverMenu].
+class ShareGlassMenuItem<T> {
+  final T value;
+  final String label;
+  final IconData? icon;
+  final bool destructive;
+
+  const ShareGlassMenuItem({
+    required this.value,
+    required this.label,
+    this.icon,
+    this.destructive = false,
+  });
+}
+
+/// Opens a native iOS 26/27 Liquid Glass floating popover menu anchored cleanly
+/// beneath [anchorRect] (never obscuring the top glass trigger pill).
+Future<T?> showShareGlassPopoverMenu<T>({
+  required BuildContext context,
+  required List<ShareGlassMenuItem<T>> items,
+  Rect? anchorRect,
+  double width = 192.0,
+}) {
+  final media = MediaQuery.of(context);
+  final screenW = media.size.width;
+  final screenH = media.size.height;
+  final topPad = media.padding.top;
+  final dividerColor = (ShareColors.isDark ? Colors.white : Colors.black)
+      .withValues(alpha: ShareColors.isDark ? 0.10 : 0.07);
+
+  final top = anchorRect != null
+      ? math.min(anchorRect.bottom + 8.0, screenH - 180.0)
+      : topPad + 56.0;
+  final right = anchorRect != null
+      ? math.max(12.0, screenW - anchorRect.right)
+      : 14.0;
+  final alignRight = anchorRect == null || anchorRect.center.dx >= screenW * 0.45;
+  final left = alignRight ? null : math.max(12.0, anchorRect.left);
+
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '菜单',
+    barrierColor:
+        Colors.black.withValues(alpha: ShareColors.isDark ? 0.28 : 0.10),
+    transitionDuration: const Duration(milliseconds: 210),
+    transitionBuilder: (ctx, anim, _, child) {
+      final curved = CurvedAnimation(
+        parent: anim,
+        curve: Curves.easeOutQuart,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.88, end: 1.0).animate(curved),
+          alignment: alignRight ? Alignment.topRight : Alignment.topLeft,
+          child: child,
+        ),
+      );
+    },
+    pageBuilder: (ctx, _, _) {
+      return Stack(
+        children: [
+          Positioned(
+            top: top,
+            right: alignRight ? right : null,
+            left: alignRight ? null : left,
+            child: ShareLiquidGlass(
+              key: const ValueKey('liquid_glass_popover_menu'),
+              capsule: false,
+              borderRadius: 20,
+              deferUntilRouteSettled: false,
+              width: width,
+              constraints: BoxConstraints(
+                maxHeight: math.max(180.0, screenH - top - 32.0),
+              ),
+              tintColor: ShareColors.isDark
+                  ? const Color(0x8A1E1E24)
+                  : const Color(0x94FFFFFF),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < items.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 0.5,
+                          thickness: 0.5,
+                          color: dividerColor,
+                        ),
+                      InkWell(
+                        onTap: () => Navigator.of(ctx).pop(items[i].value),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 12.5,
+                          ),
+                          child: Row(
+                            children: [
+                              if (items[i].icon != null) ...[
+                                Icon(
+                                  items[i].icon,
+                                  size: 19,
+                                  color: items[i].destructive
+                                      ? Colors.redAccent
+                                      : ShareColors.textPrimary
+                                          .withValues(alpha: 0.82),
+                                ),
+                                const SizedBox(width: 11),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  items[i].label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w400,
+                                    color: items[i].destructive
+                                        ? Colors.redAccent
+                                        : ShareColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Drop-in Liquid Glass replacement for `PopupMenuButton` inside `ShareGlassActionPill`
+/// or as a standalone `44×44` circular glass orb.
+class ShareGlassPopupMenuButton<T> extends StatefulWidget {
+  final List<ShareGlassMenuItem<T>> Function(BuildContext context) itemBuilder;
+  final ValueChanged<T> onSelected;
+  final IconData icon;
+  final double iconSize;
+  final String tooltip;
+  final bool standalone;
+  final double menuWidth;
+
+  const ShareGlassPopupMenuButton({
+    super.key,
+    required this.itemBuilder,
+    required this.onSelected,
+    this.icon = Icons.more_horiz_rounded,
+    this.iconSize = 22.0,
+    this.tooltip = '更多',
+    this.standalone = false,
+    this.menuWidth = 192.0,
+  });
+
+  @override
+  State<ShareGlassPopupMenuButton<T>> createState() =>
+      _ShareGlassPopupMenuButtonState<T>();
+}
+
+class _ShareGlassPopupMenuButtonState<T>
+    extends State<ShareGlassPopupMenuButton<T>> {
+  final GlobalKey _triggerKey = GlobalKey();
+
+  Future<void> _open() async {
+    Rect? anchor;
+    final ro = _triggerKey.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.hasSize) {
+      final topLeft = ro.localToGlobal(Offset.zero);
+      anchor = topLeft & ro.size;
+    }
+    final items = widget.itemBuilder(context);
+    if (items.isEmpty) return;
+    final picked = await showShareGlassPopoverMenu<T>(
+      context: context,
+      items: items,
+      anchorRect: anchor,
+      width: widget.menuWidth,
+    );
+    if (picked != null && mounted) {
+      widget.onSelected(picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.standalone) {
+      return ShareLiquidGlassButton(
+        key: _triggerKey,
+        width: 44,
+        height: 44,
+        tooltip: widget.tooltip,
+        onTap: _open,
+        child: Icon(
+          widget.icon,
+          size: widget.iconSize,
+          color: ShareColors.textPrimary,
+        ),
+      );
+    }
+    return SizedBox(
+      key: _triggerKey,
+      width: 44,
+      height: 44,
+      child: ShareGlassActionPill.iconButton(
+        icon: widget.icon,
+        iconSize: widget.iconSize,
+        tooltip: widget.tooltip,
+        onPressed: _open,
+      ),
+    );
+  }
+}
+
+/// Presents a modal bottom sheet that automatically upgrades into a floating
+/// detached iOS 26/27 Liquid Glass sheet (`UIGlassEffect` + rounded `28pt`
+/// capsule + grab handle) when Liquid Glass UI is active, while keeping the
+/// classic Material `showModalBottomSheet` 100% untouched on Android / older iOS
+/// or when the user disables Liquid Glass.
+Future<T?> showShareGlassBottomSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool? useGlass,
+  bool isScrollControlled = false,
+  bool darkSurface = false,
+  bool constrainHeight = true,
+  Color? classicBackgroundColor,
+  ShapeBorder? classicShape,
+}) {
+  final glass = useGlass ?? isShareLiquidGlassActive(context);
+  if (!glass) {
+    return showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: classicBackgroundColor,
+      shape: classicShape,
+      isScrollControlled: isScrollControlled,
+      builder: builder,
+    );
+  }
+
+  final isDark = darkSurface || ShareColors.isDark;
+  final tint = isDark ? const Color(0x961D1D22) : const Color(0x9CFFFFFF);
+  final handleColor = (isDark ? Colors.white : Colors.black)
+      .withValues(alpha: isDark ? 0.24 : 0.16);
+
+  return showModalBottomSheet<T>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    barrierColor: Colors.black.withValues(alpha: isDark ? 0.42 : 0.20),
+    isScrollControlled: true,
+    useSafeArea: false,
+    builder: (ctx) {
+      final media = MediaQuery.of(ctx);
+      final bottomInset =
+          math.max(media.padding.bottom, media.viewInsets.bottom);
+      final maxH = math.max(240.0, media.size.height * 0.80);
+
+      Widget inner = MediaQuery.removePadding(
+        context: ctx,
+        removeTop: true,
+        removeBottom: true,
+        child: Builder(builder: builder),
+      );
+
+      Widget cardContent;
+      if (constrainHeight) {
+        cardContent = ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxH),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: handleColor,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Flexible(child: inner),
+              const SizedBox(height: 6),
+            ],
+          ),
+        );
+      } else {
+        cardContent = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: handleColor,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            Flexible(child: inner),
+          ],
+        );
+      }
+
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          12,
+          media.padding.top + 24,
+          12,
+          math.max(bottomInset, 10.0),
+        ),
+        child: ShareLiquidGlass(
+          key: const ValueKey('liquid_glass_bottom_sheet'),
+          capsule: false,
+          borderRadius: 28,
+          deferUntilRouteSettled: false,
+          tintColor: tint,
+          child: cardContent,
+        ),
+      );
+    },
+  );
+}
+
 /// WeChat-style seamless progressive top blur + smooth surface mist veil.
 ///
 /// Uses a two-pass separable 19-tap GLSL Gaussian fragment shader
@@ -448,8 +817,9 @@ class ShareGlassActionPill extends StatelessWidget {
 /// radius tapers pixel-continuously to exact `0.0` at the bottom edge with
 /// zero horizontal seams or stepped bands.
 ///
-/// Automatically pauses the GPU blur pass during route transitions and on
-/// offscreen kept-alive tabs so push/pop/swipe-back animations stay at 120fps.
+/// Stays active continuously across route transitions (preventing any flash
+/// when returning to a route), while hibernating offscreen kept-alive tabs via
+/// [LiquidGlassActiveScope].
 class ShareGlassProgressiveTopEdge extends StatefulWidget {
   static const String _shaderAsset = 'shaders/progressive_blur.frag';
 
@@ -487,8 +857,7 @@ class ShareGlassProgressiveTopEdge extends StatefulWidget {
 }
 
 class _ShareGlassProgressiveTopEdgeState
-    extends State<ShareGlassProgressiveTopEdge>
-    with _RouteAtRestMixin<ShareGlassProgressiveTopEdge> {
+    extends State<ShareGlassProgressiveTopEdge> {
   ImageFilter? _cachedFilter;
   double _cachedBandPx = -1;
   double _cachedRadiusPx = -1;
@@ -590,7 +959,6 @@ class _ShareGlassProgressiveTopEdgeState
     final useShader = ImageFilter.isShaderFilterSupported &&
         program != null &&
         scopeActive &&
-        isRouteAtRest &&
         widget.height > 1.0;
 
     ImageFilter? blurFilter;
@@ -696,6 +1064,63 @@ class ShareGlassBottomFade extends StatelessWidget {
   }
 }
 
+/// Sleek floating Liquid Glass segmented tab bar capsule for multi-tab pages
+/// (`NoticePage`, `StopicPage`, `HistoryPage`, `KeywordPage`, `LoginPage`).
+class ShareGlassTabBar extends StatelessWidget {
+  final TabController controller;
+  final List<String> tabs;
+  final bool isScrollable;
+
+  const ShareGlassTabBar({
+    super.key,
+    required this.controller,
+    required this.tabs,
+    this.isScrollable = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = ShareColors.isDark;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
+      child: ShareLiquidGlass(
+        key: const ValueKey('liquid_glass_tab_bar'),
+        capsule: true,
+        height: 40,
+        padding: const EdgeInsets.all(3),
+        child: TabBar(
+          controller: controller,
+          isScrollable: isScrollable,
+          tabAlignment: isScrollable ? TabAlignment.start : TabAlignment.fill,
+          dividerColor: Colors.transparent,
+          splashBorderRadius: BorderRadius.circular(999),
+          indicatorSize: TabBarIndicatorSize.tab,
+          indicator: BoxDecoration(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.18)
+                : Colors.black.withValues(alpha: 0.085),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          labelColor: ShareColors.accent,
+          unselectedLabelColor: ShareColors.textPrimary.withValues(alpha: 0.72),
+          labelStyle: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+          ),
+          unselectedLabelStyle: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w400,
+          ),
+          labelPadding: isScrollable
+              ? const EdgeInsets.symmetric(horizontal: 14)
+              : EdgeInsets.zero,
+          tabs: [for (final t in tabs) Tab(text: t, height: 34)],
+        ),
+      ),
+    );
+  }
+}
+
 /// Reusable WeChat-inspired iOS 26/27 floating top header:
 /// - Smooth pixel-continuous progressive top blur + mist veil (`ShareGlassProgressiveTopEdge`)
 /// - Clean centered bare title (no boxy glass pill around non-interactive text)
@@ -705,6 +1130,7 @@ class ShareGlassTopBar extends StatelessWidget {
   final Widget? title;
   final Widget? trailing;
   final Widget? bottom;
+  final double bottomHeight;
   final double barHeight;
   final Color? surfaceColor;
   final double blurTail;
@@ -715,9 +1141,10 @@ class ShareGlassTopBar extends StatelessWidget {
     this.title,
     this.trailing,
     this.bottom,
+    this.bottomHeight = 50.0,
     this.barHeight = 48.0,
     this.surfaceColor,
-    this.blurTail = 26.0,
+    this.blurTail = 24.0,
   });
 
   /// Total top clearance needed by the scrollable content beneath this bar.
@@ -731,7 +1158,7 @@ class ShareGlassTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final topPad = MediaQuery.paddingOf(context).top;
-    final bottomH = bottom != null ? 40.0 : 0.0;
+    final bottomH = bottom != null ? bottomHeight : 0.0;
     final totalBlurH = topPad + barHeight + bottomH + blurTail;
     final titleInset = trailing != null ? 112.0 : 58.0;
 
@@ -778,6 +1205,123 @@ class ShareGlassTopBar extends StatelessWidget {
   }
 }
 
+/// Drop-in Liquid Glass scaffold wrapper for secondary pages.
+///
+/// Automatically removes redundant `MediaQuery.padding.top` when offsetting
+/// [body] beneath the floating header so nested `ListView`s never get a double
+/// status-bar gap, while preserving the classic [Scaffold] + [AppBar] 100%
+/// untouched whenever [useGlass] is `false`.
+class ShareGlassScaffold extends StatelessWidget {
+  final bool useGlass;
+  final Color? backgroundColor;
+  final PreferredSizeWidget classicAppBar;
+  final Widget body;
+  final Widget? leading;
+  final Widget? title;
+  final String? titleText;
+  final Widget? trailing;
+  final Widget? glassBottom;
+  final double glassBottomHeight;
+  final Color? surfaceColor;
+  final Widget? floatingActionButton;
+  final Widget? bottomOverlay;
+  final bool padBodyTop;
+
+  const ShareGlassScaffold({
+    super.key,
+    required this.useGlass,
+    required this.classicAppBar,
+    required this.body,
+    this.backgroundColor,
+    this.leading,
+    this.title,
+    this.titleText,
+    this.trailing,
+    this.glassBottom,
+    this.glassBottomHeight = 50.0,
+    this.surfaceColor,
+    this.floatingActionButton,
+    this.bottomOverlay,
+    this.padBodyTop = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!useGlass) {
+      return Scaffold(
+        backgroundColor: backgroundColor,
+        appBar: classicAppBar,
+        body: body,
+        floatingActionButton: floatingActionButton,
+      );
+    }
+
+    final topPad = MediaQuery.paddingOf(context).top;
+    final headerClearance =
+        topPad + 48.0 + (glassBottom != null ? glassBottomHeight : 0.0) + 4.0;
+    final resolvedLeading = leading ??
+        (Navigator.of(context).canPop() ? const ShareGlassBackButton() : null);
+    final resolvedTitle = title ??
+        (titleText != null
+            ? Text(
+                titleText!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: ShareColors.textPrimary,
+                ),
+              )
+            : null);
+
+    final contentChild = padBodyTop
+        ? Padding(
+            padding: EdgeInsets.only(top: headerClearance),
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              child: body,
+            ),
+          )
+        : MediaQuery.removePadding(
+            context: context,
+            removeTop: true,
+            child: body,
+          );
+
+    return Scaffold(
+      backgroundColor: backgroundColor,
+      floatingActionButton: floatingActionButton,
+      body: Stack(
+        children: [
+          Positioned.fill(child: contentChild),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: ShareGlassTopBar(
+              leading: resolvedLeading,
+              title: resolvedTitle,
+              trailing: trailing,
+              bottom: glassBottom,
+              bottomHeight: glassBottomHeight,
+              surfaceColor: surfaceColor ?? backgroundColor,
+            ),
+          ),
+          if (bottomOverlay != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: bottomOverlay!,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Standard iOS 26/27 `44×44` circular Liquid Glass back button matching WeChat.
 class ShareGlassBackButton extends StatelessWidget {
   final VoidCallback? onTap;
@@ -796,6 +1340,54 @@ class ShareGlassBackButton extends StatelessWidget {
         size: 19,
         color: ShareColors.textPrimary,
       ),
+    );
+  }
+}
+
+/// Compact pill-shaped text button in Liquid Glass style (e.g. `发送`, `清空`, `保存`).
+class ShareGlassTextPillButton extends StatelessWidget {
+  final String label;
+  final VoidCallback? onTap;
+  final bool emphasized;
+  final bool loading;
+
+  const ShareGlassTextPillButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.emphasized = false,
+    this.loading = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null && !loading;
+    final fg = emphasized
+        ? (enabled ? Colors.white : Colors.white.withValues(alpha: 0.55))
+        : (enabled
+            ? ShareColors.textPrimary
+            : ShareColors.textPrimary.withValues(alpha: 0.4));
+    return ShareLiquidGlassButton(
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 15),
+      tintColor: emphasized
+          ? ShareColors.accent.withValues(alpha: enabled ? 0.88 : 0.42)
+          : null,
+      onTap: enabled ? onTap : null,
+      child: loading
+          ? SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+            )
+          : Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: emphasized ? FontWeight.w600 : FontWeight.w500,
+                color: fg,
+              ),
+            ),
     );
   }
 }
@@ -823,8 +1415,8 @@ Future<void> waitForRouteTransition(BuildContext context) {
 }
 
 /// Requests focus on [focusNode] only after the enclosing route's push transition
-/// completes, preventing the iOS keyboard animation from colliding with the
-/// page slide-in transition.
+/// completes and settles cleanly, preventing iOS third-party keyboards from
+/// colliding with route landing and native glass mounting.
 void requestFocusAfterRouteTransition(
   BuildContext context,
   FocusNode focusNode, {
@@ -836,6 +1428,14 @@ void requestFocusAfterRouteTransition(
     }
   }
 
+  void scheduleFocus() {
+    if (LiquidGlassCapability.instance.isSimulatedInTest) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => focusNow());
+      return;
+    }
+    Future<void>.delayed(const Duration(milliseconds: 85), focusNow);
+  }
+
   final route = ModalRoute.of(context);
   final anim = route?.animation;
   if (anim == null || anim.status == AnimationStatus.completed) {
@@ -845,7 +1445,7 @@ void requestFocusAfterRouteTransition(
   void listener(AnimationStatus status) {
     if (status == AnimationStatus.completed) {
       anim.removeStatusListener(listener);
-      WidgetsBinding.instance.addPostFrameCallback((_) => focusNow());
+      scheduleFocus();
     } else if (status == AnimationStatus.dismissed) {
       anim.removeStatusListener(listener);
     }

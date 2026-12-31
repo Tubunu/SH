@@ -286,10 +286,10 @@ class _CommentFloorPageState extends ConsumerState<CommentFloorPage> {
 
   void _showCommentActions(Comment c, {bool isRoot = false}) {
     final plain = RichTextParser.toPlain(c.textHtml).trim();
-    showModalBottomSheet<void>(
+    showShareGlassBottomSheet<void>(
       context: context,
-      backgroundColor: ShareColors.cardBg,
-      shape: const RoundedRectangleBorder(
+      classicBackgroundColor: ShareColors.cardBg,
+      classicShape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
       ),
       builder: (ctx) => SafeArea(

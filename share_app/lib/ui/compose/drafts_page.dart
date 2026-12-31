@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/drafts.dart';
 import '../app_theme.dart';
 import '../compose/compose_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 草稿箱 — local drafts, mirroring the original app's offline draft box.
 class DraftsPage extends StatefulWidget {
@@ -62,8 +63,20 @@ class _DraftsPageState extends State<DraftsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
+    final useGlass = isShareLiquidGlassActive(context);
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '草稿箱',
+      trailing: _drafts.isNotEmpty
+          ? ShareGlassTextPillButton(
+              label: '清空',
+              onTap: () async {
+                await DraftStore.clear();
+                if (mounted) _load();
+              },
+            )
+          : null,
+      classicAppBar: AppBar(
         title: const Text('草稿箱'),
         actions: [
           if (_drafts.isNotEmpty)

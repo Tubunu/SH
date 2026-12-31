@@ -5,6 +5,7 @@ import '../../core/share_core.dart';
 import '../app_theme.dart';
 import '../common/in_app_web_page.dart';
 import '../profile/user_page.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 1:1 复刻 `QRCodeScanActivity`（二维码链接确认 PC 登录 + 微博短链/主页解析）。
 class QrScanPage extends StatefulWidget {
@@ -85,8 +86,11 @@ class _QrScanPageState extends State<QrScanPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('扫码登录与链接解析')),
+    final useGlass = isShareLiquidGlassActive(context);
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '扫码登录与链接解析',
+      classicAppBar: AppBar(title: const Text('扫码登录与链接解析')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [

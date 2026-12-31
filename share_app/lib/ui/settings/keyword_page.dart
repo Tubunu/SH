@@ -7,6 +7,7 @@ import '../../core/settings.dart';
 import '../../core/share_core.dart';
 import '../../src/rust/api/share_api.dart' show BlacklistRuleDto;
 import '../app_theme.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 1:1 复刻 `CommonSearchActivity` / `C6634oooooooO` 黑名单与过滤三合一页：
 /// Tab 0: 屏蔽用户 (`type=0`)
@@ -191,14 +192,41 @@ class _KeywordPageState extends ConsumerState<KeywordPage>
 
   @override
   Widget build(BuildContext context) {
+    final useGlass = ref.watch(settingsProvider.select((s) => s.useLiquidGlass));
     final hint = switch (_tabs.index) {
       0 => '输入要屏蔽的博主 UID 或昵称',
       1 => '输入要屏蔽的关键词，回车添加',
       _ => '输入要屏蔽的微博来源尾巴（如：微博极速版）',
     };
 
-    return Scaffold(
-      appBar: AppBar(
+    return ShareGlassScaffold(
+      useGlass: useGlass,
+      titleText: '黑名单与内容屏蔽',
+      trailing: ShareGlassPopupMenuButton<String>(
+        standalone: true,
+        menuWidth: 224,
+        onSelected: (v) {
+          if (v == 'export') _exportBackup();
+          if (v == 'import') _importBackup();
+        },
+        itemBuilder: (_) => const [
+          ShareGlassMenuItem(
+            value: 'export',
+            label: '导出 .share_backup 备份',
+            icon: Icons.upload_file_outlined,
+          ),
+          ShareGlassMenuItem(
+            value: 'import',
+            label: '导入 .share_backup 备份',
+            icon: Icons.download_outlined,
+          ),
+        ],
+      ),
+      glassBottom: ShareGlassTabBar(
+        controller: _tabs,
+        tabs: const ['屏蔽用户', '关键词', '微博尾巴'],
+      ),
+      classicAppBar: AppBar(
         title: const Text('黑名单与内容屏蔽'),
         actions: [
           PopupMenuButton<String>(
