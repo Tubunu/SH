@@ -180,7 +180,10 @@ class _ProfileSearchPageState extends ConsumerState<ProfileSearchPage> {
               right: 0,
               child: Stack(
                 children: [
-                  ShareGlassProgressiveTopEdge(height: topPad + 74),
+                  ShareGlassProgressiveTopEdge(
+                    height: topPad + 74,
+                    enableBlur: false,
+                  ),
                   Padding(
                     padding: EdgeInsets.fromLTRB(14, topPad + 2, 10, 2),
                     child: SizedBox(

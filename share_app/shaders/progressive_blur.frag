@@ -21,16 +21,17 @@ void main() {
   uv.y = 1.0 - uv.y;
 #endif
 
-  // Continuous pixel-smooth vertical falloff: 1.0 at top edge -> 0.0 at band bottom.
+  // Continuous pixel-smooth vertical falloff: 1.0 at top edge -> 0.0 at 90% of band,
+  // leaving a 10% zero-blur passthrough buffer so the bottom ClipRect edge can never seam.
   float eff_band = max(min(u_band_height, safe_size.y), 1.0);
-  float t = clamp(frag.y / eff_band, 0.0, 1.0);
+  float t = clamp(frag.y / max(eff_band * 0.90, 1.0), 0.0, 1.0);
   float u = 1.0 - t;
   // Plush over the status bar and header, tapering smoothly with zero derivative at bottom edge.
   float strength = u * u * (0.40 + 0.60 * u);
   float radius = strength * u_max_radius;
 
   // Sub-pixel tail returns the exact sharp backdrop pixel so there is zero bottom seam.
-  if (radius < 0.25) {
+  if (radius < 0.30 || t >= 0.99) {
     frag_color = texture(u_texture_input, uv);
     return;
   }

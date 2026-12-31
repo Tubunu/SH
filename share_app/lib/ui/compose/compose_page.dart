@@ -717,6 +717,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 right: 0,
                 child: ShareGlassTopBar(
                   surfaceColor: ShareColors.cardBg,
+                  enableBlur: false,
                   leading: ShareGlassTextPillButton(
                     label: '取消',
                     onTap: _sending ? null : _close,
@@ -734,31 +735,35 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      ShareLiquidGlassButton(
-                        width: 40,
-                        height: 40,
-                        tooltip: _isEditing ? '图片选项' : '更多选项',
-                        onTap: _sending ? null : _openOptions,
-                        child: Icon(
-                          Icons.more_horiz_rounded,
-                          size: 21,
-                          color: ShareColors.textPrimary,
-                        ),
-                      ),
-                      if (!_isEditing) ...[
-                        const SizedBox(width: 6),
+                      if (!_isEditing)
+                        ShareGlassActionPill(
+                          children: [
+                            ShareGlassActionPill.iconButton(
+                              icon: Icons.more_horiz_rounded,
+                              iconSize: 21,
+                              tooltip: '发送选项',
+                              onPressed: _sending ? null : _openOptions,
+                            ),
+                            ShareGlassActionPill.iconButton(
+                              icon: Icons.drafts_outlined,
+                              iconSize: 19,
+                              tooltip: '存草稿',
+                              onPressed: _sending ? null : _saveDraft,
+                            ),
+                          ],
+                        )
+                      else
                         ShareLiquidGlassButton(
-                          width: 40,
-                          height: 40,
-                          tooltip: '存草稿',
-                          onTap: _sending ? null : _saveDraft,
+                          width: 44,
+                          height: 44,
+                          tooltip: '图片选项',
+                          onTap: _sending ? null : _openOptions,
                           child: Icon(
-                            Icons.drafts_outlined,
-                            size: 19,
+                            Icons.more_horiz_rounded,
+                            size: 21,
                             color: ShareColors.textPrimary,
                           ),
                         ),
-                      ],
                       const SizedBox(width: 6),
                       ValueListenableBuilder<TextEditingValue>(
                         valueListenable: _controller,

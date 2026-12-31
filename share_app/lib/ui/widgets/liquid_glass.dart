@@ -55,18 +55,106 @@ class LiquidGlassActiveScope extends InheritedWidget {
       oldWidget.active != active;
 }
 
+/// Mixin that tracks BOTH `route.animation` AND `route.secondaryAnimation` of
+/// the enclosing [ModalRoute] with zero per-frame callbacks.
+///
+/// Hibernates native `UiKitView`s on BOTH routes during horizontal page slides
+/// so Frame 0 never freezes creating multiple `UIGlassEffect` views and Flutter's
+/// `SliceViews` never clips overlapping routes across two sliding pages.
+mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
+  Animation<double>? _primaryAnim;
+  Animation<double>? _secondaryAnim;
+  bool _routeAtRest = true;
+  int _promoteToken = 0;
+
+  bool get watchPrimaryRoute => true;
+  bool get isRouteAtRest => _routeAtRest;
+
+  bool _computeRouteAtRest() {
+    final primaryOk = !watchPrimaryRoute ||
+        _primaryAnim == null ||
+        _primaryAnim!.status == AnimationStatus.completed;
+    final secondaryOk = _secondaryAnim == null ||
+        _secondaryAnim!.status == AnimationStatus.dismissed;
+    return primaryOk && secondaryOk;
+  }
+
+  void _onRouteStatus(AnimationStatus _) {
+    final next = _computeRouteAtRest();
+    if (!next) {
+      _promoteToken++;
+      if (_routeAtRest && mounted) {
+        setState(() => _routeAtRest = false);
+      }
+      return;
+    }
+    if (!_routeAtRest && mounted) {
+      if (LiquidGlassCapability.instance.isSimulatedInTest) {
+        setState(() => _routeAtRest = true);
+        return;
+      }
+      final token = ++_promoteToken;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || token != _promoteToken) return;
+        if (_computeRouteAtRest() && !_routeAtRest) {
+          setState(() => _routeAtRest = true);
+        }
+      });
+    }
+  }
+
+  void _detachRouteListeners() {
+    _primaryAnim?.removeStatusListener(_onRouteStatus);
+    _secondaryAnim?.removeStatusListener(_onRouteStatus);
+    _primaryAnim = null;
+    _secondaryAnim = null;
+  }
+
+  void syncRouteListeners() {
+    final route = ModalRoute.of(context);
+    final nextPrimary = watchPrimaryRoute ? route?.animation : null;
+    final nextSecondary = route?.secondaryAnimation;
+
+    if (!identical(nextPrimary, _primaryAnim)) {
+      _primaryAnim?.removeStatusListener(_onRouteStatus);
+      _primaryAnim = nextPrimary;
+      _primaryAnim?.addStatusListener(_onRouteStatus);
+    }
+    if (!identical(nextSecondary, _secondaryAnim)) {
+      _secondaryAnim?.removeStatusListener(_onRouteStatus);
+      _secondaryAnim = nextSecondary;
+      _secondaryAnim?.addStatusListener(_onRouteStatus);
+    }
+    _routeAtRest = _computeRouteAtRest();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    syncRouteListeners();
+  }
+
+  @override
+  void dispose() {
+    _promoteToken++;
+    _detachRouteListeners();
+    super.dispose();
+  }
+}
+
 /// Hosts Apple's native iOS 26 / iOS 27 `UIGlassEffect` (`UIVisualEffectView` +
 /// `UICornerConfiguration`) behind Flutter widgets via a non-intercepting `UiKitView`.
 ///
 /// Design & performance invariants:
-/// - Keeps the native `UiKitView` mounted continuously across route push/pop and
-///   swipe-back transitions so glass buttons NEVER swap materials, flash, or
-///   shift opacity (Flutter 3.47 iOS merges platform/UI threads permanently,
-///   pools clipped overlay layers, and skips offstage covered routes automatically).
-/// - Hibernates offscreen kept-alive `PageView` tabs when
-///   [LiquidGlassActiveScope.isActiveOf] is `false`.
-/// - Deduplicates parameter sync so `UIVisualEffectView.effect` is never reset
-///   after initial creation.
+/// - During horizontal route push/pop/swipe-back slides, renders an Impeller
+///   GPU-blurred frosted glass pill (`ImageFilter.blur(sigma: 16)` + matched
+///   frost & specular rim) with `0` live `UiKitView`s -> zero Frame-0 freeze,
+///   zero PlatformView overlap clipping, locked 120fps transitions, AND matching
+///   blurred translucency over both dark photos and light cards.
+/// - Once the route settles, smoothly promotes to Apple's native `UIGlassEffect`
+///   `UiKitView` and automatically unmounts the transition `BackdropFilter` on
+///   crossfade completion (`0` button `BackdropFilter`s while idle/scrolling).
+/// - Hibernates offscreen kept-alive `PageView` tabs via [LiquidGlassActiveScope].
 class ShareLiquidGlass extends StatefulWidget {
   final Widget child;
   final bool capsule;
@@ -79,8 +167,9 @@ class ShareLiquidGlass extends StatefulWidget {
   final double? height;
   final BoxConstraints? constraints;
 
-  /// Retained for call-site compatibility; native `UiKitView` now stays mounted
-  /// continuously across transitions to guarantee zero opacity/material shift.
+  /// When `true` (default), uses the GPU-blurred frosted transition pill during
+  /// route push/pop slides and promotes to native `UIGlassEffect` once settled.
+  /// Set `false` for fast modal popovers and floating sheets.
   final bool deferUntilRouteSettled;
 
   const ShareLiquidGlass({
@@ -95,18 +184,30 @@ class ShareLiquidGlass extends StatefulWidget {
     this.width,
     this.height,
     this.constraints,
-    this.deferUntilRouteSettled = false,
+    this.deferUntilRouteSettled = true,
   });
 
   @override
   State<ShareLiquidGlass> createState() => _ShareLiquidGlassState();
 }
 
-class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
+class _ShareLiquidGlassState extends State<ShareLiquidGlass>
+    with _RouteAtRestMixin<ShareLiquidGlass> {
   static const String _viewType = 'com.hengye.share/liquid_glass';
+  static final ImageFilter _transitionBlur = ImageFilter.blur(
+    sigmaX: 16.0,
+    sigmaY: 16.0,
+    tileMode: TileMode.clamp,
+  );
 
   MethodChannel? _channel;
   Map<String, Object?>? _lastSentParams;
+  bool _nativeVisualReady = false;
+  bool _fallbackUnmounted = false;
+  Timer? _revealTimer;
+
+  @override
+  bool get watchPrimaryRoute => widget.deferUntilRouteSettled;
 
   Color get _effectiveTintColor {
     if (widget.tintColor != null) return widget.tintColor!;
@@ -128,9 +229,13 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
 
   void _onPlatformViewCreated(int viewId) {
     _channel = MethodChannel('com.hengye.share/liquid_glass_$viewId');
-    // Only send an update if params actually changed after creationParams;
-    // re-applying identical params resets UIVisualEffectView.effect and blinks!
     _syncNativeParams(force: false);
+    _revealTimer?.cancel();
+    _revealTimer = Timer(const Duration(milliseconds: 40), () {
+      if (mounted && _channel != null && !_nativeVisualReady) {
+        setState(() => _nativeVisualReady = true);
+      }
+    });
   }
 
   void _syncNativeParams({bool force = false}) {
@@ -145,11 +250,15 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
   @override
   void didUpdateWidget(covariant ShareLiquidGlass oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.deferUntilRouteSettled != widget.deferUntilRouteSettled) {
+      syncRouteListeners();
+    }
     _syncNativeParams();
   }
 
   @override
   void dispose() {
+    _revealTimer?.cancel();
     _channel = null;
     super.dispose();
   }
@@ -157,10 +266,11 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
   @override
   Widget build(BuildContext context) {
     final scopeActive = LiquidGlassActiveScope.isActiveOf(context);
-    final canHostNative = !kIsWeb &&
+    final settled = isRouteAtRest;
+    final isRealIos = !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.iOS &&
-        !LiquidGlassCapability.instance.isSimulatedInTest &&
-        scopeActive;
+        !LiquidGlassCapability.instance.isSimulatedInTest;
+    final canHostNative = isRealIos && scopeActive && settled;
 
     Map<String, Object?>? creationParams;
     if (canHostNative) {
@@ -170,10 +280,14 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
         creationParams = _buildParams();
         _lastSentParams = creationParams;
       }
-    } else if (_channel != null) {
-      // Offscreen kept-alive tab hibernation.
-      _channel = null;
-      _lastSentParams = null;
+    } else {
+      if (_channel != null) {
+        _channel = null;
+        _lastSentParams = null;
+      }
+      _revealTimer?.cancel();
+      _nativeVisualReady = false;
+      _fallbackUnmounted = false;
     }
 
     final radius = BorderRadius.circular(
@@ -183,61 +297,73 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
     final baseColor = widget.tintColor ??
         (isDark ? const Color(0xFF28282E) : const Color(0xFFFFFFFF));
     final tintAlpha = widget.tintColor != null
-        ? widget.tintColor!.a.clamp(0.54, 0.92)
-        : (isDark ? 0.58 : 0.64);
+        ? widget.tintColor!.a.clamp(0.56, 0.92)
+        : (isDark ? 0.62 : 0.72);
 
-    final Widget backdrop = canHostNative
-        ? UiKitView(
-            viewType: _viewType,
-            creationParams: creationParams ?? _buildParams(),
-            creationParamsCodec: const StandardMessageCodec(),
-            hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-            onPlatformViewCreated: _onPlatformViewCreated,
-          )
-        : DecoratedBox(
-            key: ValueKey(
-              scopeActive
-                  ? 'liquid_glass_native_surface'
-                  : 'liquid_glass_hibernated_surface',
+    // Match Apple UIGlassEffect visually during transitions: real Gaussian
+    // backdrop blur (on iOS Impeller) + bright frosted sheen + crisp highlight rim.
+    Widget frostBody = DecoratedBox(
+      key: ValueKey(
+        !scopeActive
+            ? 'liquid_glass_hibernated_surface'
+            : (settled
+                ? 'liquid_glass_native_surface'
+                : 'liquid_glass_transition_surface'),
+      ),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: widget.tintColor != null
+              ? [
+                  baseColor.withValues(alpha: math.min(0.95, tintAlpha + 0.04)),
+                  baseColor.withValues(alpha: math.max(0.48, tintAlpha - 0.04)),
+                ]
+              : (isDark
+                  ? const [Color(0xA62C2C33), Color(0x941E1E24)]
+                  : const [Color(0xC2FFFFFF), Color(0xACF5F6FA)]),
+        ),
+        borderRadius: radius,
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.80),
+          width: 0.75,
+        ),
+      ),
+    );
+
+    // Only apply real Gaussian blur to the transition surface on real iOS while
+    // onscreen; once native UIGlassEffect settles and crossfades in, `onEnd`
+    // unmounts this layer completely so idle/scrolling uses 0 button blurs.
+    final useBlurFallback = isRealIos && scopeActive;
+    Widget fallbackLayer = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.075),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+          if (!isDark)
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.055),
+              blurRadius: 1.5,
+              spreadRadius: 0.2,
             ),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: widget.tintColor != null
-                    ? [
-                        baseColor.withValues(
-                            alpha: math.min(0.95, tintAlpha + 0.04)),
-                        baseColor.withValues(
-                            alpha: math.max(0.46, tintAlpha - 0.04)),
-                      ]
-                    : (isDark
-                        ? const [Color(0x9A2E2E35), Color(0x88202026)]
-                        : const [Color(0xAAFFFFFF), Color(0x96F4F5F8)]),
-              ),
+        ],
+      ),
+      child: useBlurFallback
+          ? ClipRRect(
               borderRadius: radius,
-              border: Border.all(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.18)
-                    : Colors.white.withValues(alpha: 0.72),
-                width: 0.75,
+              child: BackdropFilter(
+                filter: _transitionBlur,
+                child: frostBody,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color:
-                      Colors.black.withValues(alpha: isDark ? 0.24 : 0.075),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-                if (!isDark)
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 1.5,
-                    spreadRadius: 0.25,
-                  ),
-              ],
-            ),
-          );
+            )
+          : frostBody,
+    );
 
     Widget content = Material(
       type: MaterialType.transparency,
@@ -250,12 +376,42 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass> {
       child: content,
     );
 
+    final hideFallback = canHostNative && _nativeVisualReady;
+    final showFallback = !(hideFallback && _fallbackUnmounted);
+
     Widget box = Stack(
       fit: StackFit.passthrough,
       children: [
-        Positioned.fill(
-          child: IgnorePointer(child: backdrop),
-        ),
+        if (showFallback)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedOpacity(
+                opacity: hideFallback ? 0.0 : 1.0,
+                duration: hideFallback
+                    ? const Duration(milliseconds: 65)
+                    : Duration.zero,
+                curve: Curves.easeOut,
+                onEnd: () {
+                  if (hideFallback && !_fallbackUnmounted && mounted) {
+                    setState(() => _fallbackUnmounted = true);
+                  }
+                },
+                child: fallbackLayer,
+              ),
+            ),
+          ),
+        if (canHostNative)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: UiKitView(
+                viewType: _viewType,
+                creationParams: creationParams ?? _buildParams(),
+                creationParamsCodec: const StandardMessageCodec(),
+                hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+                onPlatformViewCreated: _onPlatformViewCreated,
+              ),
+            ),
+          ),
         content,
       ],
     );
@@ -776,10 +932,16 @@ class ShareGlassProgressiveTopEdge extends StatefulWidget {
   final double height;
   final Color? surfaceColor;
 
+  /// Set `false` on pages where content starts below the header (e.g.
+  /// `ComposePage`, `SearchPage`, `ShareGlassScaffold(padBodyTop: true)`) so
+  /// they render the smooth mist veil without unnecessary backdrop passes.
+  final bool enableBlur;
+
   const ShareGlassProgressiveTopEdge({
     super.key,
     required this.height,
     this.surfaceColor,
+    this.enableBlur = true,
   });
 
   @override
@@ -797,6 +959,8 @@ class _ShareGlassProgressiveTopEdgeState
   FragmentShader? _activeVert;
   final List<FragmentShader> _pendingDispose = <FragmentShader>[];
   bool _disposeScheduled = false;
+  Animation<double>? _primaryAnim;
+  bool _primaryAtRest = true;
 
   @override
   void initState() {
@@ -805,6 +969,32 @@ class _ShareGlassProgressiveTopEdgeState
     if (ImageFilter.isShaderFilterSupported &&
         ShareGlassProgressiveTopEdge._programNotifier.value == null) {
       unawaited(ShareGlassProgressiveTopEdge.precache());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    // Watch ONLY primary animation on pushed secondary routes (!isFirst):
+    // - MainShell (isFirst) stays active across transitions (ZERO return flash!).
+    // - Pushed routes skip RuntimeEffect shader while sliding horizontally
+    //   (preventing Impeller's ShouldRasterizeForRuntimeEffects horizontal seam
+    //   line at y = topPad while x != 0!).
+    final nextAnim = (route != null && !route.isFirst) ? route.animation : null;
+    if (!identical(nextAnim, _primaryAnim)) {
+      _primaryAnim?.removeStatusListener(_onPrimaryStatus);
+      _primaryAnim = nextAnim;
+      _primaryAnim?.addStatusListener(_onPrimaryStatus);
+    }
+    _primaryAtRest =
+        _primaryAnim == null || _primaryAnim!.status == AnimationStatus.completed;
+  }
+
+  void _onPrimaryStatus(AnimationStatus status) {
+    final next = status == AnimationStatus.completed;
+    if (next != _primaryAtRest && mounted) {
+      setState(() => _primaryAtRest = next);
     }
   }
 
@@ -868,6 +1058,8 @@ class _ShareGlassProgressiveTopEdgeState
 
   @override
   void dispose() {
+    _primaryAnim?.removeStatusListener(_onPrimaryStatus);
+    _primaryAnim = null;
     ShareGlassProgressiveTopEdge._programNotifier
         .removeListener(_onProgramLoaded);
     _activeHoriz?.dispose();
@@ -887,9 +1079,11 @@ class _ShareGlassProgressiveTopEdgeState
             : ShareColors.pageBg);
     final scopeActive = LiquidGlassActiveScope.isActiveOf(context);
     final program = ShareGlassProgressiveTopEdge._programNotifier.value;
-    final useShader = ImageFilter.isShaderFilterSupported &&
+    final useShader = widget.enableBlur &&
+        ImageFilter.isShaderFilterSupported &&
         program != null &&
         scopeActive &&
+        _primaryAtRest &&
         widget.height > 1.0;
 
     ImageFilter? blurFilter;
@@ -1071,6 +1265,9 @@ class ShareGlassTopBar extends StatelessWidget {
   /// morphing segmented pills inside the top bar).
   final bool expandTitle;
 
+  /// Controls whether the top progressive edge runs the GLSL blur pass.
+  final bool enableBlur;
+
   const ShareGlassTopBar({
     super.key,
     this.leading,
@@ -1082,6 +1279,7 @@ class ShareGlassTopBar extends StatelessWidget {
     this.surfaceColor,
     this.blurTail = 24.0,
     this.expandTitle = false,
+    this.enableBlur = true,
   });
 
   /// Total top clearance needed by the scrollable content beneath this bar.
@@ -1104,6 +1302,7 @@ class ShareGlassTopBar extends StatelessWidget {
         ShareGlassProgressiveTopEdge(
           height: totalBlurH,
           surfaceColor: surfaceColor,
+          enableBlur: enableBlur,
         ),
         Padding(
           padding: EdgeInsets.only(top: topPad),
@@ -1256,6 +1455,7 @@ class ShareGlassScaffold extends StatelessWidget {
               bottom: glassBottom,
               bottomHeight: glassBottomHeight,
               surfaceColor: surfaceColor ?? backgroundColor,
+              enableBlur: !padBodyTop,
             ),
           ),
           if (bottomOverlay != null)

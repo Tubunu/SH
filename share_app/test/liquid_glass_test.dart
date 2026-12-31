@@ -189,7 +189,7 @@ void main() {
     expect(find.text('切换分组'), findsOneWidget);
   });
 
-  testWidgets('ShareLiquidGlass stays continuously mounted across push/pop without material swapping, and hibernates offscreen tabs',
+  testWidgets('ShareLiquidGlass uses blur-matched transition surface across push/pop and hibernates offscreen tabs',
       (tester) async {
     LiquidGlassCapability.instance.debugSupportedOverride = true;
     const status = Status(
@@ -211,25 +211,32 @@ void main() {
     );
     await tester.pump();
 
-    // Active route stays on real glass surface with zero transition fallback swap.
+    // At rest on MainShell -> native glass surfaces active.
     expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
-    expect(find.byKey(const ValueKey('liquid_glass_hibernated_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
 
-    // Mid-push & mid-pop keep glass surfaces continuously active (no opacity/material shift).
+    // Mid-push -> BOTH routes use zero-UiKitView transition glass surface (no Frame-0 freeze or overlap clip).
     navKey.currentState!.push(
       MaterialPageRoute<void>(builder: (_) => const StatusDetailPage(status: status)),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
-    expect(find.byKey(const ValueKey('liquid_glass_hibernated_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
 
+    // Settled -> promotes back to native glass.
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+
+    // Mid-pop -> BOTH routes swap cleanly to blurred transition surface, then settle back on MainShell.
     navKey.currentState!.pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsNothing);
 
     // Offscreen scope still hibernates cleanly.
     await tester.pumpWidget(
