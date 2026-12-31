@@ -140,26 +140,16 @@ private final class ShareLiquidGlassViewFactory: NSObject, FlutterPlatformViewFa
 }
 
 private final class ShareGlassHostView: UIView {
-  var onReadyForReveal: (() -> Void)?
-  private var didTriggerReveal = false
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    triggerRevealIfReady()
-  }
+  weak var effectView: UIView?
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    triggerRevealIfReady()
-  }
-
-  private func triggerRevealIfReady() {
-    guard !didTriggerReveal, window != nil, bounds.width > 0.5, bounds.height > 0.5 else {
-      return
-    }
-    didTriggerReveal = true
-    DispatchQueue.main.async { [weak self] in
-      self?.onReadyForReveal?()
+    guard let effectView = effectView, effectView.frame != bounds else { return }
+    // Update glassView bounds synchronously without implicit CoreAnimation
+    // transitions so the very first SubmitFrame CATransaction composites
+    // UIGlassEffect at exact final size & alpha=1.0 atomically.
+    UIView.performWithoutAnimation {
+      effectView.frame = bounds
     }
   }
 }
@@ -185,30 +175,15 @@ private final class ShareLiquidGlassPlatformView: NSObject, FlutterPlatformView 
 
     if #available(iOS 26.0, *) {
       let glassView = UIVisualEffectView(effect: nil)
-      glassView.translatesAutoresizingMaskIntoConstraints = false
+      glassView.frame = root.bounds
+      glassView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       glassView.backgroundColor = .clear
       glassView.isUserInteractionEnabled = false
-      glassView.alpha = 0.0
+      glassView.alpha = 1.0
       root.addSubview(glassView)
-      NSLayoutConstraint.activate([
-        glassView.topAnchor.constraint(equalTo: root.topAnchor),
-        glassView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-        glassView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-        glassView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-      ])
+      root.effectView = glassView
       self.effectView = glassView
       self.applyParams(args as? [String: Any])
-
-      root.onReadyForReveal = { [weak glassView] in
-        guard let glassView = glassView, glassView.alpha < 1.0 else { return }
-        UIView.animate(
-          withDuration: 0.04,
-          delay: 0.0,
-          options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
-        ) {
-          glassView.alpha = 1.0
-        }
-      }
     }
 
     let ch = FlutterMethodChannel(

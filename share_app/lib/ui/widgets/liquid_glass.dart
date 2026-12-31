@@ -203,8 +203,6 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
   MethodChannel? _channel;
   Map<String, Object?>? _lastSentParams;
   bool _nativeVisualReady = false;
-  bool _fallbackUnmounted = false;
-  Timer? _revealTimer;
 
   @override
   bool get watchPrimaryRoute => widget.deferUntilRouteSettled;
@@ -230,15 +228,15 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
   void _onPlatformViewCreated(int viewId) {
     _channel = MethodChannel('com.hengye.share/liquid_glass_$viewId');
     _syncNativeParams(force: false);
-    _revealTimer?.cancel();
-    // Native glassView animates alpha 0 -> 1 over 40ms immediately on attach.
-    // Starting fallback fade ~8ms later over 38ms keeps (native + fallback)
-    // luminance near-constant (~1.0) with zero 1-frame bright-white peak.
-    _revealTimer = Timer(const Duration(milliseconds: 8), () {
-      if (mounted && _channel != null && !_nativeVisualReady) {
-        setState(() => _nativeVisualReady = true);
-      }
-    });
+    // Flutter's _DarwinViewState._createNewUiKitView invokes this callback right
+    // before its own `setState(() => _controller = controller)` in the same
+    // microtask. Marking `_nativeVisualReady = true` synchronously here makes
+    // the very next Flutter frame atomically remove `fallbackLayer` AND submit
+    // `PlatformViewLayer(viewId)` (already configured at alpha=1.0) in ONE
+    // single iOS CATransaction — zero double-white peak and zero dark dip!
+    if (mounted && !_nativeVisualReady) {
+      setState(() => _nativeVisualReady = true);
+    }
   }
 
   void _syncNativeParams({bool force = false}) {
@@ -261,7 +259,6 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
 
   @override
   void dispose() {
-    _revealTimer?.cancel();
     _channel = null;
     super.dispose();
   }
@@ -288,18 +285,16 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
         _channel = null;
         _lastSentParams = null;
       }
-      _revealTimer?.cancel();
       _nativeVisualReady = false;
-      _fallbackUnmounted = false;
     }
 
     final radius = BorderRadius.circular(
       widget.capsule ? 999.0 : widget.borderRadius,
     );
     final isDark = ShareColors.isDark;
-    final frostTop = isDark ? const Color(0xC02E2E36) : const Color(0xE2FFFFFF);
+    final frostTop = isDark ? const Color(0xC02E2E36) : const Color(0xE8FFFFFF);
     final frostBottom =
-        isDark ? const Color(0xB0222228) : const Color(0xD6F9FAFC);
+        isDark ? const Color(0xB0222228) : const Color(0xDEFCFCFE);
     final tintedTop = widget.tintColor != null
         ? Color.alphaBlend(
             widget.tintColor!.withValues(
@@ -382,37 +377,19 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       child: content,
     );
 
-    final hideFallback = canHostNative && _nativeVisualReady;
-    final showFallback = !(hideFallback && _fallbackUnmounted);
+    final showFallback = !(canHostNative && _nativeVisualReady);
 
     // CRITICAL: Keep all 3 Stack slots permanently keyed at fixed indices!
-    // Removing an unkeyed child at index 0 when `showFallback` flips false
-    // causes Flutter's MultiChildRenderObjectElement.updateChildren to match
-    // old index 0 (fallback) with new index 0 (UiKitView), destroying the
-    // already-live native UIGlassEffect and recreating a fresh UiKitView at
-    // alpha=0 with no fallback behind it — causing every glass pill to vanish
-    // for 1-2 frames!
+    // Slot 0 swaps atomically to SizedBox.shrink() on the exact same Flutter
+    // frame / iOS CATransaction that Slot 1 submits PlatformViewLayer(viewId)
+    // at alpha=1.0 — zero Element remount, zero double-white peak, zero dark dip.
     Widget box = Stack(
       fit: StackFit.passthrough,
       children: [
         Positioned.fill(
           key: const ValueKey('liquid_glass_fallback_slot'),
           child: showFallback
-              ? IgnorePointer(
-                  child: AnimatedOpacity(
-                    opacity: hideFallback ? 0.0 : 1.0,
-                    duration: hideFallback
-                        ? const Duration(milliseconds: 38)
-                        : Duration.zero,
-                    curve: Curves.easeOut,
-                    onEnd: () {
-                      if (hideFallback && !_fallbackUnmounted && mounted) {
-                        setState(() => _fallbackUnmounted = true);
-                      }
-                    },
-                    child: fallbackLayer,
-                  ),
-                )
+              ? IgnorePointer(child: fallbackLayer)
               : const SizedBox.shrink(),
         ),
         Positioned.fill(
