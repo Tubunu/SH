@@ -231,7 +231,10 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     _channel = MethodChannel('com.hengye.share/liquid_glass_$viewId');
     _syncNativeParams(force: false);
     _revealTimer?.cancel();
-    _revealTimer = Timer(const Duration(milliseconds: 25), () {
+    // Native glassView animates alpha 0 -> 1 over 40ms immediately on attach.
+    // Starting fallback fade ~8ms later over 38ms keeps (native + fallback)
+    // luminance near-constant (~1.0) with zero 1-frame bright-white peak.
+    _revealTimer = Timer(const Duration(milliseconds: 8), () {
       if (mounted && _channel != null && !_nativeVisualReady) {
         setState(() => _nativeVisualReady = true);
       }
@@ -294,13 +297,13 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       widget.capsule ? 999.0 : widget.borderRadius,
     );
     final isDark = ShareColors.isDark;
-    final frostTop = isDark ? const Color(0xC02E2E36) : const Color(0xE0FFFFFF);
+    final frostTop = isDark ? const Color(0xC02E2E36) : const Color(0xE2FFFFFF);
     final frostBottom =
-        isDark ? const Color(0xB0222228) : const Color(0xD2F9FAFC);
+        isDark ? const Color(0xB0222228) : const Color(0xD6F9FAFC);
     final tintedTop = widget.tintColor != null
         ? Color.alphaBlend(
             widget.tintColor!.withValues(
-              alpha: (widget.tintColor!.a * 0.68).clamp(0.18, 0.92),
+              alpha: (widget.tintColor!.a * 0.80).clamp(0.22, 0.94),
             ),
             frostTop,
           )
@@ -308,7 +311,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
     final tintedBottom = widget.tintColor != null
         ? Color.alphaBlend(
             widget.tintColor!.withValues(
-              alpha: (widget.tintColor!.a * 0.62).clamp(0.15, 0.88),
+              alpha: (widget.tintColor!.a * 0.74).clamp(0.18, 0.90),
             ),
             frostBottom,
           )
@@ -338,8 +341,8 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
         borderRadius: radius,
         border: Border.all(
           color: isDark
-              ? Colors.white.withValues(alpha: 0.16)
-              : Colors.black.withValues(alpha: 0.055),
+              ? Colors.white.withValues(alpha: 0.14)
+              : Colors.black.withValues(alpha: 0.022),
           width: 0.5,
         ),
       ),
@@ -353,9 +356,9 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
       painter: _OuterGlassShadowPainter(
         capsule: widget.capsule,
         borderRadius: widget.borderRadius,
-        shadowColor: Colors.black.withValues(alpha: isDark ? 0.24 : 0.085),
-        blurSigma: 9.0,
-        offset: const Offset(0, 3),
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.20 : 0.042),
+        blurSigma: 7.5,
+        offset: const Offset(0, 2),
       ),
       child: useBlurFallback
           ? ClipRRect(
@@ -399,7 +402,7 @@ class _ShareLiquidGlassState extends State<ShareLiquidGlass>
                   child: AnimatedOpacity(
                     opacity: hideFallback ? 0.0 : 1.0,
                     duration: hideFallback
-                        ? const Duration(milliseconds: 50)
+                        ? const Duration(milliseconds: 38)
                         : Duration.zero,
                     curve: Curves.easeOut,
                     onEnd: () {
