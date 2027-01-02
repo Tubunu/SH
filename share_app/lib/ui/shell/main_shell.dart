@@ -474,8 +474,10 @@ class _MainShellState extends ConsumerState<MainShell>
       endDrawerEnableOpenDragGesture: _index == 0,
       onDrawerChanged: fromLeft ? _onDrawerChanged : null,
       onEndDrawerChanged: fromLeft ? null : _onDrawerChanged,
-      body: Stack(
-        children: [
+      body: LiquidGlassActiveScope(
+        active: !_drawerOpen,
+        child: Stack(
+          children: [
           RepaintBoundary(
             child: Listener(
               behavior: HitTestBehavior.translucent,
@@ -628,6 +630,7 @@ class _MainShellState extends ConsumerState<MainShell>
               ),
           ],
         ],
+      ),
       ),
     ),
     );
@@ -901,8 +904,10 @@ class _KeepAliveTabPageState extends State<_KeepAliveTabPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final effectiveActive =
+        widget.active && LiquidGlassActiveScope.isActiveOf(context);
     return LiquidGlassActiveScope(
-      active: widget.active,
+      active: effectiveActive,
       child: TickerMode(
         enabled: widget.active,
         child: RepaintBoundary(child: widget.child),

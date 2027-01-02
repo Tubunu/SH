@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -55,13 +56,56 @@ class LiquidGlassActiveScope extends InheritedWidget {
       oldWidget.active != active;
 }
 
-/// Mixin that tracks BOTH `route.animation` AND `route.secondaryAnimation` of
-/// the enclosing [ModalRoute] with zero per-frame callbacks.
+/// Tracks active full-screen non-opaque media overlay routes (such as
+/// `GalleryPage`) across their entire lifecycle from `install()` until
+/// `dispose()` (including the reverse zoom-out close animation) so underlying
+/// routes keep native `UiKitView` `UIGlassEffect` views hibernated and their
+/// hardware specular rim highlights never bleed through black media overlays.
+class LiquidGlassOverlaySuppression {
+  LiquidGlassOverlaySuppression._();
+
+  static final Set<Route<dynamic>> _coveringRoutes = <Route<dynamic>>{};
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  static void push(Route<dynamic> route) {
+    if (_coveringRoutes.add(route)) {
+      revision.value++;
+    }
+  }
+
+  static void pop(Route<dynamic> route) {
+    if (_coveringRoutes.remove(route)) {
+      revision.value++;
+    }
+  }
+
+  static bool isCovering(Route<dynamic>? route) {
+    if (_coveringRoutes.isEmpty) return false;
+    return route == null || !_coveringRoutes.contains(route);
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    if (_coveringRoutes.isNotEmpty) {
+      _coveringRoutes.clear();
+      revision.value++;
+    }
+  }
+}
+
+/// Mixin that tracks `route.isCurrent`, `route.animation`,
+/// `route.secondaryAnimation`, and [LiquidGlassOverlaySuppression] of the
+/// enclosing [ModalRoute] with zero per-frame callbacks.
 ///
-/// Hibernates native `UiKitView`s on BOTH routes during horizontal page slides
-/// so Frame 0 never freezes creating multiple `UIGlassEffect` views and Flutter's
-/// `SliceViews` never clips overlapping routes across two sliding pages.
+/// Hibernates native `UiKitView`s whenever:
+/// - Another route covers this route (`!route.isCurrent`, including non-opaque
+///   routes like `GalleryPage`, dialogs, popovers, and modal bottom sheets whose
+///   `canTransitionTo` does not drive `secondaryAnimation`).
+/// - A full-screen media overlay is open or finishing its reverse dismiss
+///   animation ([LiquidGlassOverlaySuppression]).
+/// - Either route is mid-slide (`primaryAnim` or `secondaryAnim` animating).
 mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
+  ModalRoute<dynamic>? _route;
   Animation<double>? _primaryAnim;
   Animation<double>? _secondaryAnim;
   bool _routeAtRest = true;
@@ -70,7 +114,17 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
   bool get watchPrimaryRoute => true;
   bool get isRouteAtRest => _routeAtRest;
 
+  @override
+  void initState() {
+    super.initState();
+    LiquidGlassOverlaySuppression.revision
+        .addListener(_onOverlaySuppressionChanged);
+  }
+
   bool _computeRouteAtRest() {
+    final isCurrent = _route?.isCurrent ?? true;
+    if (!isCurrent) return false;
+    if (LiquidGlassOverlaySuppression.isCovering(_route)) return false;
     final primaryOk = !watchPrimaryRoute ||
         _primaryAnim == null ||
         _primaryAnim!.status == AnimationStatus.completed;
@@ -79,7 +133,7 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
     return primaryOk && secondaryOk;
   }
 
-  void _onRouteStatus(AnimationStatus _) {
+  void _recomputeRouteAtRest() {
     final next = _computeRouteAtRest();
     if (!next) {
       _promoteToken++;
@@ -103,15 +157,31 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
     }
   }
 
+  void _onRouteStatus(AnimationStatus _) => _recomputeRouteAtRest();
+
+  void _onOverlaySuppressionChanged() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _recomputeRouteAtRest();
+      });
+      return;
+    }
+    _recomputeRouteAtRest();
+  }
+
   void _detachRouteListeners() {
     _primaryAnim?.removeStatusListener(_onRouteStatus);
     _secondaryAnim?.removeStatusListener(_onRouteStatus);
     _primaryAnim = null;
     _secondaryAnim = null;
+    _route = null;
   }
 
   void syncRouteListeners() {
     final route = ModalRoute.of(context);
+    _route = route;
     final nextPrimary = watchPrimaryRoute ? route?.animation : null;
     final nextSecondary = route?.secondaryAnimation;
 
@@ -125,7 +195,23 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
       _secondaryAnim = nextSecondary;
       _secondaryAnim?.addStatusListener(_onRouteStatus);
     }
-    _routeAtRest = _computeRouteAtRest();
+    final nextAtRest = _computeRouteAtRest();
+    if (!nextAtRest) {
+      _promoteToken++;
+      _routeAtRest = false;
+    } else if (!_routeAtRest) {
+      if (LiquidGlassCapability.instance.isSimulatedInTest) {
+        _routeAtRest = true;
+      } else {
+        final token = ++_promoteToken;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || token != _promoteToken) return;
+          if (_computeRouteAtRest() && !_routeAtRest) {
+            setState(() => _routeAtRest = true);
+          }
+        });
+      }
+    }
   }
 
   @override
@@ -136,6 +222,8 @@ mixin _RouteAtRestMixin<T extends StatefulWidget> on State<T> {
 
   @override
   void dispose() {
+    LiquidGlassOverlaySuppression.revision
+        .removeListener(_onOverlaySuppressionChanged);
     _promoteToken++;
     _detachRouteListeners();
     super.dispose();

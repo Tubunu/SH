@@ -15,6 +15,7 @@ import '../../core/share_core.dart';
 import '../../src/rust/api/share_api.dart' show ImageTileDto;
 import '../common/share_actions.dart';
 import '../common/swipe_back_wrapper.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/pic_grid.dart';
 
 /// Records screen-coordinate rect resolvers for recently tapped thumbnails
@@ -380,6 +381,8 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   void _onRouteAnimationStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed && !zoomFinishedNotifier.value) {
       zoomFinishedNotifier.value = true;
+    } else if (status == AnimationStatus.dismissed) {
+      LiquidGlassOverlaySuppression.pop(this);
     }
   }
 
@@ -391,7 +394,14 @@ class _GalleryZoomPageRoute<T> extends PageRoute<T> {
   }
 
   @override
+  void install() {
+    super.install();
+    LiquidGlassOverlaySuppression.push(this);
+  }
+
+  @override
   void dispose() {
+    LiquidGlassOverlaySuppression.pop(this);
     activeIndexNotifier.dispose();
     dismissOffsetNotifier.dispose();
     zoomFinishedNotifier.dispose();

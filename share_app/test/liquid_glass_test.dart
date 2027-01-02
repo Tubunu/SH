@@ -11,6 +11,7 @@ import 'package:share_app/core/settings.dart';
 import 'package:share_app/ui/common/long_image_page.dart';
 import 'package:share_app/ui/compose/compose_page.dart';
 import 'package:share_app/ui/detail/status_detail_page.dart';
+import 'package:share_app/ui/media/gallery_page.dart';
 import 'package:share_app/ui/message/notice_page.dart';
 import 'package:share_app/ui/search/search_page.dart';
 import 'package:share_app/ui/settings/settings_page.dart';
@@ -28,6 +29,7 @@ void main() {
   });
 
   tearDown(() {
+    LiquidGlassOverlaySuppression.resetForTest();
     LiquidGlassCapability.instance.resetForTest();
   });
 
@@ -406,5 +408,53 @@ void main() {
     expect(stack.children[0].key, const ValueKey('liquid_glass_fallback_slot'));
     expect(stack.children[1].key, const ValueKey('liquid_glass_native_slot'));
     expect(stack.children[2].key, const ValueKey('liquid_glass_content_slot'));
+  });
+
+  testWidgets('GalleryPage non-opaque overlay hibernates underlying Liquid Glass throughout open, viewing, and close',
+      (tester) async {
+    LiquidGlassCapability.instance.debugSupportedOverride = true;
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          navigatorKey: navKey,
+          home: const MainShell(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Baseline: MainShell native glass surfaces are active.
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
+
+    // Push non-opaque GalleryPage route on top of MainShell.
+    navKey.currentState!.push(
+      GalleryPage.route<void>(
+        pics: const [
+          Pic(url: 'https://wx1.sinaimg.cn/orj360/test1.jpg'),
+        ],
+      ),
+    );
+    await tester.pump();
+    // Immediately on push, underlying native glass hibernates so specular rims
+    // cannot bleed through the dark photo viewer.
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+    expect(find.byKey(const ValueKey('liquid_glass_transition_surface')), findsWidgets);
+
+    // Even after GalleryPage finishes its open animation (opaque == false keeps
+    // MainShell onstage!), underlying native glass MUST remain hibernated.
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+
+    // Popping GalleryPage keeps underlying native glass hibernated during the
+    // 210ms reverse zoom-out animation, then restores it once disposed.
+    navKey.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('liquid_glass_native_surface')), findsWidgets);
   });
 }
